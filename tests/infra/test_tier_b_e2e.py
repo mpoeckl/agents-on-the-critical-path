@@ -306,6 +306,9 @@ elif "logs" in " ".join(args) and "-c e2e" in " ".join(args):
         events = [
             {"run":run,"step":"proposal","outcome":"passed",
              "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
+            {"run":run,"step":"notification-sent","outcome":"passed",
+             "correlationId":"cor-0123456789ABCDEFGHJKMNPQRS",
+             "messageId":"msg-0123456789ABCDEFGHJKMNPQRS"},
             {"run":run,"step":"approved","outcome":"passed",
              "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
             {"run":run,"step":"handed-off","outcome":"passed",
@@ -319,6 +322,10 @@ elif "logs" in " ".join(args) and "-c e2e" in " ".join(args):
         events = [
             {"run":run,"step":"proposal","outcome":"passed",
              "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
+            *([] if os.environ.get("MISSING_NOTIFICATION") == "1" else [
+             {"run":run,"step":"notification-sent","outcome":"passed",
+              "correlationId":"cor-0123456789ABCDEFGHJKMNPQRS",
+              "messageId":"msg-0123456789ABCDEFGHJKMNPQRS"}]),
             {"run":run,"step":"approved","outcome":"passed",
              "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
             {"run":run,"step":"handed-off","outcome":"passed",
@@ -431,6 +438,7 @@ elif args[:3] == ["stack", "group", "show"]:
             "resolverInboundIp":"10.40.0.4",
             "keyVaultId":"/subscriptions/sub/resourceGroups/rg-test/vaults/test",
             "logAnalyticsWorkspaceId":"/subscriptions/sub/resourceGroups/rg-test/workspaces/logs",
+            "logAnalyticsCustomerId":"11111111-2222-4333-8444-555555555555",
             "keyVaultName":"test-vault","privateEndpointPrefix":"10.40.0.0/24",
             "serviceBusHost":"bus.servicebus.windows.net","queueIds":{"queue":"/subscriptions/sub/queues/test"},
             "registryLoginServer":"registry.azurecr.io","registryDataHost":"registry.data.azurecr.io",
@@ -441,6 +449,9 @@ elif args[:3] == ["stack", "group", "show"]:
         }
         print(json.dumps(values[key]))
     else: emit({"tags":{"createdAt":"2026-12-01T00:00:00Z"}})
+elif args[:1] == ["rest"] and "api.loganalytics.io" in option("--url"):
+    relay = 0 if os.environ.get("MISSING_CLOUD_RECEIPT") == "1" else 1
+    emit({"tables":[{"rows":[[relay,1]]}]})
 elif args[:3] == ["stack", "group", "list"]:
     emit([])
 elif args[:3] == ["stack", "group", "create"]:
@@ -625,6 +636,33 @@ def test_cleanup_after_submission_or_flow_failure(
     assert "sample-report" not in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("setting", "step"),
+    [
+        ("MISSING_NOTIFICATION", "notification sent from site"),
+        ("MISSING_CLOUD_RECEIPT", "notification received in cloud"),
+    ],
+)
+def test_flow_requires_cloud_notification(
+    environment: dict[str, str], tmp_path: Path, setting: str, step: str
+) -> None:
+    configured, _ = _full_environment(environment, tmp_path)
+    configured[setting] = "1"
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=180,
+    )
+    assert result.returncode != 0
+    assert f"| {step} | failed |" in result.stdout
+    if setting == "MISSING_CLOUD_RECEIPT":
+        assert "cloud-receipt-missing" in result.stdout + result.stderr
+
+
 def test_success_prints_content_free_step_table(
     environment: dict[str, str], tmp_path: Path
 ) -> None:
@@ -656,6 +694,8 @@ def test_success_prints_content_free_step_table(
         "open test cases closed",
         "partner message submitted",
         "proposal on site",
+        "notification sent from site",
+        "notification received in cloud",
         "approved",
         "handed off",
         "committed",

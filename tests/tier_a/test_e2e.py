@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -17,6 +17,8 @@ from tests.tier_a import e2e
 DECISION_ID = "dec-0123456789ABCDEFGHJKMNPQRS"
 HANDOFF_ID = "ho-0123456789ABCDEFGHJKMNPQRS"
 CASE_ID = "case-0123456789ABCDEFGHJKMNPQRS"
+CORRELATION_ID = "cor-0123456789ABCDEFGHJKMNPQRS"
+MESSAGE_ID = "msg-0123456789ABCDEFGHJKMNPQRS"
 RUN_ID = "t1a2b3c"
 MARKER = "proposal-value-must-not-be-printed"
 
@@ -74,6 +76,7 @@ class FakeService:
         self.requests: list[tuple[str, str, float]] = []
         self.clock: FakeClock | None = None
         self.issued_tokens: dict[str, tuple[float, str, str]] = {}
+        self.sent_correlations = [CORRELATION_ID]
 
     def __call__(self, request: Any, **_kwargs: Any) -> FakeResponse:
         authorization = request.get_header("Authorization") or ""
@@ -157,6 +160,23 @@ class FakeService:
             )
         if method == "GET" and path.endswith("/reconciliation"):
             return FakeResponse(200, {"outcome": self.outcome})
+        if method == "GET" and path.endswith("/log/records"):
+            query = parse_qs(urlsplit(request.full_url).query)
+            event = query.get("eventType", [""])[0]
+            if event == "decision.queued":
+                items = [{"decisionId": DECISION_ID, "correlationId": CORRELATION_ID}]
+            else:
+                items = [
+                    {
+                        "correlationId": correlation,
+                        "messageId": MESSAGE_ID,
+                        "recordId": f"ar-{index}123456789ABCDEFGHJKMNPQRS",
+                    }
+                    for index, correlation in enumerate(self.sent_correlations)
+                ]
+            for item in items:
+                item["recordedAt"] = "2026-01-01T00:00:01Z"
+            return FakeResponse(200, {"items": items})
         if method == "GET" and path.endswith("/log/verifications/latest"):
             passed = self.verification == "passed"
             verified_at = (
@@ -313,6 +333,7 @@ def test_happy_path_approves_and_prints_only_content_free_lines(
     assert failed == 0
     assert [item["step"] for item in results] == [
         "proposal",
+        "notification-sent",
         "approved",
         "handed-off",
         "closed",
@@ -341,10 +362,32 @@ def test_happy_path_approves_and_prints_only_content_free_lines(
     )
     assert all(now - fake.issued_tokens[token][0] <= 240 for _path, token, now in fake.requests)
     assert all(
-        fake.issued_tokens[token][2]
-        == ("Auditor" if path.endswith("/log/verifications/latest") else "HelloApprover")
+        fake.issued_tokens[token][2] == ("Auditor" if "/log/" in path else "HelloApprover")
         for path, token, _now in fake.requests
     )
+
+
+@pytest.mark.parametrize(
+    ("correlations", "code"),
+    [
+        ([], "notification-not-sent"),
+        ([CORRELATION_ID, CORRELATION_ID], "duplicate-delivery"),
+        (["cor-1123456789ABCDEFGHJKMNPQRS"], "notification-not-sent"),
+    ],
+)
+def test_notification_send_failures(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    correlations: list[str],
+    code: str,
+) -> None:
+    fake = FakeService()
+    fake.sent_correlations = correlations
+    results, failed, output = _run(tmp_path, fake, capsys)
+    assert failed == 1
+    assert results[-1]["step"] == "notification-sent"
+    assert results[-1]["code"] == code
+    assert code in output
 
 
 def test_stale_if_match_is_re_read_once(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -176,8 +176,8 @@ submit_partner_message() {
 
 run_flow() {
   local started_at loop_start step outcome line decision_id="" handoff_id=""
-  local proposal_seen=false approved_seen=false handoff_seen=false closed_seen=false
-  local ledger_started=false proposal_started handoff_started closure_started ledger_started_at
+  local proposal_seen=false notification_seen=false approved_seen=false handoff_seen=false closed_seen=false
+  local ledger_started=false proposal_started notification_started handoff_started closure_started ledger_started_at
   local remaining interval
   started_at="$FLOW_STARTED_AT"
   proposal_started=$SECONDS
@@ -207,10 +207,29 @@ run_flow() {
             proposal_seen=true
             decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
             record_step "proposal on site" passed "$((SECONDS - CURRENT_STEP_STARTED))"
+            notification_started=$SECONDS
+            begin_step "notification sent from site" || return 1
+          fi
+          ;;
+        notification-sent)
+          if [ "$notification_seen" = false ]; then
+            [ "$proposal_seen" = true ] || return 1
+            local correlation_id message_id
+            correlation_id="$(jq -er '.correlationId' <<<"$line")" || return 1
+            message_id="$(jq -er '.messageId' <<<"$line")" || return 1
+            notification_seen=true
+            record_step "notification sent from site" passed "$((SECONDS - CURRENT_STEP_STARTED))"
+            begin_step "notification received in cloud" || return 1
+            if ! cp_notification_received "$correlation_id" "$message_id"; then
+              record_step "$CURRENT_STEP" failed "$((SECONDS - CURRENT_STEP_STARTED))"
+              return 1
+            fi
+            record_step "notification received in cloud" passed "$((SECONDS - CURRENT_STEP_STARTED))"
             begin_step "approved" || return 1
           fi
           ;;
         approved)
+          [ "$notification_seen" = true ] || return 1
           if [ "$approved_seen" = false ]; then
             approved_seen=true
             handoff_started=$SECONDS
@@ -263,6 +282,11 @@ run_flow() {
     done <<<"$logs"
     if [ "$proposal_seen" = false ] && (( SECONDS - proposal_started >= 1800 )); then
       record_step "proposal on site" failed "$((SECONDS - proposal_started))"
+      return 1
+    fi
+    if [ "$proposal_seen" = true ] && [ "$notification_seen" = false ] &&
+      (( SECONDS - notification_started >= 360 )); then
+      record_step "notification sent from site" failed "$((SECONDS - notification_started))"
       return 1
     fi
     if [ "$approved_seen" = true ] && [ "$handoff_seen" = false ] &&

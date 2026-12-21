@@ -169,13 +169,21 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     accTitle: Hello-world flow, part 2, from the approval to the reconciled decision
-    accDescr: The approver approves the version and hash through the API. The decision service sends the hand-off record to the committer, who changes the sample record with the hand-off ID through a script that stands for the system's own interface. The decision service reads the record back by hand-off ID through connector-host, receives the committed values, reconciles them and closes the decision.
+    accDescr: The decision service sends a notification request through the boundary gateway and exchange queue to the cloud relay and notification service. The approver approves the version and hash through the API. The decision service sends the hand-off record to the committer, who changes the sample record with the hand-off ID through a script that stands for the system's own interface. The decision service reads the record back by hand-off ID through connector-host, receives the committed values, reconciles them and closes the decision.
     autonumber 12
     participant U as Approver (API client)
     participant DS as decision-service
+    participant BG as boundary-gateway
+    participant Q as Exchange queues
+    participant Relay as exchange-relay (cloud)
+    participant N as notification-service (cloud)
     participant C as Committer
     participant S as Sample system interface (script)
     participant CH as connector-host
+    DS->>BG: Notification request (outbox)
+    BG->>Q: Send (local to cloud)
+    Relay->>Q: Receive and apply
+    Relay->>N: Notification request
     U->>DS: Approve version and hash
     DS->>C: Hand-off record
     C->>S: Change the sample record with the hand-off ID
@@ -203,7 +211,7 @@ The table is the acceptance matrix of the reference implementation. Each row is 
 | Exchange | Schema refusal; release refusal, including a reference released to another recipient; duplicate discarded; changed message with a known ID refused; a crash after the receipt leads to one effect; a failing entry is dead-lettered in the inbox; an expired request is neither sent nor applied; a lost final report is recovered from the periodic report | Tier 0 | M5 |
 | Infrastructure | From the site, the Service Bus and registry host names resolve to private addresses; the build machine pushes to the registry with public access disabled; a release with an invalid signature is not applied; a cancelled Tier A run leaves no resource behind; a partner call through Application Gateway and API Management reaches `partner-exchange`, and a direct call from outside the spoke fails | Tier A | M6 |
 | Security | Every test of [section 9.10](09-security.md#910-security-tests-in-the-reference-implementation) that no earlier row covers | Tier A | M7 |
-| End to end | The hello-world flow on the Tier A test site; no delivery while the kill switch is on and the gateway's connections are closed, then delivery without duplicates; ledger and chain verification after the run | Tier A | M7 |
+| End to end | The hello-world flow on the Tier A test site, including a notification request received in the cloud zone; no delivery while the kill switch is on and the gateway's connections are closed, then delivery without duplicates; ledger and chain verification after the run | Tier A | M7 |
 | Incident drill | A synthetic near miss is recorded with owner and severity, contained with the agent-step switch and its case put under a legal hold (`legal-hold.set`); the release record is kept; the switch goes back on only after the gate passes | Tabletop on Tier A | M7 |
 
 The evaluation set `hello-v1` has four case families. Its cases are public and show the mechanism; adopters keep their held-out sets apart from the authors ([governance](14-evaluation-and-governance.md#147-governance)).

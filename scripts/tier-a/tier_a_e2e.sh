@@ -35,7 +35,7 @@ import re
 import sys
 
 run = sys.argv[1]
-steps = {"proposal", "approved", "handed-off", "closed", "ledger", "cleanup", "summary"}
+steps = {"proposal", "notification-sent", "approved", "handed-off", "closed", "ledger", "cleanup", "summary"}
 for line in sys.stdin:
     if len(line.encode("utf-8")) > 4096:
         continue
@@ -49,7 +49,7 @@ for line in sys.stdin:
         continue
     if set(value) - {
         "run", "step", "outcome", "code", "decisionId", "handoffId", "passed", "failed",
-        "closedCases",
+        "closedCases", "correlationId", "messageId",
     }:
         continue
     code = value.get("code")
@@ -64,6 +64,16 @@ for line in sys.stdin:
         not isinstance(value["handoffId"], str)
         or not re.fullmatch(r"ho-[0-9A-HJKMNP-TV-Z]{26}", value["handoffId"])
     ):
+        continue
+    for key, prefix in (("correlationId", "cor"), ("messageId", "msg")):
+        if key in value and (
+            not isinstance(value[key], str)
+            or not re.fullmatch(prefix + r"-[0-9A-HJKMNP-TV-Z]{26}", value[key])
+        ):
+            break
+    else:
+        key = None
+    if key is not None:
         continue
     if value["step"] == "summary" and any(
         type(value.get(key)) is not int or value[key] < 0 for key in ("passed", "failed")
