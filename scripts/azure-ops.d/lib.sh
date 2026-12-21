@@ -329,6 +329,74 @@ cp_sleep() {
   sleep "$@"
 }
 
+# A probe prints its progress token and returns 0 when complete or 1 while pending.
+# It sets CP_WAIT_ACTIVE=true when an Azure operation it read is still non-terminal.
+cp_wait_progress() {
+  local description="$1" stall="$2"
+  shift 2
+  local interval="${CP_WAIT_INTERVAL:-15}" progress_interval="${CP_PROGRESS_SECONDS:-60}"
+  local directory token previous="" signal="waiting for first observation"
+  local last_progress="$SECONDS" next_progress="$SECONDS" status now remaining delay
+  [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[1-9][0-9]*$ &&
+     "$progress_interval" =~ ^[1-9][0-9]*$ &&
+     ( -z "${CP_MAX_END_EPOCH:-}" || "${CP_MAX_END_EPOCH}" =~ ^[0-9]+$ ) ]] || {
+    echo "Invalid progress wait interval." >&2
+    return 2
+  }
+  directory="$(mktemp -d)" || return 1
+  while true; do
+    CP_WAIT_ACTIVE=false
+    if "$@" >"$directory/token" 2>"$directory/error"; then
+      rm -rf -- "$directory"
+      return 0
+    else
+      status=$?
+    fi
+    if (( status != 1 )); then
+      printf '%s: probe failed (code %s).\n' "$description" \
+        "$(cp_az_error_code "$(<"$directory/error")")" >&2
+      rm -rf -- "$directory"
+      return "$status"
+    fi
+    token="$(<"$directory/token")"
+    if [ "$token" != "$previous" ]; then
+      previous="$token"
+      last_progress=$SECONDS
+      signal="progress token changed"
+    fi
+    if [ "$CP_WAIT_ACTIVE" = true ]; then
+      last_progress=$SECONDS
+      signal="operation running"
+    fi
+    now="$(date +%s)"
+    if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= CP_MAX_END_EPOCH )); then
+      rm -rf -- "$directory"
+      return 75
+    fi
+    if (( SECONDS - last_progress >= stall )); then
+      printf '%s: stalled (last signal: %s, age %ss).\n' \
+        "$description" "$signal" "$((SECONDS - last_progress))" >&2
+      rm -rf -- "$directory"
+      return 4
+    fi
+    if (( SECONDS >= next_progress )); then
+      printf '%s %s: waiting; last signal: %s, age %ss.\n' \
+        "$(date -u +%H:%M:%SZ)" "$description" "$signal" "$((SECONDS - last_progress))"
+      next_progress=$((SECONDS + progress_interval))
+    fi
+    delay=$interval
+    remaining=$((stall - (SECONDS - last_progress)))
+    (( delay <= remaining )) || delay=$remaining
+    remaining=$((next_progress - SECONDS))
+    (( delay <= remaining )) || delay=$remaining
+    if [ -n "${CP_MAX_END_EPOCH:-}" ]; then
+      remaining=$((CP_MAX_END_EPOCH - now))
+      (( delay <= remaining )) || delay=$remaining
+    fi
+    cp_sleep "$delay"
+  done
+}
+
 cp_wait() {
   local description="$1" timeout="$2"
   shift 2

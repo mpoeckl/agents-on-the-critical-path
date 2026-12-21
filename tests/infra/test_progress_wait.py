@@ -1,0 +1,63 @@
+# ruff: noqa: S603, S607
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+LIBRARY = Path(__file__).resolve().parents[2] / "scripts/azure-ops.d/lib.sh"
+
+
+def run_wait(script: str, **environment: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", "-c", f'source "$CP_LIBRARY"; {script}'],
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(LIBRARY),
+            "CP_WAIT_INTERVAL": "1",
+            "CP_PROGRESS_SECONDS": "1",
+        }
+        | environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+
+
+def test_running_operation_remains_progress_until_completion() -> None:
+    result = run_wait(
+        "calls=0; probe() { calls=$((calls + 1)); "
+        'echo unchanged; CP_WAIT_ACTIVE=true; [ "$calls" -ge 4 ]; }; '
+        'cp_wait_progress "stack example" 2 probe'
+    )
+    assert result.returncode == 0, result.stderr
+    assert "operation running" in result.stdout
+
+
+def test_unchanged_parent_without_running_operation_stalls() -> None:
+    result = run_wait(
+        'probe() { echo unchanged; return 1; }; cp_wait_progress "stack example" 2 probe'
+    )
+    assert result.returncode == 4
+    assert "stack example: stalled" in result.stderr
+    assert "progress token changed" in result.stderr
+
+
+def test_maximum_runtime_stops_polling() -> None:
+    result = run_wait(
+        "probe() { echo unchanged; CP_WAIT_ACTIVE=true; return 1; }; "
+        'cp_wait_progress "stack example" 2 probe',
+        CP_MAX_END_EPOCH="1",
+    )
+    assert result.returncode == 75
+
+
+def test_probe_failure_is_not_reported_as_stall() -> None:
+    result = run_wait(
+        'probe() { echo "ERROR: (AuthorizationFailed)" >&2; return 3; }; '
+        'cp_wait_progress "stack example" 2 probe'
+    )
+    assert result.returncode == 3
+    assert "AuthorizationFailed" in result.stderr
