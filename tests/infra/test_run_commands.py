@@ -200,7 +200,7 @@ echo "deadline:$CP_DEADLINE"
 """
     result = subprocess.run(  # noqa: S603
         ["/bin/bash", "-c", harness],
-        env=env,
+        env=env | {"CP_MAX_MINUTES": "110", "CP_MAX_END_EPOCH": ""},
         capture_output=True,
         text=True,
         check=True,

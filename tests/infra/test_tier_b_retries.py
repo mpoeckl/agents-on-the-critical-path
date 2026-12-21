@@ -120,6 +120,13 @@ def test_exhaustion_and_non_transient_errors(azure: tuple[dict[str, str], Path])
     assert (azure[1].parent / "delays").read_text().splitlines() == ["30", "60", "120"]
 
 
+def test_retry_call_accepts_unlimited_command_deadline(azure: tuple[dict[str, str], Path]) -> None:
+    result, count = run(azure, [{"out": "{}\n"}], "cp_deadline 15; az resource show")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "{}\n"
+    assert count == 1
+
+
 @pytest.mark.parametrize("error", ["resource-429", "ERROR: resource-429 failed"])
 def test_resource_name_is_not_a_throttling_error(
     azure: tuple[dict[str, str], Path], error: str
