@@ -568,7 +568,10 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
     assert "Bootstrap extension" in result.stdout
     assert "westeurope" in result.stdout
     assert "7d50a3e0f50800527909a725b3dcda5d1217178f" in result.stdout
-    assert result.stdout.rstrip().endswith("deployed")
+    assert result.stdout.splitlines()[-2:] == [
+        "deployed",
+        "RESULT command=tier-b-up status=ok exit=0",
+    ]
     logged = json.dumps(calls)
     assert "adminPassword" not in logged
     assert "test-only" not in logged
@@ -757,7 +760,10 @@ def test_tier_b_status_wait_resets_stall_only_on_new_step(tmp_path: Path) -> Non
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Step 1/11" in result.stdout
     assert "Step 2/11" in result.stdout
-    assert result.stdout.rstrip().endswith("deployed")
+    assert result.stdout.splitlines()[-2:] == [
+        "deployed",
+        "RESULT command=tier-b-status status=ok exit=0",
+    ]
 
 
 def test_tier_b_status_wait_distinguishes_stall_and_deadline(tmp_path: Path) -> None:
@@ -795,7 +801,10 @@ def test_tier_b_status_wait_fails_on_terminal_failure(tmp_path: Path) -> None:
     env.update(TEST_SNAPSHOTS="failed", CP_HOST_WAIT_SECONDS="10")
     result = _run(f"tier-b-status {RUN} --wait", env)
     assert result.returncode != 0
-    assert result.stdout.rstrip().endswith("failed")
+    assert result.stdout.splitlines()[-2:] == [
+        "failed",
+        "RESULT command=tier-b-status status=failed exit=1",
+    ]
     assert "stalled" not in result.stdout
 
 
@@ -982,7 +991,10 @@ def test_tier_b_status_limits_output_and_reports_summary(
     )
     result = _run(f"tier-b-status {RUN}", env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.rstrip().endswith(summary)
+    assert result.stdout.splitlines()[-2:] == [
+        summary,
+        "RESULT command=tier-b-status status=ok exit=0",
+    ]
     assert "[Build cluster - Step 1/11]" in result.stdout
     assert result.stdout.count("[Build cluster - Step 3/11]") == 1
     assert "Connected" in result.stdout
@@ -1281,7 +1293,10 @@ def test_tier_b_status_reports_localbox_resource_group_deployments(tmp_path: Pat
     assert "ValidationDeploymentFailed" in result.stdout
     assert "localcluster-deploy" in result.stdout
     assert "secret-canary" not in result.stdout
-    assert result.stdout.rstrip().endswith("failed")
+    assert result.stdout.splitlines()[-2:] == [
+        "failed",
+        "RESULT command=tier-b-status status=ok exit=0",
+    ]
 
 
 def test_tier_b_status_reports_host_power_events(tmp_path: Path) -> None:
@@ -1368,7 +1383,10 @@ def test_tier_b_status_reports_host_power_events(tmp_path: Path) -> None:
         in result.stdout
     )
     assert "Require a tag" not in result.stdout
-    assert result.stdout.rstrip().endswith("failed")
+    assert result.stdout.splitlines()[-2:] == [
+        "failed",
+        "RESULT command=tier-b-status status=ok exit=0",
+    ]
     assert not _has_mutation(_calls(env))
     activity_calls = [
         call for call in _calls(env) if call[:3] == ["monitor", "activity-log", "list"]
