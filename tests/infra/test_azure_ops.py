@@ -392,7 +392,7 @@ def test_stack_up_fails_on_non_not_found_error(
         env=env | {"AZ_STACK_ERROR": "InternalServerError"},
     )
     assert result.returncode != 0
-    assert "Unable to read deployment stack generation (code Unknown)." in result.stderr
+    assert "Unable to read deployment stack state (code Unknown)." in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -444,6 +444,98 @@ def test_stack_up_refuses_unknown_stack_name(
     assert result.returncode != 0
     assert "Unsupported deployment stack name." in result.stderr
     assert not log_path.exists()
+
+
+def test_no_wait_stack_up_polls_until_deployment_completes(tmp_path: Path) -> None:
+    params = tmp_path / "parameters.json"
+    params.write_text("{}", encoding="utf-8")
+    calls = tmp_path / "calls.txt"
+    script = f"""
+source '{LIBRARY}'
+state_reads=0
+json_reads=0
+az() {{
+  printf '%s\\n' "$*" >>"$CALLS"
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then
+        state_reads=$((state_reads + 1))
+        if (( state_reads == 1 )); then echo Succeeded; else echo Deploying; fi
+      elif [[ " $* " == *" --query tags.generation "* ]]; then
+        echo g123abc
+      elif [[ " $* " == *" -o json "* ]]; then
+        json_reads=$((json_reads + 1))
+        if (( json_reads == 1 )); then
+          echo '{{"properties":{{"provisioningState":"Deploying","deploymentId":"/subscriptions/s/resourceGroups/rg/providers/Microsoft.Resources/deployments/deploy","resources":[]}}}}'
+        else
+          echo '{{"properties":{{"provisioningState":"Succeeded","resources":[]}}}}'
+        fi
+      fi
+      ;;
+    "deployment operation group")
+      echo '[{{"properties":{{"provisioningState":"Running","timestamp":"2026-01-01T00:00:00Z","targetResource":{{"id":"resource"}}}}}}]'
+      ;;
+  esac
+}}
+CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
+  cp_stack_up cp-platform rg main.bicep '{params}' DenyDelete
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"CALLS": str(calls), "CP_PROGRESS_SECONDS": "30"},
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    entries = calls.read_text(encoding="utf-8").splitlines()
+    assert any(entry.startswith("stack group create ") and "--no-wait" in entry for entry in entries)
+    assert any(entry.startswith("deployment operation group list ") for entry in entries)
+
+
+def test_stack_settle_stall_names_stack_and_state(tmp_path: Path) -> None:
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Deploying
+      elif [[ " $* " == *" -o json "* ]]; then
+        echo '{{"properties":{{"provisioningState":"Deploying","deploymentId":"/deployments/deploy","resources":[]}}}}'
+      fi
+      ;;
+    "deployment operation group") echo '[]' ;;
+  esac
+}}
+CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 cp_stack_settle cp-platform rg
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"CP_PROGRESS_SECONDS": "30"},
+        timeout=10,
+    )
+    assert result.returncode == 4
+    assert "deployment stack cp-platform in state deploying: stalled" in result.stderr
+
+
+def test_stack_down_fails_when_resource_group_is_missing() -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; az() {{ echo 'ERROR: (ResourceGroupNotFound) missing'; return 1; }}; "
+            "cp_stack_down cp-platform rg",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "Resource group rg was not found." in result.stderr
 
 
 @pytest.mark.parametrize(
