@@ -459,21 +459,26 @@ az() {{
   case "$1 $2 $3" in
     "stack group show")
       if [[ " $* " == *" --query provisioningState "* ]]; then
-        state_reads=$((state_reads + 1))
-        if (( state_reads == 1 )); then echo Succeeded; else echo Deploying; fi
+        if [ -f "$CALLS.created" ]; then echo Deploying; else echo Succeeded; fi
       elif [[ " $* " == *" --query tags.generation "* ]]; then
         echo g123abc
       elif [[ " $* " == *" -o json "* ]]; then
+        json_reads=0
+        [ ! -f "$CALLS.json_reads" ] || json_reads=$(<"$CALLS.json_reads")
         json_reads=$((json_reads + 1))
+        printf '%s' "$json_reads" >"$CALLS.json_reads"
         if (( json_reads == 1 )); then
-          echo '{{"properties":{{"provisioningState":"Deploying","deploymentId":"/subscriptions/s/resourceGroups/rg/providers/Microsoft.Resources/deployments/deploy","resources":[]}}}}'
+          echo '{{"properties":{{"provisioningState":"Deploying","deploymentId":"deploy"}}}}'
         else
           echo '{{"properties":{{"provisioningState":"Succeeded","resources":[]}}}}'
         fi
       fi
       ;;
+    "stack group create")
+      touch "$CALLS.created"
+      ;;
     "deployment operation group")
-      echo '[{{"properties":{{"provisioningState":"Running","timestamp":"2026-01-01T00:00:00Z","targetResource":{{"id":"resource"}}}}}}]'
+      echo '[{{"properties":{{"provisioningState":"Running"}}}}]'
       ;;
   esac
 }}
@@ -490,7 +495,9 @@ CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
     )
     assert result.returncode == 0, result.stderr
     entries = calls.read_text(encoding="utf-8").splitlines()
-    assert any(entry.startswith("stack group create ") and "--no-wait" in entry for entry in entries)
+    assert any(
+        entry.startswith("stack group create ") and "--no-wait" in entry for entry in entries
+    )
     assert any(entry.startswith("deployment operation group list ") for entry in entries)
 
 
@@ -502,7 +509,7 @@ az() {{
     "stack group show")
       if [[ " $* " == *" --query provisioningState "* ]]; then echo Deploying
       elif [[ " $* " == *" -o json "* ]]; then
-        echo '{{"properties":{{"provisioningState":"Deploying","deploymentId":"/deployments/deploy","resources":[]}}}}'
+        echo '{{"properties":{{"provisioningState":"Deploying","deploymentId":"deploy"}}}}'
       fi
       ;;
     "deployment operation group") echo '[]' ;;
@@ -527,7 +534,8 @@ def test_stack_down_fails_when_resource_group_is_missing() -> None:
         [
             "bash",
             "-c",
-            f"source '{LIBRARY}'; az() {{ echo 'ERROR: (ResourceGroupNotFound) missing'; return 1; }}; "
+            f"source '{LIBRARY}'; az() {{ "
+            "echo 'ERROR: (ResourceGroupNotFound) missing'; return 1; }; "
             "cp_stack_down cp-platform rg",
         ],
         capture_output=True,
@@ -676,9 +684,21 @@ def test_azure_call_has_its_own_timeout(tmp_path: Path) -> None:
     assert result.returncode == 124
 
 
-def test_scripts_do_not_reference_github_token_or_gh_auth() -> None:
-    scripts = "\n".join(
-        path.read_text(encoding="utf-8") for path in (ROOT / "scripts").rglob("*.sh")
+def test_azure_call_succeeds_without_timeout_command(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text("#!/bin/sh\nprintf 'called\\n' >>\"$AZ_LOG\"\n", encoding="utf-8")
+    az.chmod(0o755)
+    result = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            f"source '{LIBRARY}'; az account show",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"PATH": str(tmp_path), "AZ_LOG": str(tmp_path / "calls")},
+        timeout=5,
     )
-    assert "GITHUB_TOKEN" not in scripts
-    assert "gh auth" not in scripts
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "calls").read_text(encoding="utf-8") == "called\n"

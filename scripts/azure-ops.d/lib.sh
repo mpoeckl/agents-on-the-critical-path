@@ -421,6 +421,10 @@ az() {
   executable="$(type -P az)" || { echo "AzureCliUnavailable" >&2; return 127; }
   timeout_seconds="${CP_AZ_CALL_TIMEOUT:-86400}"
   [[ "$timeout_seconds" =~ ^[0-9]+$ ]] || timeout_seconds=86400
+  if ! command -v timeout >/dev/null 2>&1; then
+    "$executable" "$@"
+    return $?
+  fi
   for deadline in "${CP_DEADLINE:-0}" "${CP_AZ_WAIT_DEADLINE:-0}"; do
     if (( deadline > 0 )); then
       remaining=$((deadline - SECONDS))
