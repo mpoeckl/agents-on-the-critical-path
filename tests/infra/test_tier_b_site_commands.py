@@ -3182,7 +3182,7 @@ else:
     assert result.returncode == 0, result.stderr
 
 
-def test_running_stack_wait_near_deadline_marks_resumable_state(tmp_path: Path) -> None:
+def test_running_stack_wait_near_maximum_run_time_marks_resumable_state(tmp_path: Path) -> None:
     env = _environment(
         tmp_path,
         """#!/usr/bin/env python3
@@ -3443,7 +3443,7 @@ else:
     assert "| SQL Server extension | Creating |" in result.stdout
 
 
-def test_sql_step_deadline_prints_continuation_before_configuration(tmp_path: Path) -> None:
+def test_sql_step_maximum_run_time_marks_resumable_before_configuration(tmp_path: Path) -> None:
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
         f"CP_RUN_ID={RUN}; TIER_B_SITE_ROWS=''; TIER_B_SITE_CONTINUATION=false; "
@@ -4624,15 +4624,15 @@ exit 1
 
 
 @pytest.mark.parametrize(
-    ("code", "resource", "deadline", "conflicts", "applies", "success"),
+    ("code", "resource", "deadline", "conflicts", "applies", "success", "resumable"),
     [
-        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 1, 2, True),
-        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 2, 3, True),
-        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 3, 4, True),
-        ("Other", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 1, 1, False),
-        ("HCRP409", "sql-tb1a2b3c/Other", False, 1, 1, False),
-        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", True, 1, 1, True),
-        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 4, 4, False),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 1, 2, True, False),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 2, 3, True, False),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 3, 4, True, False),
+        ("Other", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 1, 1, False, False),
+        ("HCRP409", "sql-tb1a2b3c/Other", False, 1, 1, False, False),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", True, 1, 1, True, True),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 4, 4, False, False),
     ],
 )
 def test_site_stack_retries_only_sql_extension_conflict(
@@ -4643,6 +4643,7 @@ def test_site_stack_retries_only_sql_extension_conflict(
     conflicts: int,
     applies: int,
     success: bool,
+    resumable: bool,
 ) -> None:
     env = _environment(
         tmp_path,
@@ -4697,14 +4698,15 @@ else:
         '[ "$EXPIRE" != true ] || CP_DEADLINE=$((SECONDS + 1)); fi; '
         '[ "$(cat "$APPLIES")" -gt "$CONFLICTS" ]; }; '
         'sleep() { echo "$1" >> "$RETRY_DELAYS"; SECONDS=$((SECONDS + $1)); }; '
-        "tier_b_site_apply_stack abcdef0-1 . params"
+        "status=0; tier_b_site_apply_stack abcdef0-1 . params || status=$?; "
+        'printf "continuation=%s\\\\n" "$TIER_B_SITE_CONTINUATION"; exit "$status"'
     )
     result = subprocess.run(
         ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
     )
     assert (result.returncode == 0) == success, result.stdout + result.stderr
     assert int(counter.read_text()) == applies
-    assert "Continue with /azure" not in result.stdout
+    assert f"continuation={str(resumable).lower()}" in result.stdout
     assert ("SQL Server extension provisioning state: Creating" in result.stdout) == (applies >= 2)
     delays = Path(env["RETRY_DELAYS"])
     expected_delays = ["30", "60", "120"][: applies - 1]
@@ -4786,10 +4788,9 @@ tier_b_site_apply_stack abcdef0-1 . params
 
 @pytest.mark.parametrize("kind", ["submission", "async"])
 @pytest.mark.parametrize(("stop_attempt", "remaining"), [(1, 15), (2, 45), (3, 90)])
-def test_site_retry_delay_exceeding_deadline_continues_without_marker(
+def test_site_retry_delay_exceeding_maximum_run_time_marks_resumable(
     tmp_path: Path, kind: str, stop_attempt: int, remaining: int
 ) -> None:
-    marker = tmp_path / "continuation"
     command = """
 source scripts/azure-ops.d/_tier_b_site.sh
 unset SECONDS; SECONDS=0
@@ -4811,6 +4812,7 @@ tier_b_site_sql_extension_conflict() {
   return 0
 }
 tier_b_site_apply_stack abcdef0-1 . params
+test "$TIER_B_SITE_CONTINUATION" = true
 printf 'submissions=%s applied=%s\\n' "$submissions" "$TIER_B_SITE_STACK_APPLIED"
 """
     # Function positional parameters shadow the script arguments.
@@ -4823,9 +4825,8 @@ printf 'submissions=%s applied=%s\\n' "$submissions" "$TIER_B_SITE_STACK_APPLIED
         ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Continue with /azure" not in result.stdout
+    assert "Continue with" not in result.stdout
     assert f"submissions={stop_attempt} applied={str(kind == 'async').lower()}" in result.stdout
-    assert not marker.exists()
 
 
 def test_site_retry_delay_error_is_not_treated_as_deadline() -> None:
@@ -5022,8 +5023,7 @@ if [ "$TIER_B_SITE_CONTINUATION" = true ]; then exit 75; fi
         assert "last progress 1200s ago" in result.stdout
 
 
-def test_site_marker_not_inherited_from_previous_wait(tmp_path: Path) -> None:
-    marker = tmp_path / "continuation"
+def test_site_continuation_state_is_set_by_helper() -> None:
     command = """
 source scripts/azure-ops.d/_tier_b_site.sh
 unset SECONDS; SECONDS=0
@@ -5039,6 +5039,7 @@ ready() { return 1; }
 snapshot() { echo static; }
 tier_b_site_wait_progress second ready snapshot || :
 tier_b_site_continue "$CP_RUN_ID" abcdef0-1
+printf 'continuation=%s\\n' "$TIER_B_SITE_CONTINUATION"
 """
     result = subprocess.run(
         ["bash", "-c", command, "bash"],
@@ -5048,8 +5049,7 @@ tier_b_site_continue "$CP_RUN_ID" abcdef0-1
         check=False,
     )
     assert result.returncode == 0, result.stderr + result.stdout
-    assert not marker.exists()
-    assert "Continue with /azure" not in result.stdout
+    assert "continuation=true" in result.stdout
 
 
 def test_site_flux_terminal_state_fails_without_continuation() -> None:
