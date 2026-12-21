@@ -64,6 +64,12 @@ def test_maximum_runtime_is_inherited_by_child_shell() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_deadline_uses_maximum_not_legacy_duration() -> None:
+    result = run_wait("cp_deadline 999; cp_remaining", CP_MAX_MINUTES="0")
+    assert result.returncode == 0
+    assert result.stdout.strip() == "0"
+
+
 def test_probe_failure_is_not_reported_as_stall() -> None:
     result = run_wait(
         'probe() { echo "ERROR: (AuthorizationFailed) denied 127.0.0.1" >&2; return 3; }; '

@@ -97,11 +97,17 @@ cp_max_init() {
 cp_deadline() {
   [[ "${1:-}" =~ ^[0-9]+$ ]] || { echo "Deadline must be a number of minutes."; return 1; }
   cp_max_init || return $?
-  CP_DEADLINE=$((SECONDS + $1 * 60))
+  local remaining=999999999
+  if [ -n "${CP_MAX_MINUTES:-}" ]; then
+    [[ "${CP_MAX_END_EPOCH:-}" =~ ^[0-9]+$ ]] || return 2
+    remaining=$((10#$CP_MAX_END_EPOCH - $(date +%s)))
+    (( remaining > 0 )) || remaining=0
+  fi
+  CP_DEADLINE=$((SECONDS + remaining))
 }
 
 cp_remaining() {
-  local deadline="${CP_DEADLINE:-0}"
+  local deadline="${CP_DEADLINE:-$((SECONDS + 999999999))}"
   local remaining=$((deadline - SECONDS))
   (( remaining > 0 )) || remaining=0
   printf '%s\n' "$remaining"
