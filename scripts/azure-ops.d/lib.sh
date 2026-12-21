@@ -350,7 +350,11 @@ cp_wait_transient_error() {
 }
 
 cp_wait_error_message() {
-  printf '%s\n' "$1" | sed -n '1p' |
+  printf '%s\n' "$1" | awk '
+    /^[[:space:]]*ERROR([[:space:]:]|$)/ { print; found = 1; exit }
+    !first && /[^[:space:]]/ { first = $0 }
+    END { if (!found && first) print first }
+  ' |
     sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g;
       s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g;
       s/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g;
@@ -377,13 +381,16 @@ cp_wait_progress() {
   directory="$(mktemp -d)" || return 1
   while true; do
     CP_WAIT_ACTIVE=false
-    if "$@" >"$directory/token" 2>"$directory/error"; then
+    status=0
+    "$@" >"$directory/token" 2>"$directory/error" || status=$?
+    error="$(<"$directory/error")"
+    if (( status <= 1 )) && ! grep -Eq '^[[:space:]]*ERROR([[:space:]:]|$)' <<<"$error"; then
+      error=""
+    fi
+    if (( status == 0 )) && [ -z "$error" ]; then
       rm -rf -- "$directory"
       return 0
-    else
-      status=$?
     fi
-    error="$(<"$directory/error")"
     if [ -n "$error" ]; then
       last_error="$error"
     fi

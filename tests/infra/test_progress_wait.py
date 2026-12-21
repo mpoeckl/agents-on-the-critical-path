@@ -78,16 +78,36 @@ def test_probe_failure_is_not_reported_as_stall() -> None:
 def test_transient_probe_error_is_retried() -> None:
     result = run_wait(
         'calls=0; probe() { calls=$((calls + 1)); [ "$calls" -gt 1 ] && return 0; '
-        'echo "HTTP 429 throttled" >&2; return 1; }; cp_wait_progress "stack example" 2 probe'
+        'echo "ERROR: HTTP 429 throttled" >&2; return 1; }; '
+        'cp_wait_progress "stack example" 2 probe'
     )
     assert result.returncode == 0, result.stderr
 
 
 def test_stall_reports_last_masked_service_error() -> None:
     result = run_wait(
-        'probe() { echo "HTTP 503 unavailable 127.0.0.1" >&2; return 1; }; '
+        'probe() { echo "ERROR: HTTP 503 unavailable 127.0.0.1" >&2; return 1; }; '
         'cp_wait_progress "stack example" 2 probe'
     )
     assert result.returncode == 4
     assert "HTTP 503 unavailable <ip>" in result.stderr
     assert "127.0.0.1" not in result.stderr
+
+
+def test_pending_probe_ignores_notices() -> None:
+    result = run_wait(
+        'calls=0; probe() { calls=$((calls + 1)); [ "$calls" -gt 2 ] && return 0; '
+        'echo "WARNING: notice" >&2; echo unchanged; return 1; }; '
+        'cp_wait_progress "stack example" 3 probe'
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_probe_reports_error_after_notice() -> None:
+    result = run_wait(
+        'probe() { printf "WARNING: notice\\nERROR: (AuthorizationFailed) denied\\n" >&2; '
+        'return 1; }; cp_wait_progress "stack example" 2 probe'
+    )
+    assert result.returncode == 1
+    assert "ERROR: (AuthorizationFailed) denied" in result.stderr
+    assert "WARNING: notice" not in result.stderr
