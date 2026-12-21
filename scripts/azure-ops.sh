@@ -638,10 +638,15 @@ PY
 
   *)
     if [[ "$op" =~ ^[a-z][a-z0-9-]{1,30}$ ]] && [ -f "$script_dir/azure-ops.d/$op.sh" ]; then
-      if bash "$script_dir/azure-ops.d/$op.sh" "${words[@]:2}"; then
+      setsid bash "$script_dir/azure-ops.d/$op.sh" "${words[@]:2}" <&0 &
+      CP_COMMAND_CHILD_PID=$!
+      if wait "$CP_COMMAND_CHILD_PID"; then
+        unset CP_COMMAND_CHILD_PID
         exit 0
       else
-        exit $?
+        status=$?
+        unset CP_COMMAND_CHILD_PID
+        exit "$status"
       fi
     fi
     echo "Unknown command. Use \`/azure help\`."

@@ -36,6 +36,15 @@ cp_command_finish() {
 
 cp_command_interrupted() {
   trap - INT TERM
+  if [ -n "${CP_COMMAND_CHILD_PID:-}" ]; then
+    local child="$CP_COMMAND_CHILD_PID" watchdog
+    kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+    (sleep 2; kill -KILL -- "-$child" 2>/dev/null || true) >/dev/null 2>&1 &
+    watchdog=$!
+    wait "$child" 2>/dev/null || true
+    kill "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
+  fi
   exit 75
 }
 
