@@ -91,7 +91,7 @@ policy_extension_ready() {
 
 policy_wait_extension() {
   local stop=$((SECONDS + 1200)) result
-  while (( SECONDS < stop && SECONDS < CP_DEADLINE )); do
+  while (( SECONDS < stop )) && (( $(cp_remaining) > 0 )); do
     result=0
     policy_extension_ready || result=$?
     [ "$result" -ne 0 ] || return 0

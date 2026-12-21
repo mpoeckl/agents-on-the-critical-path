@@ -97,17 +97,27 @@ cp_max_init() {
 cp_deadline() {
   [[ "${1:-}" =~ ^[0-9]+$ ]] || { echo "Deadline must be a number of minutes."; return 1; }
   cp_max_init || return $?
-  local remaining=999999999
+  local remaining
+  CP_DEADLINE=0
   if [ -n "${CP_MAX_MINUTES:-}" ]; then
     [[ "${CP_MAX_END_EPOCH:-}" =~ ^[0-9]+$ ]] || return 2
     remaining=$((10#$CP_MAX_END_EPOCH - $(date +%s)))
     (( remaining > 0 )) || remaining=0
+    CP_DEADLINE=$((SECONDS + remaining))
   fi
-  CP_DEADLINE=$((SECONDS + remaining))
 }
 
 cp_remaining() {
-  local deadline="${CP_DEADLINE:-$((SECONDS + 999999999))}"
+  local deadline="${CP_DEADLINE:-0}"
+  if (( deadline == 0 )); then
+    if [ -n "${CP_MAX_MINUTES:-}" ] && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+      (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+      printf '0\n'
+    else
+      printf '999999999\n'
+    fi
+    return 0
+  fi
   local remaining=$((deadline - SECONDS))
   (( remaining > 0 )) || remaining=0
   printf '%s\n' "$remaining"
@@ -256,7 +266,7 @@ for attempt in range(1, 5):
         print(f"DeadlineExceeded attempt {attempt}", file=sys.stderr)
         sys.exit(124)
     try:
-        call_timeout = min(remaining, 86400) if remaining is not None else None
+        call_timeout = min(remaining, 86400) if remaining is not None else 86400
         result = subprocess.run([executable, *args], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, timeout=call_timeout, check=False)
     except subprocess.TimeoutExpired:
@@ -872,6 +882,10 @@ cp_bounded() {
   local remaining
   remaining="$(cp_remaining)"
   (( remaining > 0 )) || return 124
+  if (( ${CP_DEADLINE:-0} == 0 )); then
+    "$@"
+    return $?
+  fi
   if [ "${1:-}" = az ] && [ "${CP_AZ_RETRY:-false}" = true ] &&
     declare -F az >/dev/null; then
     shift

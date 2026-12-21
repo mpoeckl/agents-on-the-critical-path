@@ -549,7 +549,7 @@ main() {
   fi
   cp_init || return 1
   cp_deadline 100 || return 1
-  FLOW_DEADLINE=$((CP_DEADLINE - 600))
+  FLOW_DEADLINE=$((SECONDS + $(cp_remaining) - 600))
   CP_RUN_ID="$1"
   SITE_STACK="cp-site-$1"
   export CP_RUN_ID

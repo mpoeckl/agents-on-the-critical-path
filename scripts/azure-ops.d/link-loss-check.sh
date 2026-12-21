@@ -1035,7 +1035,7 @@ main() {
   }
   cp_init
   cp_deadline 110
-  FLOW_DEADLINE=$((CP_DEADLINE - 1800))
+  FLOW_DEADLINE=$((SECONDS + $(cp_remaining) - 1800))
   trap cleanup EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT

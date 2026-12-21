@@ -70,6 +70,32 @@ def test_deadline_uses_maximum_not_legacy_duration() -> None:
     assert result.stdout.strip() == "0"
 
 
+def test_unlimited_deadline_uses_zero_and_remaining_uses_sentinel() -> None:
+    result = run_wait(
+        "unset CP_MAX_MINUTES CP_MAX_END_EPOCH; cp_deadline 1; "
+        'printf "%s " "$CP_DEADLINE"; cp_remaining'
+    )
+    assert result.returncode == 0
+    assert result.stdout.strip() == "0 999999999"
+
+
+def test_unlimited_bounded_call_does_not_invoke_timeout() -> None:
+    result = run_wait(
+        "unset CP_MAX_MINUTES CP_MAX_END_EPOCH; cp_deadline 1; "
+        'timeout() { return 42; }; cp_bounded printf "completed\\n"'
+    )
+    assert result.returncode == 0
+    assert result.stdout == "completed\n"
+
+
+def test_unlimited_remaining_succeeds_in_failed_exit_trap() -> None:
+    result = run_wait(
+        'set -e; trap \'remaining="$(cp_remaining)"; echo "$remaining"\' EXIT; exit 1'
+    )
+    assert result.returncode == 1
+    assert result.stdout.strip() == "999999999"
+
+
 def test_probe_failure_is_not_reported_as_stall() -> None:
     result = run_wait(
         'probe() { echo "ERROR: (AuthorizationFailed) denied 127.0.0.1" >&2; return 3; }; '
