@@ -17,6 +17,8 @@ ZONE_SCRIPT = ROOT / "scripts/azure-ops.d/cloud-zone-up.sh"
 RUN = "t1a2b3c"
 DECISION = "dec-0123456789ABCDEFGHJKMNPQRS"
 HANDOFF = "ho-0123456789ABCDEFGHJKMNPQRS"
+CORRELATION = "cor-0123456789ABCDEFGHJKMNPQRS"
+MESSAGE = "msg-0123456789ABCDEFGHJKMNPQRS"
 
 
 def _fake_node(tmp_path: Path, logs: str = "") -> tuple[dict[str, str], Path]:
@@ -248,6 +250,85 @@ def test_node_runner_refuses_bad_arguments_before_kubectl(tmp_path: Path) -> Non
     assert result.returncode == 2
     assert json.loads(result.stdout)["outcome"] == "arguments"
     assert not calls.exists()
+
+
+def test_node_runner_filters_notification_identifiers(tmp_path: Path) -> None:
+    valid = {
+        "run": RUN,
+        "step": "notification-sent",
+        "outcome": "passed",
+        "correlationId": CORRELATION,
+        "messageId": MESSAGE,
+    }
+    bad = valid | {"correlationId": "cor-malformed"}
+    environment, _ = _fake_node(tmp_path, "\n".join(map(json.dumps, [valid, bad])))
+    result = _run(environment, "status", RUN)
+    assert result.returncode == 0
+    assert [json.loads(line) for line in result.stdout.splitlines()] == [valid]
+
+
+@pytest.mark.parametrize(
+    ("missing_line", "relay", "expected_step"),
+    [
+        (False, 1, "notification received in cloud|passed"),
+        (False, 0, "notification received in cloud|failed"),
+        (True, 1, "notification sent from site|failed"),
+    ],
+)
+def test_tier_a_flow_requires_cloud_notification(
+    tmp_path: Path, missing_line: bool, relay: int, expected_step: str
+) -> None:
+    source = AZURE_SCRIPT.read_text(encoding="utf-8")
+    flow = source.split("run_flow() {", 1)[1].split("\n}\n", 1)[0]
+    lines = [
+        {"step": "proposal", "outcome": "passed", "decisionId": DECISION},
+        {
+            "step": "notification-sent",
+            "outcome": "passed",
+            "correlationId": CORRELATION,
+            "messageId": MESSAGE,
+        },
+        {"step": "approved", "outcome": "passed", "decisionId": DECISION},
+        {"step": "handed-off", "outcome": "passed", "decisionId": DECISION, "handoffId": HANDOFF},
+        {"step": "closed", "outcome": "passed"},
+        {"step": "ledger", "outcome": "passed"},
+    ]
+    if missing_line:
+        lines.pop(1)
+    (tmp_path / "logs").write_text("\n".join(map(json.dumps, lines)))
+    script = f"""
+source "{PARTNER_SCRIPT}"
+TEMP_DIR="{tmp_path}"
+RG_PLATFORM=platform
+RUN_ID={RUN}
+FLOW_STARTED_AT=2026-01-01T00:00:00Z
+RECORD_ID=sample
+cp_remaining() {{ echo 6000; }}
+cp_sleep() {{ SECONDS=$((SECONDS + 300)); }}
+cp_stack_output() {{ printf '"11111111-2222-4333-8444-555555555555"'; }}
+az() {{ printf '{{"tables":[{{"rows":[[{relay},1]]}}]}}'; }}
+begin_step() {{ CURRENT_STEP="$1"; CURRENT_STEP_STARTED=$SECONDS; }}
+record_step() {{ printf '%s|%s\\n' "$1" "$2"; CURRENT_STEP=""; }}
+site_node_result_ok() {{ return 0; }}
+run_node_tool() {{
+  case "$1 $2" in
+    "tier_a_e2e.sh status") cat "$TEMP_DIR/logs" ;;
+    "ledger_verification.sh "*) printf '{{"job":"complete","result":{{"passed":true}}}}' ;;
+    *) printf '{{}}' ;;
+  esac
+}}
+run_flow() {{
+{flow}
+}}
+run_flow || {{ [ -z "$CURRENT_STEP" ] || record_step "$CURRENT_STEP" failed 0; exit 1; }}
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False, timeout=30
+    )
+    assert (result.returncode == 0) == (not missing_line and relay == 1), result.stderr
+    assert expected_step in result.stdout
+    if relay == 0:
+        assert "cloud-receipt-missing" in result.stderr
 
 
 def test_azure_runner_rejects_bad_arguments_before_azure_calls(tmp_path: Path) -> None:

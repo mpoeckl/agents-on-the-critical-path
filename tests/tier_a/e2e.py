@@ -553,10 +553,20 @@ def run(
             sent = [item for item in sent if item.get("correlationId") == correlation]
             if not sent:
                 raise E2EError("not-found")
-            ids = [_id(item.get("messageId"), "msg") for item in sent]
-            if len(ids) != len(set(ids)) or len(ids) != 1:
+            records: dict[str, str] = {}
+            for item in sent:
+                record_id = item.get("recordId")
+                if not isinstance(record_id, str) or not re.fullmatch(
+                    r"ar-[0-9A-HJKMNP-TV-Z]{26}", record_id
+                ):
+                    raise E2EError("invalid-response")
+                message_id = _id(item.get("messageId"), "msg")
+                if record_id in records and records[record_id] != message_id:
+                    raise E2EError("invalid-response")
+                records[record_id] = message_id
+            if len(records) != 1:
                 raise E2EError("duplicate-delivery")
-            return correlation, ids[0]
+            return correlation, next(iter(records.values()))
 
         try:
             correlation_id, message_id = _wait(

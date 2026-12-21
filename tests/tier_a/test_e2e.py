@@ -167,8 +167,12 @@ class FakeService:
                 items = [{"decisionId": DECISION_ID, "correlationId": CORRELATION_ID}]
             else:
                 items = [
-                    {"correlationId": correlation, "messageId": MESSAGE_ID}
-                    for correlation in self.sent_correlations
+                    {
+                        "correlationId": correlation,
+                        "messageId": MESSAGE_ID,
+                        "recordId": f"ar-{index}123456789ABCDEFGHJKMNPQRS",
+                    }
+                    for index, correlation in enumerate(self.sent_correlations)
                 ]
             for item in items:
                 item["recordedAt"] = "2026-01-01T00:00:01Z"
@@ -358,8 +362,7 @@ def test_happy_path_approves_and_prints_only_content_free_lines(
     )
     assert all(now - fake.issued_tokens[token][0] <= 240 for _path, token, now in fake.requests)
     assert all(
-        fake.issued_tokens[token][2]
-        == ("Auditor" if "/log/" in path else "HelloApprover")
+        fake.issued_tokens[token][2] == ("Auditor" if "/log/" in path else "HelloApprover")
         for path, token, _now in fake.requests
     )
 

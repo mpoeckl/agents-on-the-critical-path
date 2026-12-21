@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import UTC, date, datetime
 from typing import Protocol
 
@@ -180,7 +180,7 @@ def apply_next_entry(
                 max_attempts=max_attempts,
             )
         if status == "applied":
-            try:
+            with suppress(Exception):
                 _logs.get_logger(__name__).emit(
                     severity_number=SeverityNumber.INFO,
                     body="cp.event",
@@ -190,8 +190,6 @@ def apply_next_entry(
                         "cp.message_id": entry.message_id,
                     },
                 )
-            except Exception:
-                pass
         return status
     finally:
         connection.close()

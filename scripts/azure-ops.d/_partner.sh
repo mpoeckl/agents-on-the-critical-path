@@ -439,3 +439,45 @@ cp_partner_checks() {
   rm -f "$response"
   [ "$CP_PARTNER_CHECK_FAILED" = false ]
 }
+cp_notification_received() {
+  local correlation="$1" message="$2" customer query body response relay delivery
+  local relay_seen=false delivery_seen=false progress_at=$SECONDS
+  [[ "$correlation" =~ ^cor-[0-9A-HJKMNP-TV-Z]{26}$ ]] || return 1
+  [[ "$message" =~ ^msg-[0-9A-HJKMNP-TV-Z]{26}$ ]] || return 1
+  customer="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsCustomerId |
+    jq -er 'select(type == "string" and test("^[0-9a-fA-F-]{36}$"))')" || return 1
+  query="OTelLogs
+| extend Service = coalesce(tostring(column_ifexists('ServiceName', '')), tostring(ResourceAttributes['service.name']))
+| where tostring(Attributes['cp.message_id']) == '${message}'
+| summarize Relay = countif(Service == 'exchange-relay' and tostring(Attributes['cp.event_type']) == 'exchange.received' and tostring(Attributes['cp.correlation_id']) == '${correlation}'),
+    Delivery = countif(Service == 'notification-service' and tostring(Body) == 'cp.event')
+| project Relay, Delivery"
+  body="$(mktemp "$TEMP_DIR/notification-query.XXXXXX")" || return 1
+  chmod 600 "$body"
+  jq -cn --arg query "$query" '{query:$query,timespan:"PT2H"}' >"$body"
+  while (( SECONDS - progress_at < 300 )) && (( $(cp_remaining) > 1500 )); do
+    response="$(az rest --method post \
+      --url "https://api.loganalytics.io/v1/workspaces/${customer}/query" \
+      --resource https://api.loganalytics.io --body "@$body" \
+      -o json --only-show-errors 2>/dev/null)" || response='{}'
+    relay="$(jq -r '.tables[0].rows[0][0] // 0 | numbers' <<<"$response" 2>/dev/null)" || relay=0
+    delivery="$(jq -r '.tables[0].rows[0][1] // 0 | numbers' <<<"$response" 2>/dev/null)" || delivery=0
+    if [[ "$relay" =~ ^[0-9]+$ ]] && (( relay > 0 )) && [ "$relay_seen" = false ]; then
+      relay_seen=true
+      progress_at=$SECONDS
+    fi
+    if [[ "$delivery" =~ ^[0-9]+$ ]] && (( delivery > 0 )) && [ "$delivery_seen" = false ]; then
+      delivery_seen=true
+      progress_at=$SECONDS
+    fi
+    if [ "$relay_seen" = true ] && [ "$delivery_seen" = true ]; then
+      rm -f "$body"
+      return 0
+    fi
+    cp_sleep 10
+  done
+  rm -f "$body"
+  printf '%s\n' "cloud-receipt-missing" >&2
+  return 1
+}
+
