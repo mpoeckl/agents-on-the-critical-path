@@ -56,8 +56,28 @@ def test_maximum_runtime_stops_polling() -> None:
 
 def test_probe_failure_is_not_reported_as_stall() -> None:
     result = run_wait(
-        'probe() { echo "ERROR: (AuthorizationFailed)" >&2; return 3; }; '
+        'probe() { echo "ERROR: (AuthorizationFailed) denied 127.0.0.1" >&2; return 3; }; '
         'cp_wait_progress "stack example" 2 probe'
     )
     assert result.returncode == 1
     assert "AuthorizationFailed" in result.stderr
+    assert "denied <ip>" in result.stderr
+    assert "127.0.0.1" not in result.stderr
+
+
+def test_transient_probe_error_is_retried() -> None:
+    result = run_wait(
+        'calls=0; probe() { calls=$((calls + 1)); [ "$calls" -gt 1 ] && return 0; '
+        'echo "HTTP 429 throttled" >&2; return 1; }; cp_wait_progress "stack example" 2 probe'
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_stall_reports_last_masked_service_error() -> None:
+    result = run_wait(
+        'probe() { echo "HTTP 503 unavailable 127.0.0.1" >&2; return 1; }; '
+        'cp_wait_progress "stack example" 2 probe'
+    )
+    assert result.returncode == 4
+    assert "HTTP 503 unavailable <ip>" in result.stderr
+    assert "127.0.0.1" not in result.stderr

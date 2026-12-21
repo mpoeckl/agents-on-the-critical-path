@@ -329,13 +329,30 @@ cp_sleep() {
   sleep "$@"
 }
 
+cp_wait_transient_error() {
+  local error="$1"
+  grep -Eiq 'AuthorizationFailed|Forbidden|Invalid(Input|Template|ResourceType)|BadRequest|QuotaExceeded' <<<"$error" &&
+    return 1
+  grep -Eiq 'TooManyRequests|Throttl(ed|ing)|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+429([^0-9]|$)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+5[0-9]{2}([^0-9]|$)|Conflict|OperationInProgress|connection (reset|aborted)|ConnectionResetError|remote end closed connection' <<<"$error"
+}
+
+cp_wait_error_message() {
+  printf '%s\n' "$1" | head -n 1 |
+    sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g;
+      s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g;
+      s/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g;
+      s/[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/<email>/g;
+      s/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g;
+      s/[[:cntrl:]]/ /g' | cut -c1-240
+}
+
 # A probe prints its progress token and returns 0 when complete or 1 while pending.
 # It sets CP_WAIT_ACTIVE=true when an Azure operation it read is still non-terminal.
 cp_wait_progress() {
   local description="$1" stall="$2"
   shift 2
   local interval="${CP_WAIT_INTERVAL:-15}" progress_interval="${CP_PROGRESS_SECONDS:-60}"
-  local directory token previous="" signal="waiting for first observation"
+  local directory token previous="" signal="waiting for first observation" error="" last_error=""
   local last_progress="$SECONDS" next_progress="$SECONDS" status now remaining delay
   [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[1-9][0-9]*$ &&
      "$progress_interval" =~ ^[1-9][0-9]*$ &&
@@ -352,24 +369,32 @@ cp_wait_progress() {
     else
       status=$?
     fi
-    if (( status != 1 )); then
+    error="$(<"$directory/error")"
+    if [ -n "$error" ]; then
+      last_error="$error"
+    fi
+    if { (( status != 1 )) || [ -n "$error" ]; } &&
+      ! { [ -n "$error" ] && cp_wait_transient_error "$error"; }; then
       printf '%s: probe failed (code %s).\n' "$description" \
-        "$(cp_az_error_code "$(<"$directory/error")")" >&2
+        "$(cp_az_error_code "$error")" >&2
+      [ -z "$error" ] || cp_wait_error_message "$error" >&2
       rm -rf -- "$directory"
       case "$status" in
         4|75) return "$status" ;;
         *) return 1 ;;
       esac
     fi
-    token="$(<"$directory/token")"
-    if [ "$token" != "$previous" ]; then
-      previous="$token"
-      last_progress=$SECONDS
-      signal="progress token changed"
-    fi
-    if [ "$CP_WAIT_ACTIVE" = true ]; then
-      last_progress=$SECONDS
-      signal="operation running"
+    if [ -z "$error" ]; then
+      token="$(<"$directory/token")"
+      if [ "$token" != "$previous" ]; then
+        previous="$token"
+        last_progress=$SECONDS
+        signal="progress token changed"
+      fi
+      if [ "$CP_WAIT_ACTIVE" = true ]; then
+        last_progress=$SECONDS
+        signal="operation running"
+      fi
     fi
     now="$(date +%s)"
     if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= 10#$CP_MAX_END_EPOCH )); then
@@ -379,6 +404,10 @@ cp_wait_progress() {
     if (( SECONDS - last_progress >= stall )); then
       printf '%s: stalled (last signal: %s, age %ss).\n' \
         "$description" "$signal" "$((SECONDS - last_progress))" >&2
+      if [ -n "$last_error" ]; then
+        printf 'Last probe error (code %s):\n' "$(cp_az_error_code "$last_error")" >&2
+        cp_wait_error_message "$last_error" >&2
+      fi
       rm -rf -- "$directory"
       return 4
     fi
