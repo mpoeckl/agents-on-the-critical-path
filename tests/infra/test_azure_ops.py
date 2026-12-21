@@ -702,3 +702,35 @@ def test_azure_call_succeeds_without_timeout_command(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "calls").read_text(encoding="utf-8") == "called\n"
+
+
+def test_maximum_runtime_result_is_resumable_before_azure_call(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text(
+        '#!/bin/sh\ntouch "$AZ_CALLED"\nsleep 30\n',
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; cp_command_start test-command 'test-command arg'; "
+            "az account show",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "AZ_CALLED": str(tmp_path / "az-called"),
+            "CP_MAX_MINUTES": "0",
+        },
+        timeout=5,
+    )
+    assert result.returncode == 75
+    assert result.stdout.splitlines() == [
+        'RESULT command=test-command status=incomplete exit=75 resume="test-command arg"'
+    ]
+    assert not (tmp_path / "az-called").exists()

@@ -14,6 +14,7 @@ cp_command_start() {
   CP_COMMAND_RESULT_EMITTED=false
   trap 'cp_command_finish "$?"' EXIT
   trap 'cp_command_interrupted' INT TERM
+  cp_max_init || return $?
 }
 
 cp_command_finish() {
@@ -201,18 +202,19 @@ cp_az_retry() {
     return $?
   fi
 
-  local executable deadline=0 budget=-1
+  local executable budget=-1
   executable="$(type -P az)" || { echo "AzureCliUnavailable attempt 1" >&2; return 127; }
-  if (( ${CP_DEADLINE:-0} > 0 )); then deadline=$CP_DEADLINE; fi
-  if (( ${CP_AZ_WAIT_DEADLINE:-0} > 0 )) &&
-    (( deadline == 0 || CP_AZ_WAIT_DEADLINE < deadline )); then
-    deadline=$CP_AZ_WAIT_DEADLINE
-  fi
-  if (( deadline > 0 )); then
-    budget=$((deadline - SECONDS))
+  if [ -n "${CP_MAX_END_EPOCH:-}" ]; then
+    budget=$((10#$CP_MAX_END_EPOCH - $(date +%s)))
     if (( budget <= 0 )); then
-      echo "DeadlineExceeded attempt 1" >&2
-      return 124
+      return 75
+    fi
+  fi
+  if (( ${CP_AZ_WAIT_DEADLINE:-0} > 0 )); then
+    local wait_budget=$((CP_AZ_WAIT_DEADLINE - SECONDS))
+    (( wait_budget > 0 )) || return 124
+    if (( budget < 0 || wait_budget < budget )); then
+      budget=$wait_budget
     fi
   fi
 
@@ -413,28 +415,46 @@ cp_keep_signed_in() {
 
 az() {
   cp_keep_signed_in
+  cp_max_init || return $?
+  local max_remaining=0
+  if [ -n "${CP_MAX_END_EPOCH:-}" ]; then
+    max_remaining=$((10#$CP_MAX_END_EPOCH - $(date +%s)))
+    (( max_remaining > 0 )) || return 75
+  fi
   if [ "${CP_AZ_RETRY:-false}" = true ]; then
     cp_az_retry "$@"
-    return $?
+    local retry_status=$?
+    if (( retry_status == 124 )) && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+      (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+      return 75
+    fi
+    return "$retry_status"
   fi
-  local executable timeout_seconds remaining deadline
+  local executable timeout_seconds remaining deadline status=0
   executable="$(type -P az)" || { echo "AzureCliUnavailable" >&2; return 127; }
   timeout_seconds="${CP_AZ_CALL_TIMEOUT:-86400}"
   [[ "$timeout_seconds" =~ ^[0-9]+$ ]] || timeout_seconds=86400
+  if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( max_remaining < timeout_seconds )); then
+    timeout_seconds=$max_remaining
+  fi
   if ! command -v timeout >/dev/null 2>&1; then
     "$executable" "$@"
     return $?
   fi
-  for deadline in "${CP_DEADLINE:-0}" "${CP_AZ_WAIT_DEADLINE:-0}"; do
-    if (( deadline > 0 )); then
-      remaining=$((deadline - SECONDS))
-      (( remaining > 0 )) || return 124
-      (( remaining < timeout_seconds )) && timeout_seconds=$remaining
-    fi
-  done
-  timeout --kill-after=5 "$timeout_seconds" "$executable" "$@"
+  deadline="${CP_AZ_WAIT_DEADLINE:-0}"
+  if (( deadline > 0 )); then
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || return 124
+    (( remaining < timeout_seconds )) && timeout_seconds=$remaining
+  fi
+  timeout --kill-after=5 "$timeout_seconds" "$executable" "$@" || status=$?
+  if (( status == 124 )) && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+    (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+    return 75
+  fi
+  return "$status"
 }
-export -f cp_keep_signed_in az
+export -f cp_max_init cp_keep_signed_in az
 
 # Sleeps for a poll interval of a long command, renewing the sign-in first when it is due.
 cp_sleep() {

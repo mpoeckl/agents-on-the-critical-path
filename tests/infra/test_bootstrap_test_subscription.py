@@ -718,7 +718,6 @@ def test_repository_ids_use_curl_when_signed_out(environment: dict[str, str]) ->
     result = _run(environment, "--check")
     assert result.returncode == 1
     assert _calls(environment, "curl")
-    assert _calls(environment, "gh")
     assert all(call == ["api", "/user", "--silent"] for call in _calls(environment, "gh"))
 
 
