@@ -93,20 +93,12 @@ cp_is_not_found() {
   grep -Eiq 'NotFound|not[[:space:]]+found|could[[:space:]]+not[[:space:]]+be[[:space:]]+found|(status( code)?|http(/[0-9]+(\.[0-9]+)?)?( error)?|error|response)[^0-9]{0,20}404([^0-9]|$)|\(404\)' <<<"$1"
 }
 
-# Reports only recognised codes, never arbitrary text from an Azure response.
+# Reports a well-formed service code, never arbitrary text from an Azure response.
 cp_az_error_code() {
   local code
-  code="$(sed -nE 's/^[[:space:]]*(ERROR:[[:space:]]*)?\(([A-Za-z0-9]+)\).*/\2/p' <<<"$1" | head -n 1)"
-  case "$code" in
-    Unknown|404|429|5xx|ConnectionReset|HCRP409|OperationInProgress|AnotherOperationInProgress|Conflict|\
-      ResourceNotFound|DeploymentStackNotFound|ExtensionNotFound|PolicyAssignmentNotFound|\
-      SecretNotFound|RecordSetNotFound|NotFound|TooManyRequests|Throttled|Throttling|\
-      InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|AuthorizationFailed|\
-      Forbidden|BadRequest|InvalidInput|InvalidTemplate|InvalidResourceType|\
-      InvalidTemplateDeployment|ValidationFailed|QuotaExceeded|DeploymentFailed)
-      printf '%s\n' "$code" ;;
-    *) echo Unknown ;;
-  esac
+  code="$(sed -nE 's/^[[:space:]]*(ERROR:[[:space:]]*)?\(([A-Za-z][A-Za-z0-9_.-]{0,63})\).*/\2/p' \
+    <<<"$1" | head -n 1)"
+  [[ "$code" =~ ^[A-Za-z][A-Za-z0-9_.-]{0,63}$ ]] && printf '%s\n' "$code" || echo Unknown
 }
 
 cp_generation() {
@@ -304,7 +296,33 @@ def safe_code(code):
         "InvalidTemplateDeployment", "ValidationFailed", "QuotaExceeded",
         "DeploymentFailed",
     )
-    return next((item for item in allowed if item.lower() == code.lower()), "Unknown")
+    known = next((item for item in allowed if item.lower() == code.lower()), None)
+    if known:
+        return known
+    return code if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", code) else "Unknown"
+
+def safe_message(error):
+    lines = error.splitlines()
+    message = next((line for line in lines if re.match(r"^\s*ERROR(?:[ \t:]|$)", line)),
+                   next((line for line in lines if line.strip()), ""))
+    message = re.sub(r"eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*", "<token>", message)
+    message = re.sub(r"[A-Za-z0-9+/=_-]{40,}", "<redacted>", message)
+    message = re.sub(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+        r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<id>", message
+    )
+    message = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "<email>", message)
+    message = re.sub(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}", "<ip>", message)
+    return re.sub(r"[\x00-\x1f\x7f]", " ", message)[:240]
+
+def report_failure(code, attempt, error, expected_not_found=False):
+    if expected_not_found and code == "ResourceNotFound":
+        print("ResourceNotFound", file=sys.stderr)
+    else:
+        print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
+    message = safe_message(error)
+    if message:
+        print(message, file=sys.stderr)
 
 for attempt in range(1, 5):
     remaining = None if deadline is None else deadline - time.monotonic()
@@ -326,10 +344,8 @@ for attempt in range(1, 5):
         sys.exit(0)
     code, transient = code_for(result.stderr.decode("utf-8", errors="replace"))
     if not safe or not transient or no_replay or attempt == 4:
-        if expected_not_found and code == "ResourceNotFound":
-            print("ResourceNotFound", file=sys.stderr)
-        else:
-            print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
+        report_failure(code, attempt, result.stderr.decode("utf-8", errors="replace"),
+                       expected_not_found)
         if transient_exit and safe and transient:
             sys.exit(75)
         if transient_exit and result.returncode == 75:
@@ -337,10 +353,8 @@ for attempt in range(1, 5):
         sys.exit(result.returncode if result.returncode > 0 else 1)
     delay = 30 * 2 ** (attempt - 1)
     if deadline is not None and time.monotonic() + delay >= deadline:
-        if expected_not_found and code == "ResourceNotFound":
-            print("ResourceNotFound", file=sys.stderr)
-        else:
-            print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
+        report_failure(code, attempt, result.stderr.decode("utf-8", errors="replace"),
+                       expected_not_found)
         sys.exit(result.returncode if result.returncode > 0 else 1)
     notice(code, attempt, informational=expected_not_found and code == "ResourceNotFound")
     time.sleep(delay)

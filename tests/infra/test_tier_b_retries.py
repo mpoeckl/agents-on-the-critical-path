@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -88,6 +89,15 @@ def run(
     return result, int(counter.read_text()) if counter.exists() else 0
 
 
+def _masked_error_line(error: str) -> str:
+    message = next(
+        (line for line in error.splitlines() if line.lstrip().startswith("ERROR")),
+        next((line for line in error.splitlines() if line.strip()), ""),
+    )
+    message = re.sub(r"[A-Za-z0-9+/=_-]{40,}", "<redacted>", message)
+    return message.replace("00000000-0000-0000-0000-000000000000", "<id>")
+
+
 @pytest.mark.parametrize(
     ("error", "code"),
     [
@@ -120,7 +130,9 @@ def test_exhaustion_and_non_transient_errors(azure: tuple[dict[str, str], Path])
     assert result.returncode == 2
     assert count == 4
     assert result.stdout == ""
-    assert result.stderr == "".join(f"ERROR: (429) attempt {n}\n" for n in range(1, 5))
+    assert result.stderr == "".join(f"ERROR: (429) attempt {n}\n" for n in range(1, 5)) + (
+        "ERROR: 429 secret\n"
+    )
     assert (azure[1].parent / "delays").read_text().splitlines() == ["30", "60", "120"]
 
 
@@ -138,7 +150,7 @@ def test_resource_name_is_not_a_throttling_error(
     result, count = run(azure, [{"status": 1, "err": error}])
     assert result.returncode == 1
     assert count == 1
-    assert result.stderr == "ERROR: (Unknown) attempt 1\n"
+    assert result.stderr.splitlines() == ["ERROR: (Unknown) attempt 1", error]
 
 
 @pytest.mark.parametrize(
@@ -161,7 +173,30 @@ def test_real_errors_fail_fast(azure: tuple[dict[str, str], Path], error: str, c
     result, count = run(azure, [{"status": 1, "err": error}])
     assert result.returncode == 1
     assert count == 1
-    assert result.stderr == f"ERROR: ({code}) attempt 1\n"
+    assert result.stderr.splitlines()[0] == f"ERROR: ({code}) attempt 1"
+    assert result.stderr.splitlines()[1] == error.splitlines()[0]
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["RequestDisallowedByPolicy", "SkuNotAvailable"],
+)
+def test_real_errors_keep_code_and_mask_message(
+    azure: tuple[dict[str, str], Path], code: str
+) -> None:
+    guid = "11111111-2222-4333-8444-555555555555"
+    body = "word " * 100
+    error = f"ERROR: ({code}) resource {guid} was rejected {body}"
+    result, count = run(azure, [{"status": 1, "err": error}])
+    assert result.returncode == 1
+    assert count == 1
+    prefix = f"ERROR: ({code}) resource <id> was rejected "
+    assert result.stderr.splitlines() == [
+        f"ERROR: ({code}) attempt 1",
+        (prefix + body)[:240],
+    ]
+    assert len(result.stderr.splitlines()[1]) == 240
+    assert guid not in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -183,10 +218,16 @@ def test_not_found_is_only_retried_for_explicit_post_create_reads(
     )
     assert calls == count
     assert (result.returncode == 0) is success
-    assert result.stderr == "ERROR: (ResourceNotFound) attempt 1\n"
+    if success:
+        assert result.stderr == "ERROR: (ResourceNotFound) attempt 1\n"
+    else:
+        assert result.stderr.splitlines() == [
+            "ERROR: (ResourceNotFound) attempt 1",
+            _masked_error_line(error),
+        ]
 
 
-def test_expected_not_found_exhaustion_keeps_code_without_final_error(
+def test_expected_not_found_exhaustion_keeps_code_and_masked_message(
     azure: tuple[dict[str, str], Path],
 ) -> None:
     result, count = run(
@@ -201,6 +242,7 @@ def test_expected_not_found_exhaustion_keeps_code_without_final_error(
         "INFO: (ResourceNotFound) attempt 2\n"
         "INFO: (ResourceNotFound) attempt 3\n"
         "ResourceNotFound\n"
+        "ERROR: (ResourceNotFound) private response\n"
     )
 
 
@@ -230,8 +272,10 @@ def test_retry_not_found_alone_keeps_existing_final_error(
     )
     assert result.returncode == 3
     assert count == 4
-    assert result.stderr == "".join(
-        f"ERROR: (ResourceNotFound) attempt {attempt}\n" for attempt in range(1, 5)
+    assert (
+        result.stderr
+        == "".join(f"ERROR: (ResourceNotFound) attempt {attempt}\n" for attempt in range(1, 5))
+        + "ERROR: (ResourceNotFound) private response\n"
     )
 
 
@@ -245,7 +289,9 @@ def test_expected_not_found_mode_preserves_unexpected_failures(
     )
     assert result.returncode == 3
     assert count == 1
-    assert result.stderr == "ERROR: (AuthorizationFailed) attempt 1\n"
+    assert result.stderr == (
+        "ERROR: (AuthorizationFailed) attempt 1\nERROR: (AuthorizationFailed) private response\n"
+    )
 
 
 @pytest.mark.parametrize("error", NOT_FOUND_ERRORS.values(), ids=NOT_FOUND_ERRORS)
@@ -290,7 +336,7 @@ def test_stack_read_failures_report_only_sanitised_codes(
     assert result.returncode != 0
     assert count == 1
     assert result.stdout == ""
-    expected_code = "AuthorizationFailed" if code == "AuthorizationFailed" else "Unknown"
+    expected_code = code
     assert result.stderr == f"Unable to read deployment stack {reader} (code {expected_code}).\n"
 
 
@@ -308,7 +354,7 @@ def test_mutations_are_not_replayed(azure: tuple[dict[str, str], Path], command:
     result, count = run(azure, [{"status": 1, "err": "ERROR: 429 secret"}], command)
     assert result.returncode == 1
     assert count == 1
-    assert result.stderr == "ERROR: (429) attempt 1\n"
+    assert result.stderr == "ERROR: (429) attempt 1\nERROR: 429 secret\n"
 
 
 def test_retry_can_be_disabled(azure: tuple[dict[str, str], Path]) -> None:
@@ -330,7 +376,7 @@ def test_deadline_limits_running_call_and_retry_delay(azure: tuple[dict[str, str
     )
     assert result.returncode != 0
     assert count == 1
-    assert result.stderr == "ERROR: (429) attempt 1\n"
+    assert result.stderr == "ERROR: (429) attempt 1\nERROR: 429 secret\n"
 
 
 def test_running_call_is_stopped_at_deadline(azure: tuple[dict[str, str], Path]) -> None:
@@ -445,7 +491,7 @@ def test_write_retries_are_exhausted_with_backoff(azure: tuple[dict[str, str], P
     [
         ("ERROR: (TooManyRequests) secret", 75, "TooManyRequests"),
         ("ERROR: (InvalidResourceType) HTTP 429 secret", 1, "InvalidResourceType"),
-        ("ERROR: (SECRET_CANARY) secret", 1, "Unknown"),
+        ("ERROR: (SECRET_CANARY) secret", 1, "SECRET_CANARY"),
     ],
 )
 def test_external_retry_classifies_without_replay_or_message_leak(
@@ -459,7 +505,7 @@ def test_external_retry_classifies_without_replay_or_message_leak(
     assert result.returncode == status
     assert count == 1
     assert result.stdout == ""
-    assert result.stderr == f"ERROR: ({code}) attempt 1\n"
+    assert result.stderr.splitlines() == [f"ERROR: ({code}) attempt 1", error]
 
 
 def test_external_retry_does_not_retry_unsafe_commands(
@@ -488,7 +534,7 @@ def test_stack_external_retry_preserves_generation_read_retries(
     )
     assert count == 3
     assert result.returncode == 75
-    assert result.stderr == "ERROR: (429) attempt 1\nERROR: (429) attempt 1\n"
+    assert result.stderr == ("ERROR: (429) attempt 1\nERROR: (429) attempt 1\nERROR: 429 secret\n")
     assert (azure[1].parent / "delays").read_text().splitlines() == ["30"]
 
 
@@ -563,7 +609,7 @@ def test_not_found_probes_normalise_404_code(azure: tuple[dict[str, str], Path])
     result, count = run(azure, [{"status": 1, "err": "HTTP status: 404 secret"}])
     assert result.returncode == 1
     assert count == 1
-    assert result.stderr == "ERROR: (ResourceNotFound) attempt 1\n"
+    assert result.stderr == "ERROR: (ResourceNotFound) attempt 1\nHTTP status: 404 secret\n"
 
 
 def test_wait_timeout_bounds_retry_budget(azure: tuple[dict[str, str], Path]) -> None:
