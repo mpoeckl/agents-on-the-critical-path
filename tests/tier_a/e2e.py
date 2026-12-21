@@ -486,7 +486,7 @@ def run(
     started_at = values.get("TIER_A_E2E_STARTED_AT", "")
     record_id = values.get("TIER_A_E2E_RECORD_ID", "")
     results: list[dict[str, Any]] = []
-    steps = ("proposal", "approved", "handed-off", "closed", "ledger")
+    steps = ("proposal", "notification-sent", "approved", "handed-off", "closed", "ledger")
 
     def record(step: str, code: str | None = None, **identifiers: str) -> None:
         results.append(
@@ -531,8 +531,42 @@ def run(
             clock=clock,
             minter=token_minter,
         )
+        auditor = TestUserToken(
+            key_dir,
+            role="Auditor",
+            unit=unit,
+            clearance="DC1",
+            clock=clock,
+            minter=token_minter,
+        )
         case, decision_id = _case(client, approver, started_at=started_at, sleep=sleep, clock=clock)
         record("proposal", decisionId=decision_id)
+        # Import here because the link-loss helpers use this module's client and wait function.
+        from .link_loss import _id, _queue, _records
+
+        started = _timestamp(started_at)
+
+        def find_notification() -> tuple[str, str]:
+            queued = _queue(client, auditor, decision_id, started)
+            correlation = _id(queued.get("correlationId"), "cor")
+            sent = _records(client, auditor, "exchange.sent", started, correlationId=correlation)
+            sent = [item for item in sent if item.get("correlationId") == correlation]
+            if not sent:
+                raise E2EError("not-found")
+            ids = [_id(item.get("messageId"), "msg") for item in sent]
+            if len(ids) != len(set(ids)) or len(ids) != 1:
+                raise E2EError("duplicate-delivery")
+            return correlation, ids[0]
+
+        try:
+            correlation_id, message_id = _wait(
+                find_notification, duration=300, sleep=sleep, clock=clock
+            )
+        except E2EError as error:
+            if error.code == "timeout":
+                raise E2EError("notification-not-sent") from None
+            raise
+        record("notification-sent", correlationId=correlation_id, messageId=message_id)
         initial, _ = client.request("GET", f"/decisions/{decision_id}", approver)
         version, _ = client.request(
             "GET",
@@ -583,15 +617,6 @@ def run(
         _wait(find_closure, duration=1200, sleep=sleep, clock=clock)
         closed_at = datetime.now(UTC)
         record("closed", decisionId=decision_id, handoffId=handoff_id)
-        auditor = TestUserToken(
-            key_dir,
-            role="Auditor",
-            unit=unit,
-            clearance="DC1",
-            clock=clock,
-            minter=token_minter,
-        )
-
         stale_read = False
 
         def verify_ledger() -> dict[str, Any]:

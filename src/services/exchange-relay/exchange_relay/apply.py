@@ -15,6 +15,8 @@ from critical_path.decision_log.writer import AuditWriter
 from critical_path.exchange import inbox
 from critical_path.exchange.catalogue import MessageCatalogue
 from critical_path.exchange.reports import PARTNER_REQUEST_TYPE
+from opentelemetry import _logs
+from opentelemetry._logs import SeverityNumber
 
 NOTIFICATION_REQUEST_TYPE = "org.example.exchange.notification-request.v1"
 
@@ -177,6 +179,19 @@ def apply_next_entry(
                 now=clock.now(),
                 max_attempts=max_attempts,
             )
+        if status == "applied":
+            try:
+                _logs.get_logger(__name__).emit(
+                    severity_number=SeverityNumber.INFO,
+                    body="cp.event",
+                    attributes={
+                        "cp.event_type": "exchange.received",
+                        "cp.correlation_id": entry.message["correlationid"],
+                        "cp.message_id": entry.message_id,
+                    },
+                )
+            except Exception:
+                pass
         return status
     finally:
         connection.close()
