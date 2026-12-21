@@ -87,39 +87,59 @@ def test_sigterm_stops_command_with_resumable_result() -> None:
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
-def test_signal_to_dispatcher_stops_running_step(tmp_path: Path, signum: int) -> None:
+@pytest.mark.parametrize("hide_setsid", [False, True])
+def test_signal_to_dispatcher_stops_running_step(
+    tmp_path: Path, signum: int, hide_setsid: bool
+) -> None:
     scripts = tmp_path / "scripts"
     commands = scripts / "azure-ops.d"
     commands.mkdir(parents=True)
     shutil.copy(ROOT / "scripts/azure-ops.sh", scripts)
     shutil.copy(LIBRARY, commands)
     (commands / "sleep-test.sh").write_text(
-        'echo "$$" > "$READY_FILE"\nsleep 30 &\nwait\n', encoding="utf-8"
+        'sleep 30 &\necho "$$ $!" > "$READY_FILE"\nwait\n', encoding="utf-8"
     )
     ready = tmp_path / "ready"
+    env = os.environ | {"READY_FILE": str(ready)}
+    if hide_setsid:
+        path = tmp_path / "path"
+        path.mkdir()
+        for name in ("bash", "dirname", "sleep", "pkill"):
+            executable = shutil.which(name)
+            if executable is not None:
+                (path / name).symlink_to(executable)
+        env["PATH"] = str(path)
     process = subprocess.Popen(
         ["bash", str(scripts / "azure-ops.sh"), "/azure sleep-test r123abc"],
-        env=os.environ | {"READY_FILE": str(ready)},
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
     )
-    child = None
+    child = sleeper = None
     try:
         deadline = time.monotonic() + 10
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
         assert ready.exists()
-        child = int(ready.read_text(encoding="utf-8"))
+        child, sleeper = map(int, ready.read_text(encoding="utf-8").split())
         os.kill(process.pid, signum)
         stdout, stderr = process.communicate(timeout=5)
         assert process.returncode == 75, stderr
         assert _result_lines(stdout) == [
             'RESULT command=sleep-test status=incomplete exit=75 resume="sleep-test r123abc"'
         ]
-        with pytest.raises(ProcessLookupError):
-            os.kill(child, 0)
+        for pid in (child, sleeper):
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, 0)
+                    time.sleep(0.01)
+                    continue
+                break
+            else:
+                pytest.fail(f"child process {pid} is still running")
     finally:
         if process.poll() is None:
             process.kill()
@@ -127,3 +147,7 @@ def test_signal_to_dispatcher_stops_running_step(tmp_path: Path, signum: int) ->
         if child is not None:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(child, signal.SIGKILL)
+        for pid in (child, sleeper):
+            if pid is not None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)

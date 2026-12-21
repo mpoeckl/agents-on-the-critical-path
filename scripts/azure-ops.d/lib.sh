@@ -38,8 +38,22 @@ cp_command_interrupted() {
   trap - INT TERM
   if [ -n "${CP_COMMAND_CHILD_PID:-}" ]; then
     local child="$CP_COMMAND_CHILD_PID" watchdog
-    kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
-    (sleep 2; kill -KILL -- "-$child" 2>/dev/null || true) >/dev/null 2>&1 &
+    if [ "${CP_COMMAND_CHILD_GROUP:-false}" = true ]; then
+      kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+      (sleep 2; kill -KILL -- "-$child" 2>/dev/null || true) >/dev/null 2>&1 &
+    else
+      if command -v pkill >/dev/null 2>&1; then
+        pkill -TERM -P "$child" 2>/dev/null || true
+      fi
+      kill -TERM "$child" 2>/dev/null || true
+      (
+        sleep 2
+        if command -v pkill >/dev/null 2>&1; then
+          pkill -KILL -P "$child" 2>/dev/null || true
+        fi
+        kill -KILL "$child" 2>/dev/null || true
+      ) >/dev/null 2>&1 &
+    fi
     watchdog=$!
     wait "$child" 2>/dev/null || true
     kill "$watchdog" 2>/dev/null || true
