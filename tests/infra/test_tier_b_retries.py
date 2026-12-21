@@ -25,9 +25,13 @@ import sys
 import time
 
 if sys.argv[0] == "-c":
+    real_sleep = time.sleep
     def fake_sleep(seconds):
-        with open(os.environ["AZ_DELAYS"], "a", encoding="utf-8") as log:
-            log.write(f"{seconds}\\n")
+        if seconds < 1:
+            real_sleep(seconds)
+        else:
+            with open(os.environ["AZ_DELAYS"], "a", encoding="utf-8") as log:
+                log.write(f"{seconds}\\n")
     time.sleep = fake_sleep
 """,
         encoding="utf-8",

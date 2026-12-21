@@ -4916,6 +4916,7 @@ def test_platform_flux_deadline_reports_diagnostics_before_continuation(
     env["BASH_ENV"] = str(_wait_clock_hook(tmp_path))
     env["CP_WAIT_INTERVAL"] = "999999"
     env["CP_STALL_SECONDS"] = "9000"
+    env["CP_MAX_MINUTES"] = "110"
     result = subprocess.run(
         ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
         env=env,

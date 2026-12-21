@@ -1655,6 +1655,7 @@ def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) 
     resources.append(protected)
     env = _environment(tmp_path, resources=resources, stack_state="Succeeded")
     env["AZ_DELETE_FAIL_ID"] = storage["id"]
+    env["CP_MAX_MINUTES"] = "60"
     marker = tmp_path / "continuation"
     env["CP_CONTINUATION_MARKER"] = str(marker)
     script = ROOT / "scripts/azure-ops.d/tier-b-down.sh"
@@ -1943,6 +1944,7 @@ def test_tier_b_down_reports_a_remaining_host_stack(tmp_path: Path) -> None:
 
 def test_tier_b_down_continues_when_only_host_stack_remains_at_deadline(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
+    env["CP_MAX_MINUTES"] = "60"
     marker = tmp_path / "continuation"
     env["CP_CONTINUATION_MARKER"] = str(marker)
     result = subprocess.run(
@@ -1972,6 +1974,7 @@ def test_tier_b_down_continues_when_only_host_stack_remains_at_deadline(tmp_path
 
 def test_tier_b_down_prints_manual_continuation_without_marker(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
+    env["CP_MAX_MINUTES"] = "60"
     env.pop("CP_CONTINUATION_MARKER", None)
     result = subprocess.run(
         [
