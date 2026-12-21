@@ -259,7 +259,7 @@ if command == "curl":
     emit({"id": 456, "owner": {"id": 123}})
     sys.exit(0)
 if command == "gh":
-    if args[:2] == ["api", "/user"]:
+    if args[:2] == ["auth", "status"]:
         sys.exit(1 if state.get("gh_signed_out") else 0)
     if args[:1] == ["api"]:
         if state.get("repo_read_fails"):
@@ -718,7 +718,7 @@ def test_repository_ids_use_curl_when_signed_out(environment: dict[str, str]) ->
     result = _run(environment, "--check")
     assert result.returncode == 1
     assert _calls(environment, "curl")
-    assert all(call == ["api", "/user", "--silent"] for call in _calls(environment, "gh"))
+    assert not any(call[:1] == ["api"] for call in _calls(environment, "gh"))
 
 
 @pytest.mark.parametrize("skip", [False, True])
