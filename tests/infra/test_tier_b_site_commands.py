@@ -4932,7 +4932,7 @@ def test_platform_flux_deadline_reports_diagnostics_before_resumable_result(
     )
     continuation = (
         f"RESULT command=tier-b-site-up status=incomplete exit=75 "
-        f'resume="/azure tier-b-site-up {RUN} abcdef0-1"'
+        f'resume="tier-b-site-up {RUN} abcdef0-1"'
     )
     assert continuation in result.stdout
     for header in headers:
@@ -4981,7 +4981,7 @@ def test_site_progress_wait_returns_resumable_exit_at_deadline(
 ) -> None:
     command = """
 source scripts/azure-ops.d/_tier_b_site.sh
-cp_command_start tier-b-site-up "/azure tier-b-site-up r1a2b3c abcdef0-1"
+cp_command_start tier-b-site-up "tier-b-site-up r1a2b3c abcdef0-1"
 unset SECONDS; SECONDS=0
 CP_RUN_ID=r1a2b3c; CP_WAIT_INTERVAL=300; CP_STALL_SECONDS=1200
 CP_DEADLINE=$((SECONDS + $1))
@@ -5012,7 +5012,7 @@ if [ "$TIER_B_SITE_CONTINUATION" = true ]; then exit 75; fi
     if resumable:
         assert result_lines == [
             "RESULT command=tier-b-site-up status=incomplete exit=75 "
-            'resume="/azure tier-b-site-up r1a2b3c abcdef0-1"'
+            'resume="tier-b-site-up r1a2b3c abcdef0-1"'
         ]
     else:
         assert result_lines == ["RESULT command=tier-b-site-up status=ok exit=0"]
@@ -5202,7 +5202,7 @@ def test_site_stack_active_operations(
     ]
     command = """
 source scripts/azure-ops.d/_tier_b_site.sh
-cp_command_start tier-b-site-up "/azure tier-b-site-up r1a2b3c abcdef0-1"
+cp_command_start tier-b-site-up "tier-b-site-up r1a2b3c abcdef0-1"
 unset SECONDS; SECONDS=0
 CP_RUN_ID=r1a2b3c; CP_WAIT_INTERVAL=300; CP_STALL_SECONDS=600
 CP_DEADLINE=6000; TIER_B_SITE_STACK=site; RG_SITE=rg-test
@@ -5253,7 +5253,7 @@ if [ "$TIER_B_SITE_CONTINUATION" = true ]; then exit 75; fi
     if resumable:
         assert result_lines == [
             "RESULT command=tier-b-site-up status=incomplete exit=75 "
-            'resume="/azure tier-b-site-up r1a2b3c abcdef0-1"'
+            'resume="tier-b-site-up r1a2b3c abcdef0-1"'
         ]
     else:
         assert result_lines == ["RESULT command=tier-b-site-up status=ok exit=0"]

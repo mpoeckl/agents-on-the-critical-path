@@ -718,9 +718,11 @@ def test_tier_b_up_force_is_accepted_no_op(tmp_path: Path) -> None:
     result = _run(f"tier-b-up {RUN} --force", env)
     assert result.returncode == 75, result.stdout + result.stderr
     assert "nightly stop" not in result.stdout
+    assert f"Tier B reached the maximum run time; resume with tier-b-up {RUN} --force." in (
+        result.stdout
+    )
     assert (
-        f"RESULT command=tier-b-up status=incomplete exit=75 "
-        f'resume="/azure tier-b-up {RUN} --force"'
+        f'RESULT command=tier-b-up status=incomplete exit=75 resume="tier-b-up {RUN} --force"'
     ) in result.stdout
     assert not _has_mutation(_calls(env))
     assert not any(call[:3] == ["vm", "extension", "delete"] for call in _calls(env))
@@ -734,7 +736,7 @@ def test_tier_b_up_does_not_report_unwritten_marker(tmp_path: Path) -> None:
     result = _run(f"tier-b-up {RUN}", env)
     assert result.returncode == 75
     assert (
-        f'RESULT command=tier-b-up status=incomplete exit=75 resume="/azure tier-b-up {RUN}"'
+        f'RESULT command=tier-b-up status=incomplete exit=75 resume="tier-b-up {RUN}"'
     ) in result.stdout
 
 
@@ -1676,7 +1678,7 @@ def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) 
             "-c",
             "source scripts/azure-ops.d/_tier_b.sh; "
             'source <(sed -n \'/^TIER_B_ROLE_CLEANUP=false/,/^main "\\$@"/p\' "$1" | sed "$d"); '
-            'cp_command_start tier-b-down "/azure tier-b-down $2"; '
+            'cp_command_start tier-b-down "tier-b-down $2"; '
             'cp_sleep() { SECONDS=$CP_DEADLINE; }; main "$2"',
             "bash",
             str(script),
@@ -1701,7 +1703,7 @@ def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) 
     assert not marker.exists()
     assert result.returncode == 75
     assert (
-        f'RESULT command=tier-b-down status=incomplete exit=75 resume="/azure tier-b-down {RUN}"'
+        f'RESULT command=tier-b-down status=incomplete exit=75 resume="tier-b-down {RUN}"'
     ) in result.stdout
 
 
@@ -1965,7 +1967,7 @@ def test_tier_b_down_continues_when_only_host_stack_remains_at_deadline(tmp_path
             "-c",
             "source scripts/azure-ops.d/_tier_b.sh; "
             'source <(sed -n \'/^TIER_B_ROLE_CLEANUP=false/,/^main "\\$@"/p\' "$1" | sed "$d"); '
-            'cp_command_start tier-b-down "/azure tier-b-down $2"; '
+            'cp_command_start tier-b-down "tier-b-down $2"; '
             'cp_stack_down() { SECONDS=$CP_DEADLINE; return 1; }; main "$2"',
             "bash",
             str(ROOT / "scripts/azure-ops.d/tier-b-down.sh"),
@@ -1981,7 +1983,7 @@ def test_tier_b_down_continues_when_only_host_stack_remains_at_deadline(tmp_path
     assert "Remaining resource: Microsoft.Resources/deploymentStacks" in result.stdout
     assert not marker.exists()
     assert (
-        f'RESULT command=tier-b-down status=incomplete exit=75 resume="/azure tier-b-down {RUN}"'
+        f'RESULT command=tier-b-down status=incomplete exit=75 resume="tier-b-down {RUN}"'
     ) in result.stdout
     assert "Tier B cleanup is incomplete." not in result.stdout
 
@@ -1995,7 +1997,7 @@ def test_tier_b_down_prints_manual_continuation_without_marker(tmp_path: Path) -
             "-c",
             "source scripts/azure-ops.d/_tier_b.sh; "
             'source <(sed -n \'/^TIER_B_ROLE_CLEANUP=false/,/^main "\\$@"/p\' "$1" | sed "$d"); '
-            'cp_command_start tier-b-down "/azure tier-b-down $2"; '
+            'cp_command_start tier-b-down "tier-b-down $2"; '
             'cp_stack_down() { SECONDS=$CP_DEADLINE; return 1; }; main "$2"',
             "bash",
             str(ROOT / "scripts/azure-ops.d/tier-b-down.sh"),
@@ -2008,8 +2010,11 @@ def test_tier_b_down_prints_manual_continuation_without_marker(tmp_path: Path) -
         timeout=30,
     )
     assert result.returncode == 75
+    assert f"Tier B cleanup reached the maximum run time; resume with tier-b-down {RUN}." in (
+        result.stdout
+    )
     assert (
-        f'RESULT command=tier-b-down status=incomplete exit=75 resume="/azure tier-b-down {RUN}"'
+        f'RESULT command=tier-b-down status=incomplete exit=75 resume="tier-b-down {RUN}"'
     ) in result.stdout
 
 

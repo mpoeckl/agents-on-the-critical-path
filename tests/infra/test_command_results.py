@@ -30,7 +30,7 @@ def _result_lines(output: str) -> list[str]:
 def test_command_result_line_maps_exit_codes(mode: str, expected: int, maximum: str | None) -> None:
     command = r"""
 source "$CP_LIBRARY"
-cp_command_start providers "/azure providers"
+cp_command_start providers "providers"
 az() { return "${1#az}"; }
 case "$1" in
   az0|az1|az4) az "$1"; exit $? ;;
@@ -60,12 +60,12 @@ esac
     status = {0: "ok", 1: "failed", 4: "stalled", 75: "incomplete"}[expected]
     expected_line = f"RESULT command=providers status={status} exit={expected}"
     if expected == 75:
-        expected_line += ' resume="/azure providers"'
+        expected_line += ' resume="providers"'
     assert lines == [expected_line]
 
 
 def test_sigterm_stops_command_with_resumable_result() -> None:
-    command = 'source "$CP_LIBRARY"; cp_command_start providers "/azure providers"; sleep 30'
+    command = 'source "$CP_LIBRARY"; cp_command_start providers "providers"; sleep 30'
     process = subprocess.Popen(
         ["bash", "-c", command],
         cwd=ROOT,
@@ -80,5 +80,5 @@ def test_sigterm_stops_command_with_resumable_result() -> None:
     stdout, stderr = process.communicate(timeout=10)
     assert process.returncode == 75, stderr
     assert _result_lines(stdout) == [
-        'RESULT command=providers status=incomplete exit=75 resume="/azure providers"'
+        'RESULT command=providers status=incomplete exit=75 resume="providers"'
     ]

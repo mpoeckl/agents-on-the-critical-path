@@ -35,7 +35,7 @@ tier_b_up_continuation() {
     command+=" $1"
     shift
   done
-  printf 'Tier B deadline reached; resume with /azure %s.\n' "$command"
+  printf 'Tier B reached the maximum run time; resume with %s.\n' "$command"
   return 75
 }
 

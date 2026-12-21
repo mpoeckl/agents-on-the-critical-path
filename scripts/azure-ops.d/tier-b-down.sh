@@ -142,7 +142,7 @@ tier_b_cleanup_gate() {
 }
 
 tier_b_cleanup_continue() {
-  printf 'Tier B cleanup reached its deadline; resume with /azure tier-b-down %s.\n' "$1"
+  printf 'Tier B cleanup reached the maximum run time; resume with tier-b-down %s.\n' "$1"
   return 75
 }
 
