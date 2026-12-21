@@ -268,15 +268,16 @@ def test_node_runner_filters_notification_identifiers(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("missing_line", "relay", "expected_step"),
+    ("missing_line", "relay", "delivery", "expected_step"),
     [
-        (False, 1, "notification received in cloud|passed"),
-        (False, 0, "notification received in cloud|failed"),
-        (True, 1, "notification sent from site|failed"),
+        (False, 1, 1, "notification received in cloud|passed"),
+        (False, 0, 1, "notification received in cloud|failed"),
+        (False, 1, 0, "notification received in cloud|failed"),
+        (True, 1, 1, "notification sent from site|failed"),
     ],
 )
 def test_tier_a_flow_requires_cloud_notification(
-    tmp_path: Path, missing_line: bool, relay: int, expected_step: str
+    tmp_path: Path, missing_line: bool, relay: int, delivery: int, expected_step: str
 ) -> None:
     source = AZURE_SCRIPT.read_text(encoding="utf-8")
     flow = source.split("run_flow() {", 1)[1].split("\n}\n", 1)[0]
@@ -303,10 +304,10 @@ RG_PLATFORM=platform
 RUN_ID={RUN}
 FLOW_STARTED_AT=2026-01-01T00:00:00Z
 RECORD_ID=sample
-cp_remaining() {{ echo 6000; }}
+cp_remaining() {{ echo 0; }}
 cp_sleep() {{ SECONDS=$((SECONDS + 300)); }}
 cp_stack_output() {{ printf '"11111111-2222-4333-8444-555555555555"'; }}
-az() {{ printf '{{"tables":[{{"rows":[[{relay},1]]}}]}}'; }}
+az() {{ printf '{{"tables":[{{"rows":[[{relay},{delivery}]]}}]}}'; }}
 begin_step() {{ CURRENT_STEP="$1"; CURRENT_STEP_STARTED=$SECONDS; }}
 record_step() {{ printf '%s|%s\\n' "$1" "$2"; CURRENT_STEP=""; }}
 site_node_result_ok() {{ return 0; }}
@@ -325,10 +326,66 @@ run_flow || {{ [ -z "$CURRENT_STEP" ] || record_step "$CURRENT_STEP" failed 0; e
     result = subprocess.run(
         ["bash", "-c", script], capture_output=True, text=True, check=False, timeout=30
     )
-    assert (result.returncode == 0) == (not missing_line and relay == 1), result.stderr
+    assert (result.returncode == 0) == (not missing_line and relay == delivery == 1), result.stderr
     assert expected_step in result.stdout
-    if relay == 0:
-        assert "cloud-receipt-missing" in result.stderr
+    if not missing_line and (not relay or not delivery):
+        assert (
+            f"cloud-receipt-missing relay={'seen' if relay else 'missing'} "
+            f"delivery={'seen' if delivery else 'missing'}"
+        ) in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected", "calls", "success"),
+    [
+        ("terminal", "relay=missing delivery=missing query=AuthorizationFailed", 1, False),
+        ("path", "relay=missing delivery=missing query=PathNotFoundError", 1, False),
+        ("argument", "relay=missing delivery=missing query=BadArgumentError", 1, False),
+        ("transient", "relay=missing delivery=missing query=ServiceUnavailable", 3, False),
+        ("unknown", "relay=missing delivery=missing query=Unknown", 3, False),
+        ("progress", "", 4, True),
+    ],
+)
+def test_notification_workspace_errors_and_progress(
+    tmp_path: Path, mode: str, expected: str, calls: int, success: bool
+) -> None:
+    script = f"""
+source "{PARTNER_SCRIPT}"
+TEMP_DIR="{tmp_path}"
+RG_PLATFORM=platform
+CP_NOTIFICATION_STALL_SECONDS=25
+cp_remaining() {{ echo 0; }}
+cp_sleep() {{ SECONDS=$((SECONDS + $1)); }}
+cp_stack_output() {{ printf '"11111111-2222-4333-8444-555555555555"'; }}
+az() {{
+  local n
+  n=$(cat "$TEMP_DIR/calls" 2>/dev/null || echo 0)
+  n=$((n + 1))
+  echo "$n" >"$TEMP_DIR/calls"
+  case "{mode}" in
+    terminal) echo 'ERROR: (AuthorizationFailed) private-canary' >&2; return 1 ;;
+    path)
+      echo '{{"error":{{"code":"PathNotFoundError","message":"private-canary"}}}}' >&2
+      return 1 ;;
+    argument) echo 'ERROR: (BadArgumentError) private-canary' >&2; return 1 ;;
+    transient) echo 'ERROR: (ServiceUnavailable) private-canary' >&2; return 1 ;;
+    unknown) echo 'ERROR: (privatecanary) private-canary' >&2; return 1 ;;
+    progress)
+      if (( n < 3 )); then echo '{{"tables":[{{"rows":[[0,0]]}}]}}'
+      elif (( n == 3 )); then echo '{{"tables":[{{"rows":[[1,0]]}}]}}'
+      else echo '{{"tables":[{{"rows":[[1,1]]}}]}}'; fi ;;
+  esac
+}}
+cp_notification_received "{CORRELATION}" "{MESSAGE}"
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False, timeout=30
+    )
+    assert (result.returncode == 0) == success
+    assert expected in result.stderr
+    assert "private" not in result.stderr + result.stdout
+    assert int((tmp_path / "calls").read_text()) == calls
+    assert not list(tmp_path.glob("notification-*"))
 
 
 def test_azure_runner_rejects_bad_arguments_before_azure_calls(tmp_path: Path) -> None:

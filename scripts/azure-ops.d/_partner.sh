@@ -439,11 +439,45 @@ cp_partner_checks() {
   rm -f "$response"
   [ "$CP_PARTNER_CHECK_FAILED" = false ]
 }
+cp_notification_query_error() {
+  python3 - "$1" <<'PY'
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as stream:
+    text = stream.read()
+known = {
+    "AuthorizationFailed", "Forbidden", "Unauthorized", "InvalidAuthenticationToken",
+    "PathNotFoundError", "BadArgumentError", "BadRequest", "InvalidQuery",
+    "ResourceNotFound", "TooManyRequests", "Throttled", "Throttling",
+    "InternalServerError", "ServiceUnavailable", "BadGateway", "GatewayTimeout",
+    "RequestTimeout", "ConnectionReset",
+    "400", "401", "403", "404", "408", "429", "500", "502", "503", "504",
+}
+patterns = (
+    r'"code"\s*:\s*"([A-Za-z0-9]+)"',
+    r'ERROR:\s*\(([A-Za-z0-9]+)\)',
+    r'(?i)(?:http|status(?: code)?)\s*[:= ]\s*([1-5][0-9]{2})\b',
+)
+for pattern in patterns:
+    for match in re.finditer(pattern, text):
+        if match.group(1) in known:
+            print(match.group(1))
+            sys.exit(0)
+print("Unknown")
+PY
+}
+
 cp_notification_received() {
-  local correlation="$1" message="$2" customer query body response relay delivery
-  local relay_seen=false delivery_seen=false progress_at=$SECONDS
+  local correlation="$1" message="$2" customer query body error_file response relay delivery
+  local relay_seen=false delivery_seen=false progress_at=$SECONDS last_error=""
+  local stall="${CP_NOTIFICATION_STALL_SECONDS:-300}" remaining
   [[ "$correlation" =~ ^cor-[0-9A-HJKMNP-TV-Z]{26}$ ]] || return 1
   [[ "$message" =~ ^msg-[0-9A-HJKMNP-TV-Z]{26}$ ]] || return 1
+  [[ "$stall" =~ ^[1-9][0-9]{0,5}$ ]] || {
+    printf '%s\n' "cloud-receipt-invalid-stall" >&2
+    return 1
+  }
   customer="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsCustomerId |
     jq -er 'select(type == "string" and test("^[0-9a-fA-F-]{36}$"))')" || return 1
   query="OTelLogs
@@ -453,13 +487,24 @@ cp_notification_received() {
     Delivery = countif(Service == 'notification-service' and tostring(Body) == 'cp.event')
 | project Relay, Delivery"
   body="$(mktemp "$TEMP_DIR/notification-query.XXXXXX")" || return 1
+  error_file="$(mktemp "$TEMP_DIR/notification-error.XXXXXX")" || {
+    rm -f "$body"
+    return 1
+  }
   chmod 600 "$body"
   jq -cn --arg query "$query" '{query:$query,timespan:"PT2H"}' >"$body"
-  while (( SECONDS - progress_at < 300 )) && (( $(cp_remaining) > 1500 )); do
-    response="$(az rest --method post \
+  while (( SECONDS - progress_at < stall )); do
+    if ! response="$(az rest --method post \
       --url "https://api.loganalytics.io/v1/workspaces/${customer}/query" \
       --resource https://api.loganalytics.io --body "@$body" \
-      -o json --only-show-errors 2>/dev/null)" || response='{}'
+      -o json --only-show-errors 2>"$error_file")"; then
+      last_error="$(cp_notification_query_error "$error_file")"
+      case "$last_error" in
+        AuthorizationFailed|Forbidden|Unauthorized|InvalidAuthenticationToken|PathNotFoundError|\
+          BadArgumentError|BadRequest|InvalidQuery|ResourceNotFound|400|401|403|404) break ;;
+      esac
+      response='{}'
+    fi
     relay="$(jq -r '.tables[0].rows[0][0] // 0 | numbers' <<<"$response" 2>/dev/null)" || relay=0
     delivery="$(jq -r '.tables[0].rows[0][1] // 0 | numbers' <<<"$response" 2>/dev/null)" || delivery=0
     if [[ "$relay" =~ ^[0-9]+$ ]] && (( relay > 0 )) && [ "$relay_seen" = false ]; then
@@ -471,13 +516,18 @@ cp_notification_received() {
       progress_at=$SECONDS
     fi
     if [ "$relay_seen" = true ] && [ "$delivery_seen" = true ]; then
-      rm -f "$body"
+      rm -f "$body" "$error_file"
       return 0
     fi
-    cp_sleep 10
+    remaining=$((stall - (SECONDS - progress_at)))
+    (( remaining > 0 )) && cp_sleep "$((remaining < 10 ? remaining : 10))"
   done
-  rm -f "$body"
-  printf '%s\n' "cloud-receipt-missing" >&2
+  rm -f "$body" "$error_file"
+  printf 'cloud-receipt-missing relay=%s delivery=%s' \
+    "$([ "$relay_seen" = true ] && echo seen || echo missing)" \
+    "$([ "$delivery_seen" = true ] && echo seen || echo missing)" >&2
+  [ -z "$last_error" ] || printf ' query=%s' "$last_error" >&2
+  printf '\n' >&2
   return 1
 }
 
