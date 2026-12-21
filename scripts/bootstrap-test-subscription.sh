@@ -344,7 +344,7 @@ capabilities() {
 }
 
 github_available() {
-  [ "$SKIP_GITHUB" -eq 0 ] && command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1
+  [ "$SKIP_GITHUB" -eq 0 ] && command -v gh >/dev/null 2>&1 && gh api /user --silent >/dev/null 2>&1
 }
 
 provider_state_before_deadline() {

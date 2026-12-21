@@ -4,6 +4,8 @@
 # shellcheck disable=SC2034
 cp_command_start() {
   local command="${1:-command}" resume="${2:-}"
+  CP_SIGN_IN_AT="$(date +%s)"
+  export CP_SIGN_IN_AT
   CP_COMMAND_RESULT_COMMAND="${command//[^A-Za-z0-9_.-]/}"
   [ -n "$CP_COMMAND_RESULT_COMMAND" ] || CP_COMMAND_RESULT_COMMAND=command
   CP_COMMAND_RESULT_RESUME="${resume//$'\n'/ }"
@@ -379,53 +381,56 @@ cp_enable_az_retries() {
   [ "${CP_AZ_RETRY:-false}" = true ] || return 0
   exec {CP_AZ_RETRY_NOTICE_FD}>&2
   export CP_AZ_RETRY_NOTICE_FD
-  az() { cp_az_retry "$@"; }
-  export -f az cp_az_retry
+  export -f cp_az_retry
 }
 
-# The workflow signs in with a GitHub OIDC token as federated assertion. The assertion is valid
-# for five minutes and the first access tokens for about an hour, so later in a long command no
-# token for a new audience could be obtained and no expired token renewed. cp_keep_signed_in
-# signs in again with a new assertion once the last sign-in is older than
-# CP_SIGN_IN_RENEW_SECONDS; cp_wait calls it between polls and cp_stack_up before each
-# deployment. The request token and the assertion pass through files in a private directory,
-# never through command lines. Outside GitHub Actions the function does nothing.
-CP_SIGN_IN_AT="${CP_SIGN_IN_AT:-$SECONDS}"
-CP_SIGN_IN_WARNED="${CP_SIGN_IN_WARNED:-false}"
+# A caller-provided command can renew the Azure sign-in for long-running operations.
+CP_SIGN_IN_AT="${CP_SIGN_IN_AT:-$(date +%s)}"
+export CP_SIGN_IN_AT
 
 cp_keep_signed_in() {
-  if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] ||
-    [ -z "${AZURE_CLIENT_ID:-}" ] || [ -z "${AZURE_TENANT_ID:-}" ]; then
-    return 0
-  fi
-  local renew="${CP_SIGN_IN_RENEW_SECONDS:-150}" directory renewed=false
-  (( SECONDS - CP_SIGN_IN_AT >= renew )) || return 0
-  # After a failed attempt, the next one follows a minute later.
-  CP_SIGN_IN_AT=$((SECONDS - renew + 60))
-  directory="$(mktemp -d)" || return 0
-  if chmod 700 "$directory" &&
-    printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" >"$directory/header" &&
-    curl -fsS --max-time 30 -H "@$directory/header" -o "$directory/response.json" \
-      "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://AzureADTokenExchange" >/dev/null 2>&1 &&
-    jq -j '.value | strings | select(length > 0)' "$directory/response.json" \
-      >"$directory/assertion" 2>/dev/null &&
-    [ -s "$directory/assertion" ] &&
-    az login --service-principal --username "$AZURE_CLIENT_ID" --tenant "$AZURE_TENANT_ID" \
-      --federated-token "@$directory/assertion" --allow-no-subscriptions \
-      -o none --only-show-errors >/dev/null 2>&1 &&
-    { [ -z "${AZURE_SUBSCRIPTION_ID:-}" ] ||
-      az account set --subscription "$AZURE_SUBSCRIPTION_ID" --only-show-errors >/dev/null 2>&1; }
-  then
-    renewed=true
-    CP_SIGN_IN_AT=$SECONDS
-  fi
-  rm -rf -- "$directory"
-  if [ "$renewed" = false ] && [ "$CP_SIGN_IN_WARNED" = false ]; then
-    CP_SIGN_IN_WARNED=true
-    echo "Could not renew the Azure sign-in; later token requests may fail."
+  [ -n "${CP_REAUTH_COMMAND:-}" ] || return 0
+  [ "${CP_REAUTH_ACTIVE:-false}" != true ] || return 0
+  local renew="${CP_SIGN_IN_RENEW_SECONDS:-2700}" now output status=0 message
+  [[ "$renew" =~ ^[0-9]+$ ]] || renew=2700
+  now="$(date +%s)" || return 0
+  [[ "${CP_SIGN_IN_AT:-}" =~ ^[0-9]+$ ]] || CP_SIGN_IN_AT="$now"
+  (( now - CP_SIGN_IN_AT > renew )) || return 0
+  CP_SIGN_IN_AT="$now"
+  export CP_SIGN_IN_AT
+  output="$(CP_REAUTH_ACTIVE=true timeout --kill-after=5 "${CP_REAUTH_TIMEOUT:-120}" \
+    bash -c "$CP_REAUTH_COMMAND" 2>&1)" || status=$?
+  if (( status != 0 )); then
+    printf 'Azure sign-in renewal failed (exit %s).\n' "$status" >&2
+    message="$(cp_wait_error_message "$output")"
+    [ -z "$message" ] || printf '%s\n' "$message" >&2
+  else
+    CP_SIGN_IN_AT="$(date +%s)"
+    export CP_SIGN_IN_AT
   fi
   return 0
 }
+
+az() {
+  cp_keep_signed_in
+  if [ "${CP_AZ_RETRY:-false}" = true ]; then
+    cp_az_retry "$@"
+    return $?
+  fi
+  local executable timeout_seconds remaining deadline
+  executable="$(type -P az)" || { echo "AzureCliUnavailable" >&2; return 127; }
+  timeout_seconds="${CP_AZ_CALL_TIMEOUT:-86400}"
+  [[ "$timeout_seconds" =~ ^[0-9]+$ ]] || timeout_seconds=86400
+  for deadline in "${CP_DEADLINE:-0}" "${CP_AZ_WAIT_DEADLINE:-0}"; do
+    if (( deadline > 0 )); then
+      remaining=$((deadline - SECONDS))
+      (( remaining > 0 )) || return 124
+      (( remaining < timeout_seconds )) && timeout_seconds=$remaining
+    fi
+  done
+  timeout --kill-after=5 "$timeout_seconds" "$executable" "$@"
+}
+export -f cp_keep_signed_in az
 
 # Sleeps for a poll interval of a long command, renewing the sign-in first when it is due.
 cp_sleep() {

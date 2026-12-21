@@ -499,78 +499,94 @@ def test_stack_up_passes_deny_mode_and_excluded_actions(
 
 def _sign_in_fakes(tmp_path: Path) -> dict[str, str]:
     calls = tmp_path / "calls.txt"
-    curl = tmp_path / "curl"
-    curl.write_text(
-        """#!/usr/bin/env bash
-printf 'curl %s\\n' "$*" >> "$CALLS"
-for ((index = 1; index <= $#; index++)); do
-  if [ "${!index}" = "-o" ]; then
-    next=$((index + 1))
-    output="${!next}"
-  fi
-done
-printf '%s' '{"value":"assertion-value"}' > "$output"
-""",
-        encoding="utf-8",
-    )
     az = tmp_path / "az"
     az.write_text(
         """#!/usr/bin/env bash
 printf 'az %s\\n' "$*" >> "$CALLS"
-for argument in "$@"; do
-  case "$argument" in
-    @*) printf 'file %s\\n' "$(cat "${argument#@}")" >> "$CALLS" ;;
-  esac
-done
 """,
         encoding="utf-8",
     )
-    curl.chmod(0o755)
     az.chmod(0o755)
     env = os.environ | {
         "CALLS": str(calls),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
-        "AZURE_CLIENT_ID": "client",
-        "AZURE_TENANT_ID": "tenant",
-        "AZURE_SUBSCRIPTION_ID": "subscription",
-        "CP_SIGN_IN_RENEW_SECONDS": "0",
-        "CP_WAIT_INTERVAL": "1",
+        "CP_SIGN_IN_RENEW_SECONDS": "2",
     }
-    env.pop("ACTIONS_ID_TOKEN_REQUEST_URL", None)
-    env.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN", None)
     return env
 
 
-def test_wait_renews_the_sign_in_with_a_new_assertion(tmp_path: Path) -> None:
+def test_reauth_hook_runs_only_after_sign_in_interval(tmp_path: Path) -> None:
     env = _sign_in_fakes(tmp_path) | {
-        "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example/request?api-version=1",
-        "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-secret",  # noqa: S105
+        "CP_REAUTH_COMMAND": 'printf "renew\\n" >>"$CALLS"; test -n "$CP_SIGN_IN_AT"',
+        "CP_SIGN_IN_RENEW_SECONDS": "2",
     }
-    subprocess.run(
-        ["bash", "-c", f"source '{LIBRARY}'; cp_wait condition 2 false"],
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; cp_command_start test; az account show; "
+            "CP_SIGN_IN_AT=$(($(date +%s) - 10)); export CP_SIGN_IN_AT; "
+            "az account show; az account show",
+        ],
         capture_output=True,
         check=False,
         text=True,
         env=env,
     )
+    assert result.returncode == 0, result.stderr
     calls = (tmp_path / "calls.txt").read_text(encoding="utf-8").splitlines()
-    assert any("audience=api://AzureADTokenExchange" in call for call in calls)
-    assert any(
-        call.startswith("az login --service-principal --username client --tenant tenant")
-        for call in calls
-    )
-    assert "file assertion-value" in calls
-    assert "az account set --subscription subscription --only-show-errors" in calls
-    assert not any("request-secret" in call for call in calls)
-    assert not any(call.startswith("az ") and "assertion-value" in call for call in calls)
+    assert calls == ["az account show", "renew", "az account show", "az account show"]
 
 
-def test_wait_does_not_sign_in_outside_github_actions(tmp_path: Path) -> None:
-    subprocess.run(
-        ["bash", "-c", f"source '{LIBRARY}'; cp_wait condition 2 false"],
+def test_failed_reauth_hook_is_masked_and_does_not_stop_azure_call(tmp_path: Path) -> None:
+    env = _sign_in_fakes(tmp_path) | {
+        "CP_REAUTH_COMMAND": (
+            "printf 'ERROR: secret abcdefghijklmnopqrstuvwxyz0123456789"
+            "ABCDEFGHIJKLMN\\n' >&2; exit 7"
+        ),
+        "CP_SIGN_IN_RENEW_SECONDS": "2",
+    }
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; cp_command_start test; "
+            "CP_SIGN_IN_AT=$(($(date +%s) - 10)); export CP_SIGN_IN_AT; az account show",
+        ],
         capture_output=True,
         check=False,
         text=True,
-        env=_sign_in_fakes(tmp_path),
+        env=env,
     )
-    assert not (tmp_path / "calls.txt").exists()
+    assert result.returncode == 0, result.stderr
+    assert "Azure sign-in renewal failed (exit 7)." in result.stderr
+    assert result.stderr.splitlines() == [
+        "Azure sign-in renewal failed (exit 7).",
+        "ERROR: secret <redacted>",
+    ]
+    assert "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMN" not in result.stderr
+    assert result.stderr.count("Azure sign-in renewal failed") == 1
+    assert (tmp_path / "calls.txt").read_text(encoding="utf-8").splitlines() == ["az account show"]
+
+
+def test_azure_call_has_its_own_timeout(tmp_path: Path) -> None:
+    env = _sign_in_fakes(tmp_path) | {"CP_AZ_CALL_TIMEOUT": "1"}
+    az = Path(env["PATH"].split(":")[0]) / "az"
+    az.write_text("#!/usr/bin/env bash\nsleep 10\n", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", "-c", f"source '{LIBRARY}'; az account show"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        timeout=5,
+    )
+    assert result.returncode == 124
+
+
+def test_scripts_do_not_reference_github_token_or_gh_auth() -> None:
+    scripts = "\n".join(
+        path.read_text(encoding="utf-8") for path in (ROOT / "scripts").rglob("*.sh")
+    )
+    assert "GITHUB_TOKEN" not in scripts
+    assert "gh auth" not in scripts
