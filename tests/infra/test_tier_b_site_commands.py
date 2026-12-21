@@ -1199,7 +1199,7 @@ def test_site_stack_read_failure_reports_its_own_step(tmp_path: Path, code: str)
     assert result.returncode != 0
     assert "Failed step: read the site stack state" in result.stdout
     assert "Failed step: pinned versions" not in result.stdout
-    expected_code = "AuthorizationFailed" if code == "AuthorizationFailed" else "Unknown"
+    expected_code = code
     assert f"Unable to read deployment stack state (code {expected_code})." in result.stdout
     assert "Tier B site stack was not found" not in result.stdout
     assert "private response" not in result.stdout + result.stderr
