@@ -82,8 +82,21 @@ cp_generation() {
   fi
 }
 
+cp_max_init() {
+  [ -n "${CP_MAX_MINUTES:-}" ] || return 0
+  [[ "$CP_MAX_MINUTES" =~ ^[0-9]{1,6}$ ]] || {
+    echo "Maximum run time must be a number of minutes." >&2
+    return 2
+  }
+  if [ -z "${CP_MAX_END_EPOCH:-}" ]; then
+    CP_MAX_END_EPOCH=$(($(date +%s) + 10#$CP_MAX_MINUTES * 60))
+    export CP_MAX_END_EPOCH
+  fi
+}
+
 cp_deadline() {
   [[ "${1:-}" =~ ^[0-9]+$ ]] || { echo "Deadline must be a number of minutes."; return 1; }
+  cp_max_init || return $?
   CP_DEADLINE=$((SECONDS + $1 * 60))
 }
 
@@ -337,7 +350,7 @@ cp_wait_transient_error() {
 }
 
 cp_wait_error_message() {
-  printf '%s\n' "$1" | head -n 1 |
+  printf '%s\n' "$1" | sed -n '1p' |
     sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g;
       s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g;
       s/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g;
@@ -351,6 +364,7 @@ cp_wait_error_message() {
 cp_wait_progress() {
   local description="$1" stall="$2"
   shift 2
+  cp_max_init || return $?
   local interval="${CP_WAIT_INTERVAL:-15}" progress_interval="${CP_PROGRESS_SECONDS:-60}"
   local directory token previous="" signal="waiting for first observation" error="" last_error=""
   local last_progress="$SECONDS" next_progress="$SECONDS" status now remaining delay

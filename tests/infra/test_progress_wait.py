@@ -49,9 +49,19 @@ def test_maximum_runtime_stops_polling() -> None:
     result = run_wait(
         "probe() { echo unchanged; CP_WAIT_ACTIVE=true; return 1; }; "
         'cp_wait_progress "stack example" 2 probe',
-        CP_MAX_END_EPOCH="1",
+        CP_MAX_MINUTES="0",
     )
     assert result.returncode == 75
+
+
+def test_maximum_runtime_is_inherited_by_child_shell() -> None:
+    result = run_wait(
+        'cp_deadline 1; before="$CP_MAX_END_EPOCH"; '
+        'bash -c \'source "$CP_LIBRARY"; cp_deadline 1; printf "%s" "$CP_MAX_END_EPOCH"\' '
+        '| grep -Fx "$before"',
+        CP_MAX_MINUTES="2",
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_probe_failure_is_not_reported_as_stall() -> None:
