@@ -142,12 +142,8 @@ tier_b_cleanup_gate() {
 }
 
 tier_b_cleanup_continue() {
-  if [ -n "${CP_CONTINUATION_MARKER:-}" ]; then
-    printf 'tier-b-down %s\n' "$1" >"$CP_CONTINUATION_MARKER" || return 1
-    echo "Tier B cleanup reached its deadline. Continuation marker written; dispatch is subject to workflow checks."
-  else
-    printf 'Tier B cleanup reached its deadline. Automatic continuation is unavailable outside the Azure operations workflow. Continue with /azure tier-b-down %s\n' "$1"
-  fi
+  printf 'Tier B cleanup reached its deadline; resume with /azure tier-b-down %s.\n' "$1"
+  return 75
 }
 
 tier_b_gate_or_finish() {
@@ -155,7 +151,7 @@ tier_b_gate_or_finish() {
   tier_b_cleanup_gate "$run" || status=$?
   [ "$status" -ne 0 ] || return 0
   if [ "$status" -eq 2 ]; then
-    tier_b_cleanup_continue "$run" || return 1
+    tier_b_cleanup_continue "$run" || return $?
   else
     echo "Tier B cleanup is incomplete."
   fi
@@ -221,7 +217,7 @@ main() {
     [ -n "$id" ] || continue
     case "${type,,}" in
       microsoft.extendedlocation/customlocations|microsoft.resourceconnector/appliances|microsoft.azurestackhci/clusters)
-        tier_b_gate_or_finish "$run" || return 1 ;;
+        tier_b_gate_or_finish "$run" || return $? ;;
     esac
     if jq -e --arg id "${id,,}" 'any(.[]; ascii_downcase == $id)' \
       <<<"$skipped_ids" >/dev/null; then
@@ -230,7 +226,7 @@ main() {
     TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id" || true
   done
 
-  tier_b_gate_or_finish "$run" || return 1
+  tier_b_gate_or_finish "$run" || return $?
   if [ "$stack_state" != not-found ]; then
     if cp_stack_down "$TIER_B_STACK" "$RG_SITE"; then
       printf 'Removed resource: Microsoft.Resources/deploymentStacks %s\n' "$TIER_B_STACK"
@@ -251,7 +247,7 @@ main() {
     [ -n "$id" ] || continue
     case "${type,,}" in
       microsoft.extendedlocation/customlocations|microsoft.resourceconnector/appliances|microsoft.azurestackhci/clusters)
-        tier_b_gate_or_finish "$run" || return 1 ;;
+        tier_b_gate_or_finish "$run" || return $? ;;
     esac
     TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id" || true
   done
@@ -290,8 +286,8 @@ main() {
   fi
   if [ "$failed" -ne 0 ]; then
     if { [ -n "$leftovers" ] || [ "$stack_remaining" = true ]; } && [ "$(cp_remaining)" -eq 0 ]; then
-      tier_b_cleanup_continue "$run" || return 1
-      return 1
+      tier_b_cleanup_continue "$run" || return $?
+      return 75
     fi
     echo "Tier B cleanup is incomplete."
     return 1

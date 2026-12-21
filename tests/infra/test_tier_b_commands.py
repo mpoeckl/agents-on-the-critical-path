@@ -710,20 +710,15 @@ def test_tier_b_up_force_is_accepted_no_op(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
     env["TEST_UTC_HOUR"] = "23"
     env["TEST_HOST_DEADLINE"] = "true"
-    env["CP_CONTINUATION_MARKER"] = str(tmp_path / "continuation")
     Path(env["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
     _mock_host_wait(tmp_path)
     result = _run(f"tier-b-up {RUN} --force", env)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 75, result.stdout + result.stderr
     assert "nightly stop" not in result.stdout
     assert (
-        "Tier B deadline reached. Continuation marker written; "
-        "dispatch is subject to workflow checks."
+        f"RESULT command=tier-b-up status=incomplete exit=75 "
+        f'resume="/azure tier-b-up {RUN} --force"'
     ) in result.stdout
-    assert (
-        Path(env["CP_CONTINUATION_MARKER"]).read_text(encoding="utf-8")
-        == f"tier-b-up {RUN} --force\n"
-    )
     assert not _has_mutation(_calls(env))
     assert not any(call[:3] == ["vm", "extension", "delete"] for call in _calls(env))
 
@@ -731,23 +726,22 @@ def test_tier_b_up_force_is_accepted_no_op(tmp_path: Path) -> None:
 def test_tier_b_up_does_not_report_unwritten_marker(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
     env["TEST_HOST_DEADLINE"] = "true"
-    env["CP_CONTINUATION_MARKER"] = str(tmp_path)
     Path(env["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
     _mock_host_wait(tmp_path)
     result = _run(f"tier-b-up {RUN}", env)
-    assert result.returncode != 0
-    assert "Continuation marker written" not in result.stdout
+    assert result.returncode == 75
+    assert (
+        f'RESULT command=tier-b-up status=incomplete exit=75 resume="/azure tier-b-up {RUN}"'
+    ) in result.stdout
 
 
 def test_tier_b_up_does_not_continue_without_progress(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
     env["TEST_HOST_DEADLINE"] = "no-progress"
-    env["CP_CONTINUATION_MARKER"] = str(tmp_path / "continuation")
     Path(env["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
     _mock_host_wait(tmp_path)
     result = _run(f"tier-b-up {RUN}", env)
     assert result.returncode != 0
-    assert not Path(env["CP_CONTINUATION_MARKER"]).exists()
     assert not _has_mutation(_calls(env))
 
 
@@ -1657,7 +1651,6 @@ def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) 
     env["AZ_DELETE_FAIL_ID"] = storage["id"]
     env["CP_MAX_MINUTES"] = "60"
     marker = tmp_path / "continuation"
-    env["CP_CONTINUATION_MARKER"] = str(marker)
     script = ROOT / "scripts/azure-ops.d/tier-b-down.sh"
     result = subprocess.run(
         [
@@ -1665,6 +1658,7 @@ def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) 
             "-c",
             "source scripts/azure-ops.d/_tier_b.sh; "
             'source <(sed -n \'/^TIER_B_ROLE_CLEANUP=false/,/^main "\\$@"/p\' "$1" | sed "$d"); '
+            'cp_command_start tier-b-down "/azure tier-b-down $2"; '
             'cp_sleep() { SECONDS=$CP_DEADLINE; }; main "$2"',
             "bash",
             str(script),
@@ -1686,10 +1680,11 @@ def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) 
     assert not any(call[:3] == ["stack", "group", "delete"] for call in calls)
     assert f"Blocking resource: {storage['type']} {storage['name']}" in result.stdout
     assert f"Blocking resource: {protected['type']} {protected['name']}" in result.stdout
-    assert marker.read_text() == f"tier-b-down {RUN}\n"
-    assert "Continuation marker written; dispatch is subject to workflow checks." in result.stdout
-    assert "Continue with" not in result.stdout
-    assert result.returncode != 0
+    assert not marker.exists()
+    assert result.returncode == 75
+    assert (
+        f'RESULT command=tier-b-down status=incomplete exit=75 resume="/azure tier-b-down {RUN}"'
+    ) in result.stdout
 
 
 def test_tier_b_down_removes_orphans_with_resource_specific_cli(tmp_path: Path) -> None:
@@ -1946,13 +1941,13 @@ def test_tier_b_down_continues_when_only_host_stack_remains_at_deadline(tmp_path
     env = _environment(tmp_path, stack_state="Succeeded")
     env["CP_MAX_MINUTES"] = "60"
     marker = tmp_path / "continuation"
-    env["CP_CONTINUATION_MARKER"] = str(marker)
     result = subprocess.run(
         [
             "bash",
             "-c",
             "source scripts/azure-ops.d/_tier_b.sh; "
             'source <(sed -n \'/^TIER_B_ROLE_CLEANUP=false/,/^main "\\$@"/p\' "$1" | sed "$d"); '
+            'cp_command_start tier-b-down "/azure tier-b-down $2"; '
             'cp_stack_down() { SECONDS=$CP_DEADLINE; return 1; }; main "$2"',
             "bash",
             str(ROOT / "scripts/azure-ops.d/tier-b-down.sh"),
@@ -1964,24 +1959,25 @@ def test_tier_b_down_continues_when_only_host_stack_remains_at_deadline(tmp_path
         check=False,
         timeout=30,
     )
-    assert result.returncode != 0
+    assert result.returncode == 75
     assert "Remaining resource: Microsoft.Resources/deploymentStacks" in result.stdout
-    assert marker.read_text() == f"tier-b-down {RUN}\n"
-    assert "Continuation marker written; dispatch is subject to workflow checks." in result.stdout
-    assert "Continue with" not in result.stdout
+    assert not marker.exists()
+    assert (
+        f'RESULT command=tier-b-down status=incomplete exit=75 resume="/azure tier-b-down {RUN}"'
+    ) in result.stdout
     assert "Tier B cleanup is incomplete." not in result.stdout
 
 
 def test_tier_b_down_prints_manual_continuation_without_marker(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
     env["CP_MAX_MINUTES"] = "60"
-    env.pop("CP_CONTINUATION_MARKER", None)
     result = subprocess.run(
         [
             "bash",
             "-c",
             "source scripts/azure-ops.d/_tier_b.sh; "
             'source <(sed -n \'/^TIER_B_ROLE_CLEANUP=false/,/^main "\\$@"/p\' "$1" | sed "$d"); '
+            'cp_command_start tier-b-down "/azure tier-b-down $2"; '
             'cp_stack_down() { SECONDS=$CP_DEADLINE; return 1; }; main "$2"',
             "bash",
             str(ROOT / "scripts/azure-ops.d/tier-b-down.sh"),
@@ -1993,12 +1989,10 @@ def test_tier_b_down_prints_manual_continuation_without_marker(tmp_path: Path) -
         check=False,
         timeout=30,
     )
-    assert result.returncode != 0
+    assert result.returncode == 75
     assert (
-        "Tier B cleanup reached its deadline. Automatic continuation is unavailable outside "
-        f"the Azure operations workflow. Continue with /azure tier-b-down {RUN}"
+        f'RESULT command=tier-b-down status=incomplete exit=75 resume="/azure tier-b-down {RUN}"'
     ) in result.stdout
-    assert "Continuation marker written" not in result.stdout
 
 
 def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None:

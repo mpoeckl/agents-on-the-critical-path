@@ -34,7 +34,11 @@ def test_dispatch_refuses_invalid_input(
         ["bash", str(SCRIPT), command], env=env, text=True, capture_output=True, check=False
     )
     assert result.returncode != 0
-    assert result.stdout.strip() == "InvalidDispatch"
+    assert result.stdout.splitlines()[0] == "InvalidDispatch"
+    assert (
+        result.stdout.splitlines()[-1]
+        == f"RESULT command={command.split()[1]} status=failed exit=1"
+    )
 
 
 @pytest.mark.parametrize("command", ["tier-b-up", "tier-b-site-up", "tier-b-down"])

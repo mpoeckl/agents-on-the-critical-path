@@ -3182,7 +3182,7 @@ else:
     assert result.returncode == 0, result.stderr
 
 
-def test_running_stack_wait_near_deadline_prints_continuation(tmp_path: Path) -> None:
+def test_running_stack_wait_near_deadline_marks_resumable_state(tmp_path: Path) -> None:
     env = _environment(
         tmp_path,
         """#!/usr/bin/env python3
@@ -3211,8 +3211,7 @@ else:
         check=False,
     )
     assert result.returncode == 0, result.stderr + result.stdout
-    assert f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout
-    assert "Automatic continuation is unavailable" in result.stdout
+    assert "Continue with /azure" not in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -3462,7 +3461,7 @@ def test_sql_step_deadline_prints_continuation_before_configuration(tmp_path: Pa
     )
     assert result.returncode == 0, result.stderr + result.stdout
     assert "configure SQL Server" in result.stdout
-    assert f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout
+    assert "Continue with /azure" not in result.stdout
 
 
 def test_release_check_has_no_running_build_machine_precondition() -> None:
@@ -4705,7 +4704,7 @@ else:
     )
     assert (result.returncode == 0) == success, result.stdout + result.stderr
     assert int(counter.read_text()) == applies
-    assert (f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout) == deadline
+    assert "Continue with /azure" not in result.stdout
     assert ("SQL Server extension provisioning state: Creating" in result.stdout) == (applies >= 2)
     delays = Path(env["RETRY_DELAYS"])
     expected_delays = ["30", "60", "120"][: applies - 1]
@@ -4795,7 +4794,6 @@ def test_site_retry_delay_exceeding_deadline_continues_without_marker(
 source scripts/azure-ops.d/_tier_b_site.sh
 unset SECONDS; SECONDS=0
 CP_RUN_ID=r1a2b3c; CP_DEADLINE=10000; RG_SITE=rg-test; TIER_B_SITE_STACK=site
-CP_CONTINUATION_MARKER="$1"; TIER_B_SITE_MARKER_ELIGIBLE=true
 submissions=0
 sleep() { SECONDS=$((SECONDS + $1)); }
 tier_b_site_wait_sql_extension() { return 0; }
@@ -4817,8 +4815,7 @@ printf 'submissions=%s applied=%s\\n' "$submissions" "$TIER_B_SITE_STACK_APPLIED
 """
     # Function positional parameters shadow the script arguments.
     command = (
-        command.replace('CP_CONTINUATION_MARKER="$1"', f'CP_CONTINUATION_MARKER="{marker}"')
-        .replace('"$2" = submission', f'"{kind}" = submission')
+        command.replace('"$2" = submission', f'"{kind}" = submission')
         .replace("$3", str(stop_attempt))
         .replace("$4", str(remaining))
     )
@@ -4826,8 +4823,7 @@ printf 'submissions=%s applied=%s\\n' "$submissions" "$TIER_B_SITE_STACK_APPLIED
         ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout
-    assert "Automatic continuation is not eligible" in result.stdout
+    assert "Continue with /azure" not in result.stdout
     assert f"submissions={stop_attempt} applied={str(kind == 'async').lower()}" in result.stdout
     assert not marker.exists()
 
@@ -4892,7 +4888,6 @@ def test_site_stall_failure_report_retains_last_progress_and_time(
     command = f"""
 unset SECONDS; SECONDS=0
 CP_DEADLINE=6000; CP_STALL_SECONDS=1200; CP_WAIT_INTERVAL=300
-CP_CONTINUATION_MARKER="{marker}"
 sleep() {{ SECONDS=$((SECONDS + $1)); }}
 ready() {{ return 1; }}
 {source}() {{ printf '%b\\n' '{snapshot}'; }}
@@ -4908,7 +4903,7 @@ tier_b_site_report_failure
     assert not marker.exists()
 
 
-def test_platform_flux_deadline_reports_diagnostics_before_continuation(
+def test_platform_flux_deadline_reports_diagnostics_before_resumable_result(
     tmp_path: Path,
 ) -> None:
     env = _full_site_environment(tmp_path)
@@ -4918,20 +4913,27 @@ def test_platform_flux_deadline_reports_diagnostics_before_continuation(
     env["CP_STALL_SECONDS"] = "9000"
     env["CP_MAX_MINUTES"] = "110"
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        [
+            "bash",
+            str(ROOT / "scripts/azure-ops.sh"),
+            f"/azure tier-b-site-up {RUN} abcdef0-1",
+        ],
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert result.returncode == 0, result.stderr + result.stdout
+    assert result.returncode == 75, result.stderr + result.stdout
     headers = (
         "| Flux configuration | Object not compliant | Compliance | Condition |",
         "| Pod not ready | Phase | Reason | Message |",
         "| Flux object not ready | Ready | Message |",
         "| Warning event (UTC) | Object | Reason | Count | Message |",
     )
-    continuation = f"Continue with /azure tier-b-site-up {RUN} abcdef0-1"
+    continuation = (
+        f"RESULT command=tier-b-site-up status=incomplete exit=75 "
+        f'resume="/azure tier-b-site-up {RUN} abcdef0-1"'
+    )
     assert continuation in result.stdout
     for header in headers:
         assert header in result.stdout
@@ -4965,25 +4967,25 @@ def test_failed_platform_flux_wait_reports_diagnostics_once_in_failure_report(
 
 
 @pytest.mark.parametrize(
-    ("mode", "expected_stop", "marker", "elapsed"),
+    ("mode", "expected_stop", "resumable", "elapsed"),
     [
         ("stall", "stalled", False, 1200),
         ("progress", "stalled", False, 1800),
         ("deadline-progress", "deadline", True, 900),
-        ("deadline-static", "deadline", False, 900),
+        ("deadline-static", "deadline", True, 900),
         ("both", "stalled", False, 1200),
     ],
 )
-def test_site_progress_wait_and_continuation_marker(
-    tmp_path: Path, mode: str, expected_stop: str, marker: bool, elapsed: int
+def test_site_progress_wait_returns_resumable_exit_at_deadline(
+    tmp_path: Path, mode: str, expected_stop: str, resumable: bool, elapsed: int
 ) -> None:
-    marker_file = tmp_path / "continuation"
     command = """
 source scripts/azure-ops.d/_tier_b_site.sh
+cp_command_start tier-b-site-up "/azure tier-b-site-up r1a2b3c abcdef0-1"
 unset SECONDS; SECONDS=0
 CP_RUN_ID=r1a2b3c; CP_WAIT_INTERVAL=300; CP_STALL_SECONDS=1200
 CP_DEADLINE=$((SECONDS + $1))
-CP_CONTINUATION_MARKER="$2"; mode="$3"; n=0
+mode="$2"; n=0
 sleep() { SECONDS=$((SECONDS + $1)); }
 ready() { n=$((n + 1)); return 1; }
 snapshot() {
@@ -4994,24 +4996,28 @@ snapshot() {
 if tier_b_site_wait_progress test ready snapshot; then exit 90; fi
 echo "stop=$TIER_B_SITE_WAIT_STOP elapsed=$SECONDS"
 if [ "$TIER_B_SITE_WAIT_STOP" = deadline ]; then tier_b_site_continue "$CP_RUN_ID" abcdef0-1; fi
+if [ "$TIER_B_SITE_CONTINUATION" = true ]; then exit 75; fi
 """
     deadline = 900 if mode.startswith("deadline") else (1201 if mode == "both" else 6000)
     result = subprocess.run(
-        ["bash", "-c", command, "bash", str(deadline), str(marker_file), mode],
+        ["bash", "-c", command, "bash", str(deadline), mode],
         cwd=ROOT,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert result.returncode == 0, result.stderr + result.stdout
+    assert result.returncode == (75 if resumable else 0), result.stderr + result.stdout
     assert f"stop={expected_stop} elapsed={elapsed}" in result.stdout
-    assert marker_file.exists() is marker
-    if marker:
-        assert marker_file.read_text() == f"tier-b-site-up {RUN} abcdef0-1\n"
+    result_lines = [line for line in result.stdout.splitlines() if line.startswith("RESULT ")]
+    if resumable:
+        assert result_lines == [
+            "RESULT command=tier-b-site-up status=incomplete exit=75 "
+            'resume="/azure tier-b-site-up r1a2b3c abcdef0-1"'
+        ]
+    else:
+        assert result_lines == ["RESULT command=tier-b-site-up status=ok exit=0"]
     if expected_stop == "deadline":
-        assert (f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout) != marker
-        if not marker:
-            assert "Automatic continuation is not eligible" in result.stdout
+        assert resumable
     else:
         assert "last progress 1200s ago" in result.stdout
 
@@ -5022,7 +5028,7 @@ def test_site_marker_not_inherited_from_previous_wait(tmp_path: Path) -> None:
 source scripts/azure-ops.d/_tier_b_site.sh
 unset SECONDS; SECONDS=0
 CP_RUN_ID=r1a2b3c; CP_WAIT_INTERVAL=1; CP_STALL_SECONDS=30
-CP_CONTINUATION_MARKER="$1"; CP_DEADLINE=$((SECONDS + 100))
+CP_DEADLINE=$((SECONDS + 100))
 sleep() { SECONDS=$((SECONDS + $1)); }
 n=0
 ready() { n=$((n + 1)); (( n >= 3 )); }
@@ -5035,7 +5041,7 @@ tier_b_site_wait_progress second ready snapshot || :
 tier_b_site_continue "$CP_RUN_ID" abcdef0-1
 """
     result = subprocess.run(
-        ["bash", "-c", command, "bash", str(marker)],
+        ["bash", "-c", command, "bash"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -5043,8 +5049,7 @@ tier_b_site_continue "$CP_RUN_ID" abcdef0-1
     )
     assert result.returncode == 0, result.stderr + result.stdout
     assert not marker.exists()
-    assert "Continue with /azure tier-b-site-up" in result.stdout
-    assert "Automatic continuation is not eligible" in result.stdout
+    assert "Continue with /azure" not in result.stdout
 
 
 def test_site_flux_terminal_state_fails_without_continuation() -> None:
@@ -5113,27 +5118,26 @@ tier_b_site_wait_image image
 
 
 @pytest.mark.parametrize(
-    ("mode", "stop", "elapsed", "marker"),
+    ("mode", "stop", "resumable", "elapsed"),
     [
-        ("success", "", 1800, False),
-        ("final", "stalled", 600, False),
-        ("limit", "operation limit", 900, False),
-        ("timestamp", "operation limit", 0, False),
-        ("start-time", "operation limit", 0, False),
-        ("short-duration", "operation limit", 0, False),
-        ("recent-long-duration", "operation limit", 0, False),
-        ("continuation-duration", "operation limit", 0, False),
-        ("bad-duration", "operation limit", 900, False),
-        ("deadline", "deadline", 900, True),
-        ("terminal", "terminal", 0, False),
+        ("success", "", False, 1800),
+        ("final", "stalled", False, 600),
+        ("limit", "operation limit", False, 900),
+        ("timestamp", "operation limit", False, 0),
+        ("start-time", "operation limit", False, 0),
+        ("short-duration", "operation limit", False, 0),
+        ("recent-long-duration", "operation limit", False, 0),
+        ("continuation-duration", "operation limit", False, 0),
+        ("bad-duration", "operation limit", False, 900),
+        ("deadline", "deadline", True, 900),
+        ("terminal", "terminal", False, 0),
     ],
 )
 @pytest.mark.parametrize("wait", ["resume", "apply"])
 def test_site_stack_active_operations(
-    tmp_path: Path, mode: str, stop: str, elapsed: int, marker: bool, wait: str
+    tmp_path: Path, mode: str, stop: str, resumable: bool, elapsed: int, wait: str
 ) -> None:
     """Stack operations are activity, bounded by their own age, without message output."""
-    marker_file = tmp_path / "continuation"
     resource_id = (
         "/subscriptions/private-subscription/resourceGroups/private-group/"
         "providers/Microsoft.Resources/deployments/nested"
@@ -5198,10 +5202,11 @@ def test_site_stack_active_operations(
     ]
     command = """
 source scripts/azure-ops.d/_tier_b_site.sh
+cp_command_start tier-b-site-up "/azure tier-b-site-up r1a2b3c abcdef0-1"
 unset SECONDS; SECONDS=0
 CP_RUN_ID=r1a2b3c; CP_WAIT_INTERVAL=300; CP_STALL_SECONDS=600
 CP_DEADLINE=6000; TIER_B_SITE_STACK=site; RG_SITE=rg-test
-CP_CONTINUATION_MARKER="$1"; mode="$2"; wait="$3"
+mode="$1"; wait="$2"
 CP_STACK_OPERATION_MAX_SECONDS=900
 if [ "$mode" = short-duration ]; then CP_STACK_OPERATION_MAX_SECONDS=40; fi
 if [ "$mode" = deadline ]; then CP_DEADLINE=900; CP_STACK_OPERATION_MAX_SECONDS=10800; fi
@@ -5227,6 +5232,7 @@ status=0
 if [ "$wait" = resume ]; then tier_b_site_wait_stack abcdef0-1 || status=$?
 else tier_b_site_apply_stack abcdef0-1 . params || status=$?; fi
 printf 'stop=%s elapsed=%s status=%s\\n' "$TIER_B_SITE_WAIT_STOP" "$SECONDS" "$status"
+if [ "$TIER_B_SITE_CONTINUATION" = true ]; then exit 75; fi
 """
     command = (
         command.replace("DEPLOYMENT_ID", resource_id.replace("nested", "site"))
@@ -5234,18 +5240,23 @@ printf 'stop=%s elapsed=%s status=%s\\n' "$TIER_B_SITE_WAIT_STOP" "$SECONDS" "$s
         .replace("OPERATIONS", json.dumps(operations))
     )
     result = subprocess.run(
-        ["bash", "-c", command, "bash", str(marker_file), mode, wait],
+        ["bash", "-c", command, "bash", mode, wait],
         cwd=ROOT,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == (75 if resumable else 0), result.stdout + result.stderr
     status = 0 if mode in {"success", "deadline"} else 1
     assert f"stop={stop} elapsed={elapsed} status={status}" in result.stdout
-    assert marker_file.exists() is marker
-    if marker:
-        assert marker_file.read_text() == f"tier-b-site-up {RUN} abcdef0-1\n"
+    result_lines = [line for line in result.stdout.splitlines() if line.startswith("RESULT ")]
+    if resumable:
+        assert result_lines == [
+            "RESULT command=tier-b-site-up status=incomplete exit=75 "
+            'resume="/azure tier-b-site-up r1a2b3c abcdef0-1"'
+        ]
+    else:
+        assert result_lines == ["RESULT command=tier-b-site-up status=ok exit=0"]
     if mode not in {"success", "final"}:
         assert "| Resource type | Name | Provisioning state | Duration | Status code |" in (
             result.stdout

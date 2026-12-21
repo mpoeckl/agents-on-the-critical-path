@@ -2,6 +2,43 @@
 # shellcheck shell=bash
 # Variables set here are consumed by the command files that source this library.
 # shellcheck disable=SC2034
+cp_command_start() {
+  local command="${1:-command}" resume="${2:-}"
+  CP_COMMAND_RESULT_COMMAND="${command//[^A-Za-z0-9_.-]/}"
+  [ -n "$CP_COMMAND_RESULT_COMMAND" ] || CP_COMMAND_RESULT_COMMAND=command
+  CP_COMMAND_RESULT_RESUME="${resume//$'\n'/ }"
+  CP_COMMAND_RESULT_RESUME="${CP_COMMAND_RESULT_RESUME//\\/\\\\}"
+  CP_COMMAND_RESULT_RESUME="${CP_COMMAND_RESULT_RESUME//\"/\\\"}"
+  CP_COMMAND_RESULT_EMITTED=false
+  trap 'cp_command_finish "$?"' EXIT
+  trap 'cp_command_interrupted' INT TERM
+}
+
+cp_command_finish() {
+  local exit_code="${1:-1}" status
+  [ "${CP_COMMAND_RESULT_EMITTED:-false}" = false ] || return 0
+  CP_COMMAND_RESULT_EMITTED=true
+  case "$exit_code" in
+    0) status=ok ;;
+    2) status=usage ;;
+    3) status=preflight ;;
+    4) status=stalled ;;
+    75) status=incomplete ;;
+    *) status=failed ;;
+  esac
+  printf 'RESULT command=%s status=%s exit=%s' \
+    "${CP_COMMAND_RESULT_COMMAND:-command}" "$status" "$exit_code"
+  if [ "$exit_code" -eq 75 ]; then
+    printf ' resume="%s"' "${CP_COMMAND_RESULT_RESUME:-}"
+  fi
+  printf '\n'
+}
+
+cp_command_interrupted() {
+  trap - INT TERM
+  exit 75
+}
+
 cp_init() {
   set -euo pipefail
   RG_PLATFORM="${PLATFORM_RESOURCE_GROUP:-${AZURE_RESOURCE_GROUP:-}}"

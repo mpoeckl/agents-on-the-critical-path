@@ -15,7 +15,6 @@ TIER_B_SITE_CONTINUATION=false
 TIER_B_SITE_ROWS=""
 TIER_B_SITE_FLUX_REPORTED=false
 TIER_B_SITE_PROGRESS_OBSERVED=false
-TIER_B_SITE_MARKER_ELIGIBLE=false
 TIER_B_SITE_WAIT_STOP=""
 TIER_B_SITE_WAIT_DESCRIPTION=""
 TIER_B_SITE_WAIT_SUMMARY=""
@@ -1228,7 +1227,6 @@ tier_b_site_wait_progress() {
   TIER_B_SITE_WAIT_LAST_AT=""
   TIER_B_SITE_WAIT_ELAPSED=""
   TIER_B_SITE_PROGRESS_OBSERVED=false
-  TIER_B_SITE_MARKER_ELIGIBLE=false
   while true; do
     CP_AZ_WAIT_DEADLINE=$((last_at + stall + 1))
     if "$ready" >/dev/null 2>&1; then
@@ -1301,7 +1299,6 @@ tier_b_site_wait_progress() {
       TIER_B_SITE_WAIT_SUMMARY="$summary"
       TIER_B_SITE_WAIT_LAST_AT="$last_at"
       TIER_B_SITE_WAIT_ELAPSED="$((SECONDS - started))"
-      TIER_B_SITE_MARKER_ELIGIBLE="$TIER_B_SITE_PROGRESS_OBSERVED"
       if [ "$snapshot" = tier_b_site_stack_progress ]; then
         tier_b_site_report_stack_operations
       fi
@@ -1682,17 +1679,6 @@ tier_b_site_continue() {
   if [ -n "$TIER_B_SITE_ROWS" ]; then
     printf '%s\n' "$TIER_B_SITE_ROWS" | cp_table "Step" "State" "Duration"
   fi
-  if [ -n "${CP_CONTINUATION_MARKER:-}" ] && [ "$TIER_B_SITE_MARKER_ELIGIBLE" = true ]; then
-    printf 'tier-b-site-up %s %s\n' "$1" "$2" >"$CP_CONTINUATION_MARKER" || return 1
-  else
-    if [ -z "${CP_CONTINUATION_MARKER:-}" ]; then
-      echo "Automatic continuation is unavailable outside the Azure operations workflow."
-    else
-      echo "Automatic continuation is not eligible for this deadline."
-    fi
-    printf 'Continue with /azure tier-b-site-up %s %s\n' "$1" "$2"
-  fi
-  TIER_B_SITE_MARKER_ELIGIBLE=false
   # shellcheck disable=SC2034
   TIER_B_SITE_CONTINUATION=true
 }
@@ -1784,7 +1770,6 @@ tier_b_site_sql_extension_conflict() {
 tier_b_site_apply_stack() {
   local version="$1" root="$2" parameters="$3" remaining attempt status
   TIER_B_SITE_FAILED_STEP="apply the Tier B site stack"
-  TIER_B_SITE_MARKER_ELIGIBLE=false
   # Submission failures and accepted asynchronous conflicts share one retry budget.
   for attempt in 1 2 3 4; do
     remaining="$(cp_remaining)"
@@ -1808,7 +1793,6 @@ tier_b_site_apply_stack() {
       cp_az_retry_delay "$attempt" || status=$?
       if (( status != 0 )); then
         (( status == 124 )) || return 1
-        TIER_B_SITE_MARKER_ELIGIBLE=false
         tier_b_site_continue "$CP_RUN_ID" "$version"
         return 0
       fi
@@ -1832,7 +1816,6 @@ tier_b_site_apply_stack() {
         cp_az_retry_delay "$attempt" || status=$?
         if (( status != 0 )); then
           (( status == 124 )) || return 1
-          TIER_B_SITE_MARKER_ELIGIBLE=false
           tier_b_site_continue "$CP_RUN_ID" "$version"
           return 0
         fi
@@ -2077,7 +2060,7 @@ tier_b_site_image_progress() {
 
 # Waits for the SQL gallery image import within the command deadline, printing its progress
 # every five minutes. Returns 0 when the import succeeded, 1 when it failed and 2 when the
-# deadline is reached, so that the command prints its continuation.
+# deadline is reached, so that the command can return a resumable status.
 tier_b_site_wait_image() {
   local image_id="$1" started="$SECONDS" next_progress state remaining delay
   local image metrics percent size max_percent="" max_size="" last_at="$SECONDS" seen_pending=false
@@ -2086,7 +2069,6 @@ tier_b_site_wait_image() {
   local interval="${CP_WAIT_INTERVAL:-30}" progress_interval="${CP_IMAGE_PROGRESS_INTERVAL:-300}"
   [[ "$stall" =~ ^[0-9]+$ ]] && (( stall > 0 )) || stall=1800
   TIER_B_SITE_PROGRESS_OBSERVED=false
-  TIER_B_SITE_MARKER_ELIGIBLE=false
   next_progress=$((SECONDS + progress_interval))
   while true; do
     # shellcheck disable=SC2034
@@ -2147,7 +2129,6 @@ tier_b_site_wait_image() {
     fi
     if (( remaining <= 5 )); then
       tier_b_site_image_progress "$image_id" "$((SECONDS - started))"
-      TIER_B_SITE_MARKER_ELIGIBLE="$TIER_B_SITE_PROGRESS_OBSERVED"
       return 2
     fi
     delay=$((stall - (SECONDS - last_at)))

@@ -13,6 +13,8 @@ read -r -a words <<< "$line"
 op="${words[1]:-help}"
 rg="${AZURE_RESOURCE_GROUP:-}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/azure-ops.d/lib.sh"
+cp_command_start "$op" "$line"
 
 if [ "${CP_DISPATCH:-0}" = 1 ]; then
   continuation="${CP_CONTINUATION:-}"

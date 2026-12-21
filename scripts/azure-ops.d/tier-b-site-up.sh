@@ -574,9 +574,14 @@ tier_b_site_run() {
   local status
   if main "$@"; then
     status=0
+    [ "$TIER_B_SITE_CONTINUATION" = false ] || status=75
   else
     status=$?
-    tier_b_site_report_failure
+    if [ "$TIER_B_SITE_CONTINUATION" = true ]; then
+      status=75
+    else
+      [ "$status" -eq 75 ] || tier_b_site_report_failure
+    fi
   fi
   [ -z "$TIER_B_SITE_TEMP_DIR" ] || tier_b_site_cleanup "$status"
   return "$status"

@@ -54,10 +54,9 @@ bootstrap wait treats no change for 1200 seconds as stalled; `CP_STALL_SECONDS`
 overrides that limit. The site stack, connected cluster, SQL VM and Flux waits use
 the same 1200-second default and override. The SQL gallery image import wait tracks
 increasing progress percentage or downloaded size and treats 1800 seconds without
-progress as stalled; `CP_IMAGE_STALL_SECONDS` overrides that limit. A command
-deadline can end a wait before its stall limit. At a resumable deadline, the
-command prints a continuation and, when `CP_CONTINUATION_MARKER` is set and
-the operation is eligible, writes its command to that marker file.
+progress as stalled; `CP_IMAGE_STALL_SECONDS` overrides that limit. An optional
+maximum run time can end a wait before its stall limit. At that limit, a resumable
+command exits 75 and prints its continuation in the `RESULT` line.
 
 In the site stack apply and resume waits, a non-final resource operation in the
 deployment or its nested deployments counts as activity even if its state does
