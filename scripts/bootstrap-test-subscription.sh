@@ -353,6 +353,35 @@ provider_state_before_deadline() {
     --query registrationState -o tsv --only-show-errors)
 }
 
+wait_for_providers() {
+  local provider state index last_count=${#providers[@]} last_progress=$SECONDS
+  local stall="${CP_STALL_SECONDS:-1200}" call_timeout="${CP_AZ_CALL_TIMEOUT:-120}"
+  local -a pending
+  while :; do
+    pending=()
+    for index in "${!providers[@]}"; do
+      provider=${providers[$index]}
+      if ! provider_state_before_deadline "$provider" "$call_timeout"; then
+        echo "Provider registration timed out or could not be read; pending or unchecked: ${pending[*]} ${providers[*]:index}" >&2
+        return 1
+      fi
+      [ "${state,,}" = registered ] || pending+=("$provider")
+    done
+    [ "${#pending[@]}" -eq 0 ] && return 0
+    if (( ${#pending[@]} < last_count )); then
+      last_count=${#pending[@]}
+      last_progress=$SECONDS
+    fi
+    if (( SECONDS - last_progress >= stall )); then
+      echo "Provider registration stalled: ${pending[*]}" >&2
+      return 4
+    fi
+    printf '%s provider registration: waiting for %s; last reduction %ss ago\n' \
+      "$(date -u +%H:%M:%SZ)" "${pending[*]}" "$((SECONDS - last_progress))"
+    sleep 10
+  done
+}
+
 inspect() {
   local provider state group identity principal client tags expected actual roles cred name subject var value variables
   GAPS=0
@@ -416,9 +445,9 @@ inspect() {
 }
 
 setup() {
-  local provider state deadline remaining local_id runtime_id principal client roles role scope condition existing attempt name subject cred index
+  local provider state local_id runtime_id principal client roles role scope condition existing attempt name subject cred
   local group_exists group identities credentials variables variable value secrets
-  local -a pending args
+  local -a args
   preflight
   get_repo_subjects
   role_condition
@@ -429,25 +458,7 @@ setup() {
       az provider register --namespace "$provider" --subscription "$SUBSCRIPTION" --output none
     fi
   done
-  deadline=$((SECONDS + 900))
-  pending=("${providers[@]}")
-  while :; do
-    pending=()
-    for index in "${!providers[@]}"; do
-      provider=${providers[$index]}
-      remaining=$((deadline - SECONDS))
-      [ "$remaining" -gt 0 ] || { echo "Provider registration timed out; pending or unchecked: ${pending[*]} ${providers[*]:index}" >&2; return 1; }
-      if ! provider_state_before_deadline "$provider" "$remaining"; then
-        echo "Provider registration timed out or could not be read; pending or unchecked: ${pending[*]} ${providers[*]:index}" >&2; return 1
-      fi
-      [ "${state,,}" = registered ] || pending+=("$provider")
-    done
-    [ "${#pending[@]}" -eq 0 ] && break
-    remaining=$((deadline - SECONDS))
-    [ "$remaining" -gt 0 ] || { echo "Provider registration timed out: ${pending[*]}" >&2; return 1; }
-    echo "Waiting for providers: ${pending[*]}"
-    if [ "$remaining" -gt 10 ]; then sleep 10; else sleep "$remaining"; fi
-  done
+  wait_for_providers
   group_exists=$(az group exists --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o tsv)
   case "$group_exists" in
     true) group=$(az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json)
