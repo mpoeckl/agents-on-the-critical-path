@@ -59,5 +59,5 @@ def test_probe_failure_is_not_reported_as_stall() -> None:
         'probe() { echo "ERROR: (AuthorizationFailed)" >&2; return 3; }; '
         'cp_wait_progress "stack example" 2 probe'
     )
-    assert result.returncode == 3
+    assert result.returncode == 1
     assert "AuthorizationFailed" in result.stderr

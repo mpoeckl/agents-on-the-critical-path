@@ -356,7 +356,10 @@ cp_wait_progress() {
       printf '%s: probe failed (code %s).\n' "$description" \
         "$(cp_az_error_code "$(<"$directory/error")")" >&2
       rm -rf -- "$directory"
-      return "$status"
+      case "$status" in
+        4|75) return "$status" ;;
+        *) return 1 ;;
+      esac
     fi
     token="$(<"$directory/token")"
     if [ "$token" != "$previous" ]; then
@@ -369,7 +372,7 @@ cp_wait_progress() {
       signal="operation running"
     fi
     now="$(date +%s)"
-    if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= CP_MAX_END_EPOCH )); then
+    if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= 10#$CP_MAX_END_EPOCH )); then
       rm -rf -- "$directory"
       return 75
     fi
@@ -390,7 +393,7 @@ cp_wait_progress() {
     remaining=$((next_progress - SECONDS))
     (( delay <= remaining )) || delay=$remaining
     if [ -n "${CP_MAX_END_EPOCH:-}" ]; then
-      remaining=$((CP_MAX_END_EPOCH - now))
+      remaining=$((10#$CP_MAX_END_EPOCH - now))
       (( delay <= remaining )) || delay=$remaining
     fi
     cp_sleep "$delay"
