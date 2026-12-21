@@ -4583,6 +4583,7 @@ print("Creating")
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
         "TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; RG_SITE=rg-test; "
+        "unset SECONDS; SECONDS=0; "
         "CP_DEADLINE=$((SECONDS + 1800)); "
         'cp_keep_signed_in() { echo renewed >>"$RENEWALS"; }; '
         'started=$SECONDS; tier_b_site_wait_sql_extension; echo "Elapsed: $((SECONDS - started))"'
