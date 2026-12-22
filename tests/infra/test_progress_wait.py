@@ -36,6 +36,25 @@ def test_running_operation_remains_progress_until_completion() -> None:
     assert "operation running" in result.stdout
 
 
+def test_zero_poll_interval_retries_until_complete() -> None:
+    result = run_wait(
+        "calls=0; probe() { calls=$((calls + 1)); echo unchanged; "
+        '[ "$calls" -ge 3 ]; }; cp_wait_progress "stack example" 2 probe',
+        CP_WAIT_INTERVAL="0",
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_zero_stall_or_progress_interval_is_invalid() -> None:
+    for stall, progress in (("0", "1"), ("1", "0")):
+        result = run_wait(
+            f'probe() {{ return 0; }}; cp_wait_progress "stack example" {stall} probe',
+            CP_PROGRESS_SECONDS=progress,
+        )
+        assert result.returncode != 0
+        assert "Invalid progress wait interval" in result.stderr
+
+
 def test_unchanged_parent_without_running_operation_stalls() -> None:
     result = run_wait(
         'probe() { echo unchanged; return 1; }; cp_wait_progress "stack example" 2 probe'

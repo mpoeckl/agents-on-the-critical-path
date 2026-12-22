@@ -514,7 +514,7 @@ cp_wait_progress() {
   local interval="${CP_WAIT_INTERVAL:-15}" progress_interval="${CP_PROGRESS_SECONDS:-60}"
   local directory token previous="" signal="waiting for first observation" error="" last_error=""
   local last_progress="$SECONDS" next_progress="$SECONDS" status now remaining delay
-  [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[1-9][0-9]*$ &&
+  [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[0-9]+$ &&
      "$progress_interval" =~ ^[1-9][0-9]*$ &&
      ( -z "${CP_MAX_END_EPOCH:-}" || "${CP_MAX_END_EPOCH}" =~ ^[0-9]+$ ) ]] || {
     echo "Invalid progress wait interval." >&2
