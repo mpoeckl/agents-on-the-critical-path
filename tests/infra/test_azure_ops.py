@@ -677,6 +677,48 @@ CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
     assert "stalled" in result.stderr
 
 
+@pytest.mark.parametrize(
+    "state",
+    [
+        "Initializing",
+        "Validating",
+        "Waiting",
+        "Deploying",
+        "Creating",
+        "Deleting",
+        "Running",
+        "Accepted",
+        "InProgress",
+    ],
+)
+def test_non_terminal_stack_state_is_active(state: str) -> None:
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  if [[ " $* " == *" --query provisioningState "* ]]; then echo "$STATE"
+  elif [[ "$1 $2 $3" == "stack group show" ]]; then
+    printf '{{"provisioningState":"%s","deploymentId":"deploy"}}\\n' "$STATE"
+  else echo '[]'; fi
+}}
+cp_wait_progress() {{
+  shift 2
+  CP_WAIT_ACTIVE=false
+  "$@" || status=$?
+  [[ "${{status:-0}}" == 1 && "$CP_WAIT_ACTIVE" == true ]]
+}}
+cp_stack_settle cp-platform rg
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"STATE": state.swapcase()},
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_stack_running_operation_refreshes_stall_window(tmp_path: Path) -> None:
     reads = tmp_path / "reads"
     script = f"""
@@ -714,7 +756,7 @@ az() {{
         echo '{{"properties":{{"provisioningState":"Deploying","deploymentId":"deploy"}}}}'
       fi
       ;;
-    "deployment operation group") echo '[]' ;;
+    "deployment operation group") echo 'ERROR: HTTP 503 unavailable' >&2; return 1 ;;
   esac
 }}
 CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 cp_stack_settle cp-platform rg

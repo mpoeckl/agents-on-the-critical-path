@@ -46,6 +46,8 @@ import sys
 import time
 
 counter = pathlib.Path(os.environ["AZ_COUNT"])
+with open(os.environ["AZ_CALLS"], "a", encoding="utf-8") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
 count = int(counter.read_text()) + 1 if counter.exists() else 1
 counter.write_text(str(count))
 responses = json.loads(os.environ["AZ_RESPONSES"])
@@ -64,6 +66,7 @@ sys.exit(response.get("status", 0))
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "AZ_COUNT": str(counter),
             "AZ_DELAYS": str(tmp_path / "delays"),
+            "AZ_CALLS": str(tmp_path / "calls"),
             "CP_LIBRARY": str(LIBRARY),
             "CP_AZ_RETRY": "true",
             "PYTHONPATH": str(tmp_path),
@@ -400,23 +403,26 @@ def test_deadline_limits_running_call_and_retry_delay(azure: tuple[dict[str, str
     result, count = run(
         azure,
         [{"status": 1, "err": "ERROR: 429 secret"}],
-        "CP_DEADLINE=$((SECONDS + 1)); az resource show",
+        "CP_MAX_MINUTES=1; cp_max_init; CP_MAX_END_EPOCH=$(($(date +%s) + 1)); az resource show",
     )
-    assert result.returncode != 0
+    assert result.returncode == 75
     assert count == 1
-    assert result.stderr == "ERROR: (429) attempt 1\nERROR: 429 secret\n"
+    assert not (azure[1].parent / "delays").exists()
+    assert result.stdout == ""
+    assert result.stderr == "az: maximum run time reached\n"
 
 
 def test_running_call_is_stopped_at_deadline(azure: tuple[dict[str, str], Path]) -> None:
     result, count = run(
         azure,
         [{"delay": 2, "out": "late secret"}],
-        "CP_DEADLINE=$((SECONDS + 1)); az resource show",
+        "CP_MAX_MINUTES=1; cp_max_init; CP_MAX_END_EPOCH=$(($(date +%s) + 1)); az resource show",
     )
-    assert result.returncode == 124
+    assert result.returncode == 75
     assert count == 1
+    assert not (azure[1].parent / "delays").exists()
     assert result.stdout == ""
-    assert result.stderr == "DeadlineExceeded attempt 1\n"
+    assert result.stderr == "az: maximum run time reached\n"
 
 
 def test_exported_function_works_in_bounded_child_bash(azure: tuple[dict[str, str], Path]) -> None:
@@ -554,16 +560,22 @@ def test_stack_external_retry_preserves_generation_read_retries(
     result, count = run(
         azure,
         [
+            {"out": "Succeeded\n"},
             {"status": 1, "err": "ERROR: 429 secret"},
             {"out": "generation\n"},
+            {"out": "/deployments/old\n"},
             {"status": 1, "err": "ERROR: 429 secret"},
         ],
-        "CP_STACK_EXTERNAL_RETRY=true cp_stack_up cp-platform group template params none",
+        "CP_STACK_NO_WAIT=true CP_STACK_EXTERNAL_RETRY=true "
+        "cp_stack_up cp-platform group template params none",
     )
-    assert count == 3
+    assert count == 5
     assert result.returncode == 75
-    assert result.stderr == ("ERROR: (429) attempt 1\nERROR: (429) attempt 1\nERROR: 429 secret\n")
+    assert result.stderr.count("ERROR: (429) attempt 1\n") == 2
+    assert result.stderr.count("ERROR: 429 secret\n") == 1
     assert (azure[1].parent / "delays").read_text().splitlines() == ["30"]
+    calls = [json.loads(line) for line in (azure[1].parent / "calls").read_text().splitlines()]
+    assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 1
 
 
 def test_external_backoff_respects_deadline(azure: tuple[dict[str, str], Path]) -> None:

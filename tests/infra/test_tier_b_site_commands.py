@@ -3289,7 +3289,7 @@ elif args[:3] == ["stack", "group", "show"]:
         path = Path(os.environ["STACK_READS"])
         count = int(path.read_text()) if path.exists() else 0
         path.write_text(str(count + 1))
-        status = ["Initializing", "Deploying", "Deploying", "Succeeded"][min(count, 3)]
+        status = ["Initializing", "Validating", "Deploying", "Succeeded"][min(count, 3)]
         if query:
             print(status)
         else:
@@ -3442,7 +3442,8 @@ elif args[:4] == ["deployment", "operation", "group", "list"]:
         "provisioningState": "Failed", "targetResource": {
             "resourceType": "Microsoft.Example/widgets", "resourceName": "widget"
         }, "statusCode": "BadRequest", "statusMessage": {
-            "error": {"code": "InvalidWidget", "message": "Invalid configuration"}
+            "error": {"code": "InvalidWidget", "message": "Invalid configuration "
+                      "11111111-2222-4333-8444-555555555555"}
         }
     }}]))
 elif args[:3] == ["connectedmachine", "extension", "show"]:
@@ -3465,7 +3466,9 @@ else:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "| Microsoft.Example/widgets | widget | BadRequest | InvalidWidget |" in result.stdout
-    assert "Invalid configuration" not in result.stdout + result.stderr
+    assert result.stdout.count("| Resource type | Name | Status | Code | Message |") == 1
+    assert "Invalid configuration <id>" in result.stdout
+    assert "11111111-2222-4333-8444-555555555555" not in result.stdout + result.stderr
     assert "| SQL Server extension | Creating |" in result.stdout
 
 
@@ -4606,7 +4609,7 @@ print("Creating")
     )
     env["BASH_ENV"] = str(_wait_clock_hook(tmp_path))
     command = (
-        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        'az() { command az "$@"; }; source scripts/azure-ops.d/_tier_b_site.sh; '
         "TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; RG_SITE=rg-test; "
         "unset SECONDS; SECONDS=0; "
         "CP_DEADLINE=$((SECONDS + 1800)); "
@@ -5336,7 +5339,10 @@ def test_failed_stack_after_wait_reports_operation_details_and_stack_errors(tmp_
                     },
                     "statusCode": "BadRequest",
                     "statusMessage": {
-                        "error": {"code": "OperationFailed", "message": "PRIVATE OP MESSAGE"}
+                        "error": {
+                            "code": "OperationFailed",
+                            "message": "PRIVATE OP MESSAGE 11111111-2222-4333-8444-555555555555",
+                        }
                     },
                 }
             }
@@ -5362,7 +5368,9 @@ tier_b_site_report_failure
     assert "| BadRequest | OperationFailed |" in result.stdout
     assert "PRIVATE STACK MESSAGE" not in result.stdout
     assert "PRIVATE RESOURCE MESSAGE" not in result.stdout
-    assert "PRIVATE OP MESSAGE" not in result.stdout
+    assert result.stdout.count("| Resource type | Name | Status | Code | Message |") == 1
+    assert "PRIVATE OP MESSAGE <id>" in result.stdout
+    assert "11111111-2222-4333-8444-555555555555" not in result.stdout
 
 
 def test_site_progress_snapshots_ignore_order_messages_and_stderr(tmp_path: Path) -> None:

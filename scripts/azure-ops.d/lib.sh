@@ -210,7 +210,7 @@ cp_az_retry() {
     return $?
   fi
 
-  local executable budget=-1
+  local executable budget=-1 max_limited=false
   executable="$(type -P az)" || { echo "AzureCliUnavailable attempt 1" >&2; return 127; }
   if [ -n "${CP_MAX_END_EPOCH:-}" ]; then
     budget=$((10#$CP_MAX_END_EPOCH - $(date +%s)))
@@ -218,19 +218,22 @@ cp_az_retry() {
       printf '%s: maximum run time reached\n' "${CP_COMMAND_RESULT_COMMAND:-az}" >&2
       return 75
     fi
+    max_limited=true
   fi
   if (( ${CP_AZ_WAIT_DEADLINE:-0} > 0 )); then
     local wait_budget=$((CP_AZ_WAIT_DEADLINE - SECONDS))
     (( wait_budget > 0 )) || return 124
     if (( budget < 0 || wait_budget < budget )); then
       budget=$wait_budget
+      max_limited=false
     fi
   fi
 
   local retry_status=0
-  CP_AZ_RETRY_BUDGET="$budget" python3 -c '
+  CP_AZ_RETRY_BUDGET="$budget" CP_AZ_RETRY_MAX_LIMITED="$max_limited" python3 -c '
 import os
 import re
+import select
 import subprocess
 import sys
 import time
@@ -238,6 +241,7 @@ import time
 executable, *args = sys.argv[1:]
 budget = int(os.environ["CP_AZ_RETRY_BUDGET"])
 deadline = time.monotonic() + budget if budget >= 0 else None
+max_limited = os.environ["CP_AZ_RETRY_MAX_LIMITED"] == "true"
 positionals = []
 for arg in args:
     if arg.startswith("-"):
@@ -355,14 +359,16 @@ def report_failure(code, attempt, error, expected_not_found=False):
 for attempt in range(1, 5):
     remaining = None if deadline is None else deadline - time.monotonic()
     if remaining is not None and remaining <= 0:
-        print(f"DeadlineExceeded attempt {attempt}", file=sys.stderr)
+        if not max_limited:
+            print(f"DeadlineExceeded attempt {attempt}", file=sys.stderr)
         sys.exit(124)
     try:
         call_timeout = min(remaining, 86400) if remaining is not None else 86400
         result = subprocess.run([executable, *args], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, timeout=call_timeout, check=False)
     except subprocess.TimeoutExpired:
-        print(f"DeadlineExceeded attempt {attempt}", file=sys.stderr)
+        if not max_limited:
+            print(f"DeadlineExceeded attempt {attempt}", file=sys.stderr)
         sys.exit(124)
     except OSError:
         print(f"AzureCliUnavailable attempt {attempt}", file=sys.stderr)
@@ -381,6 +387,9 @@ for attempt in range(1, 5):
         sys.exit(result.returncode if result.returncode > 0 else 1)
     delay = 30 * 2 ** (attempt - 1)
     if deadline is not None and time.monotonic() + delay >= deadline:
+        if max_limited:
+            select.select([], [], [], max(0, deadline - time.monotonic()))
+            sys.exit(124)
         report_failure(code, attempt, result.stderr.decode("utf-8", errors="replace"),
                        expected_not_found)
         sys.exit(result.returncode if result.returncode > 0 else 1)
@@ -391,7 +400,8 @@ for attempt in range(1, 5):
     (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
     retry_status=75
   fi
-  if (( retry_status == 75 )); then
+  if (( retry_status == 75 )) && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+    (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
     printf '%s: maximum run time reached\n' "${CP_COMMAND_RESULT_COMMAND:-az}" >&2
   fi
   return "$retry_status"
@@ -431,6 +441,7 @@ cp_keep_signed_in() {
   return 0
 }
 
+if [ "${CP_AZ_RETRY:-false}" = true ] || ! declare -F az >/dev/null; then
 az() {
   cp_keep_signed_in
   cp_max_init || return $?
@@ -476,7 +487,9 @@ az() {
   fi
   return "$status"
 }
-export -f cp_max_init cp_keep_signed_in az
+export -f az
+fi
+export -f cp_max_init cp_keep_signed_in
 
 # Sleeps for a poll interval of a long command, renewing the sign-in first when it is due.
 cp_sleep() {
@@ -626,6 +639,13 @@ cp_is_resource_group_not_found() {
     <<<"$1"
 }
 
+cp_stack_active_state() {
+  case "${1,,}" in
+    initializing|validating|waiting|deploying|creating|deleting|running|accepted|inprogress) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 cp_stack_settle_probe() {
   local name="$1" resource_group="$2" baseline="${3-}" stack_json state deployment_id deployment operations
   local resource_count operation_token
@@ -652,7 +672,7 @@ cp_stack_settle_probe() {
     <<<"$stack_json")" || return 1
   deployment_id="$(jq -r '.properties.deploymentId // .deploymentId // empty' \
     <<<"$stack_json")" || return 1
-  if [[ "$state" != deploying && "$state" != deleting ]]; then
+  if ! cp_stack_active_state "$state"; then
     CP_STACK_SETTLED_STATE="$state"
     printf '%s|%s\n' "$state" "$resource_count"
     [ -z "$baseline" ] || {
@@ -661,6 +681,7 @@ cp_stack_settle_probe() {
     } || return 1
     return 0
   fi
+  CP_WAIT_ACTIVE=true
   deployment="${deployment_id##*/}"
   operations='[]'
   if [ -n "$deployment" ]; then
@@ -700,13 +721,12 @@ cp_stack_settle() {
     return $?
   fi
   state="$(cp_stack_state "$name" "$resource_group")" || return $?
-  case "$state" in
-    deploying|deleting)
-      cp_wait_progress "deployment stack $name in state $state" \
-        "${CP_STALL_SECONDS:-1200}" cp_stack_settle_probe "$name" "$resource_group"
-      ;;
-    *) return 0 ;;
-  esac
+  if cp_stack_active_state "$state"; then
+    cp_wait_progress "deployment stack $name in state $state" \
+      "${CP_STALL_SECONDS:-1200}" cp_stack_settle_probe "$name" "$resource_group"
+  else
+    return 0
+  fi
 }
 
 cp_stack_deployment_marker() {
