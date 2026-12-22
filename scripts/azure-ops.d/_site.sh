@@ -645,10 +645,11 @@ site_monitoring_state() {
 # Prints the output of a fixed diagnostic script that Run Command runs on a site node. The
 # scripts print container states, Warning event reasons and masked error lines only.
 site_node_script() {
-  local vm_name="$1" script="$2" limit="${3:-300}" response
-  response="$(timeout "$limit" az vm run-command invoke --resource-group "$RG_SITE" --name "$vm_name" \
-    --command-id RunShellScript --scripts "@$script" \
-    --output json --only-show-errors 2>/dev/null)" || return 1
+  local vm_name="$1" script="$2" limit="${3:-300}" response operation
+  operation="$(basename "$script" .sh)"
+  operation="${operation#_site-node-}"
+  response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$limit" cp_vm_run_command \
+    "$RG_SITE" "$vm_name" "site-node-$operation" "@$script")" || return $?
   jq -er '.value | select(type == "array" and length > 0) | .[0].message | strings
     | capture("\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out' <<<"$response"
 }
