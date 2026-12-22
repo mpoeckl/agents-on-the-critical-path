@@ -86,6 +86,23 @@ def test_sigterm_stops_command_with_resumable_result() -> None:
     ]
 
 
+def test_subshell_cannot_emit_dispatcher_result() -> None:
+    command = (
+        'source "$CP_LIBRARY"; cp_command_start providers providers; '
+        "(cp_command_finish 0); cp_command_finish 0"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == 0
+    assert _result_lines(result.stdout) == ["RESULT command=providers status=ok exit=0"]
+
+
 def test_expired_maximum_survives_caller_error(tmp_path: Path) -> None:
     az = tmp_path / "az"
     az.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")

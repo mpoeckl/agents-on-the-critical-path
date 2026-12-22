@@ -640,10 +640,10 @@ PY
     if [[ "$op" =~ ^[a-z][a-z0-9-]{1,30}$ ]] && [ -f "$script_dir/azure-ops.d/$op.sh" ]; then
       if command -v setsid >/dev/null 2>&1; then
         CP_COMMAND_CHILD_GROUP=true
-        setsid bash "$script_dir/azure-ops.d/$op.sh" "${words[@]:2}" <&0 &
+        (trap - EXIT INT TERM; exec setsid bash "$script_dir/azure-ops.d/$op.sh" "${words[@]:2}") <&0 &
       else
         CP_COMMAND_CHILD_GROUP=false
-        bash "$script_dir/azure-ops.d/$op.sh" "${words[@]:2}" <&0 &
+        (trap - EXIT INT TERM; exec bash "$script_dir/azure-ops.d/$op.sh" "${words[@]:2}") <&0 &
       fi
       CP_COMMAND_CHILD_PID=$!
       if wait "$CP_COMMAND_CHILD_PID"; then

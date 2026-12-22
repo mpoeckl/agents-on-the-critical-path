@@ -11,6 +11,7 @@ cp_command_start() {
   CP_COMMAND_RESULT_RESUME="${resume//$'\n'/ }"
   CP_COMMAND_RESULT_RESUME="${CP_COMMAND_RESULT_RESUME//\\/\\\\}"
   CP_COMMAND_RESULT_RESUME="${CP_COMMAND_RESULT_RESUME//\"/\\\"}"
+  CP_COMMAND_RESULT_OWNER="$BASHPID"
   CP_COMMAND_RESULT_EMITTED=false
   trap 'cp_command_finish "$?"' EXIT
   trap 'cp_command_interrupted' INT TERM
@@ -19,6 +20,7 @@ cp_command_start() {
 
 cp_command_finish() {
   local exit_code="${1:-1}" status
+  [ "${CP_COMMAND_RESULT_OWNER:-}" = "$BASHPID" ] || return 0
   [ "${CP_COMMAND_RESULT_EMITTED:-false}" = false ] || return 0
   CP_COMMAND_RESULT_EMITTED=true
   if (( exit_code != 0 && exit_code != 2 && exit_code != 3 )) &&
