@@ -704,6 +704,14 @@ def test_azure_call_succeeds_without_timeout_command(tmp_path: Path) -> None:
     assert (tmp_path / "calls").read_text(encoding="utf-8") == "called\n"
 
 
+def test_azure_ops_commands_do_not_reference_github_credentials() -> None:
+    for path in (ROOT / "scripts" / "azure-ops.d").rglob("*"):
+        if path.is_file():
+            contents = path.read_text(encoding="utf-8")
+            for forbidden in ("ACTIONS_ID_TOKEN_REQUEST", "GITHUB_TOKEN", "gh auth"):
+                assert forbidden not in contents, f"{forbidden} in {path}"
+
+
 def test_maximum_runtime_result_is_resumable_before_azure_call(tmp_path: Path) -> None:
     az = tmp_path / "az"
     az.write_text(
