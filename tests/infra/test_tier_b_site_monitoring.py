@@ -253,6 +253,10 @@ import subprocess
 import sys
 
 args = sys.argv[1:]
+if args[:1] == ["--kill-after"]:
+    args = args[2:]
+elif args and args[0].startswith("--kill-after="):
+    args = args[1:]
 if len(args) >= 3 and args[1] == "bash" and args[2].endswith("_site-node-monitoring.sh"):
     allowed = subprocess.run(["k3s", "kubectl", "get", "pods"], check=False).returncode
     rejected = subprocess.run(["k3s", "get", "pods"], check=False).returncode

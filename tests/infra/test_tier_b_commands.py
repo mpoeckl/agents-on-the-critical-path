@@ -115,17 +115,25 @@ if args[:3] == ["stack", "group", "show"]:
          or Path(os.environ["AZ_STACK_CREATED"]).exists())
         and not Path(os.environ["AZ_STACK_REMOVED"]).exists()
     ):
+        created = Path(os.environ["AZ_STACK_CREATED"]).exists()
+        state = "Succeeded" if created else os.environ["AZ_STACK_STATE"]
+        deployment_id = ("/subscriptions/sub/resourceGroups/rg/providers/"
+                         "Microsoft.Resources/deployments/" + ("new" if created else "old"))
         if query == "provisioningState":
-            print("Succeeded" if Path(os.environ["AZ_STACK_CREATED"]).exists()
-                  else os.environ["AZ_STACK_STATE"])
-        elif query == "deploymentId" and os.environ.get("AZ_STACK_FAILURE_REPORT"):
-            print("/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Resources/deployments/test")
+            print(state)
+        elif query == "deploymentId":
+            print(deployment_id)
         elif query == "resources[].id":
             print(os.environ["AZ_STACK_RESOURCE_IDS"])
         elif query:
             print("2026-12-05T00:00:00Z")
         else:
-            print(json.dumps({"tags": {"createdAt": "2026-12-05T00:00:00Z"}}))
+            print(json.dumps({
+                "tags": {"createdAt": "2026-12-05T00:00:00Z"},
+                "provisioningState": state,
+                "deploymentId": deployment_id,
+                "resources": json.loads(os.environ["AZ_STACK_RESOURCE_IDS"]),
+            }))
     else:
         print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
         raise SystemExit(3)
@@ -378,6 +386,7 @@ else:
         "SITE_RESOURCE_GROUP": "rg",
         "AZURE_LOCATION": "swedencentral",
         "CP_WAIT_INTERVAL": "0",
+        "CP_STALL_SECONDS": "3",
         "TIER_B_DELETE_WAIT_SECONDS": "60",
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }

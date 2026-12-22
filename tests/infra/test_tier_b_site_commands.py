@@ -59,6 +59,7 @@ def _environment(tmp_path: Path, az_script: str) -> dict[str, str]:
         "AZ_LOG": str(tmp_path / "az.jsonl"),
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "westeurope",
+        "CP_STALL_SECONDS": "3",
     }
 
 
@@ -160,6 +161,9 @@ elif args[:3] == ["stack", "group", "show"]:
         raise SystemExit(3)
     if query == "provisioningState":
         output(status)
+    elif query == "deploymentId":
+        output("/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Resources/"
+               "deployments/site-" + str(len(state["stages"])))
     elif query == "parameters.release.value":
         release_read = os.environ.get("SITE_RELEASE_READ", "")
         if release_read == "unreadable":
@@ -205,8 +209,19 @@ elif args[:3] == ["stack", "group", "show"]:
             "clusterConfigurationApplied": state["configured"],
         }
         print(json.dumps(values[key]))
+    elif not query:
+        output({
+            "provisioningState": status,
+            "deploymentId": (
+                "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Resources/"
+                "deployments/site-" + str(len(state["stages"]))
+            ),
+            "resources": [],
+        })
     else:
         output({})
+elif args[:4] == ["deployment", "operation", "group", "list"]:
+    output([])
 elif args[:2] == ["group", "show"]:
     output({
         "cpAzureLocalProviderObjectId": "11111111-2222-4333-8444-555555555555",
@@ -650,6 +665,7 @@ os.execv("/usr/bin/timeout", ["timeout", *args])
         "SITE_RELEASE_JSON": json.dumps(RELEASE_SUMMARY),
         "SITE_RELEASE_READ": "",
         "CP_WAIT_INTERVAL": "1",
+        "CP_STALL_SECONDS": "3",
     }
 
 
@@ -3259,24 +3275,34 @@ args = sys.argv[1:]
 with Path(os.environ["AZ_LOG"]).open("a") as log:
     log.write(json.dumps(args) + "\\n")
 if args[:3] == ["stack", "group", "create"]:
-    pass
+    Path(os.environ["STACK_CREATED"]).touch()
 elif args[:3] == ["connectedmachine", "extension", "show"]:
     print("ResourceNotFound", file=sys.stderr)
     raise SystemExit(3)
 elif args[:3] == ["stack", "group", "show"]:
-    query = args[args.index("--query") + 1]
+    query = args[args.index("--query") + 1] if "--query" in args else ""
     if query == "tags.generation":
         print("generation-1")
+    elif query == "deploymentId":
+        print("/deployments/" + ("new" if Path(os.environ["STACK_CREATED"]).exists() else "old"))
     else:
         path = Path(os.environ["STACK_READS"])
         count = int(path.read_text()) if path.exists() else 0
         path.write_text(str(count + 1))
-        print(["Initializing", "Validating", "Deploying", "Succeeded"][min(count, 3)])
+        status = ["Initializing", "Deploying", "Deploying", "Succeeded"][min(count, 3)]
+        if query:
+            print(status)
+        else:
+            print(json.dumps({"provisioningState": status, "deploymentId": "/deployments/new",
+                              "resources": []}))
+elif args[:4] == ["deployment", "operation", "group", "list"]:
+    print("[]")
 else:
     raise SystemExit(90)
 """,
     )
     env["STACK_READS"] = str(tmp_path / "stack-reads")
+    env["STACK_CREATED"] = str(tmp_path / "stack-created")
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
         f"CP_RUN_ID={RUN}; TIER_B_SITE_STACK=cp-tierb-site-{RUN}; RG_SITE=rg-test; "

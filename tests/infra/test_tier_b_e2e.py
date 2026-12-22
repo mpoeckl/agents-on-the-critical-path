@@ -423,6 +423,9 @@ if args[:2] == ["account", "show"]:
 elif args[:3] == ["stack", "group", "show"]:
     query = option("--query")
     if query == "provisioningState": emit("Succeeded")
+    elif query == "deploymentId":
+        emit("/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Resources/"
+             "deployments/site-" + str(len(state["updates"])))
     elif query == "tags.generation": emit("generation-1")
     elif query == "parameters.configureCluster.value": emit("true")
     elif query == "parameters.releasesSuspended.value": emit("false")
@@ -448,7 +451,18 @@ elif args[:3] == ["stack", "group", "show"]:
             "azureLocalInstanceLocation":"eastus"
         }
         print(json.dumps(values[key]))
-    else: emit({"tags":{"createdAt":"2026-12-01T00:00:00Z"}})
+    else:
+        emit({
+            "tags":{"createdAt":"2026-12-01T00:00:00Z"},
+            "provisioningState":"Succeeded",
+            "deploymentId": (
+                "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Resources/"
+                "deployments/site-" + str(len(state["updates"]))
+            ),
+            "resources":[],
+        })
+elif args[:4] == ["deployment", "operation", "group", "list"]:
+    emit([])
 elif args[:1] == ["rest"] and "api.loganalytics.io" in option("--url"):
     relay = 0 if os.environ.get("MISSING_CLOUD_RECEIPT") == "1" else 1
     emit({"tables":[{"rows":[[relay,1]]}]})
