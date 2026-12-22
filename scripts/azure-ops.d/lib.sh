@@ -732,7 +732,7 @@ cp_stack_up() {
   local name="$1" resource_group="$2" template="$3" parameters="$4" deny_mode="$5"
   shift 5
   cp_keep_signed_in
-  local generation layer marker
+  local generation layer marker status
   local -a excluded=() overrides=() tags args
   case "$name" in
     cp-platform) layer=platform ;;
@@ -745,7 +745,14 @@ cp_stack_up() {
       return 1
       ;;
   esac
-  cp_stack_settle "$name" "$resource_group" || return $?
+  status=0
+  cp_stack_settle "$name" "$resource_group" || status=$?
+  if (( status != 0 )); then
+    if [[ "$layer" = cloud-zone || "$layer" = site ]] && (( status != 75 )); then
+      cp_report_stack_failure "$name" "$resource_group" >&2
+    fi
+    return "$status"
+  fi
   while [ "$#" -gt 0 ]; do
     if [ "$1" = "--" ]; then
       shift
@@ -777,26 +784,46 @@ cp_stack_up() {
     args+=(--no-wait)
   fi
   args+=("${overrides[@]}")
+  status=0
   if [ "${CP_STACK_EXTERNAL_RETRY:-false}" = true ]; then
-    CP_AZ_RETRY_NO_REPLAY=true CP_AZ_RETRY_TRANSIENT_EXIT=true az "${args[@]}" || return $?
+    CP_AZ_RETRY_NO_REPLAY=true CP_AZ_RETRY_TRANSIENT_EXIT=true az "${args[@]}" || status=$?
   else
-    az "${args[@]}" || return $?
+    az "${args[@]}" || status=$?
+  fi
+  if (( status != 0 )); then
+    if [[ "$layer" = cloud-zone || "$layer" = site ]] && (( status != 75 )); then
+      cp_report_stack_failure "$name" "$resource_group" >&2
+    fi
+    return "$status"
   fi
   if [ "${CP_STACK_NO_WAIT:-false}" = true ]; then
-    cp_stack_settle "$name" "$resource_group" "$marker" || return $?
+    status=0
+    cp_stack_settle "$name" "$resource_group" "$marker" || status=$?
+    if (( status != 0 )); then
+      if [[ "$layer" = cloud-zone || "$layer" = site ]] && (( status != 75 )); then
+        cp_report_stack_failure "$name" "$resource_group" >&2
+      fi
+      return "$status"
+    fi
     if [ "$CP_STACK_SETTLED_STATE" != succeeded ]; then
       printf 'Deployment stack %s ended in state %s.\n' "$name" "$CP_STACK_SETTLED_STATE" >&2
-      cp_report_stack_failure "$name" "$resource_group"
+      cp_report_stack_failure "$name" "$resource_group" >&2
       return 1
     fi
   fi
 }
 
 cp_stack_down() {
-  local name="$1" resource_group="$2" state marker
+  local name="$1" resource_group="$2" state marker status=0
   local -a args=(stack group delete --name "$name" --resource-group "$resource_group"
     --action-on-unmanage deleteAll --yes --only-show-errors)
-  cp_stack_settle "$name" "$resource_group" || return $?
+  cp_stack_settle "$name" "$resource_group" || status=$?
+  if (( status != 0 )); then
+    if [[ "$name" = cp-cloud || "$name" = cp-site-r?????? ]] && (( status != 75 )); then
+      cp_report_stack_failure "$name" "$resource_group" >&2
+    fi
+    return "$status"
+  fi
   state="$(cp_stack_state "$name" "$resource_group")" || return $?
   [[ "$state" != "not-found" ]] || return 0
   if [ "${CP_STACK_NO_WAIT:-false}" = true ]; then
@@ -804,11 +831,27 @@ cp_stack_down() {
     marker="$marker|state:$state"
     args+=(--no-wait)
   fi
-  az "${args[@]}" || return $?
+  az "${args[@]}" || status=$?
+  if (( status != 0 )); then
+    if [[ "$name" = cp-cloud || "$name" = cp-site-r?????? ]] && (( status != 75 )); then
+      cp_report_stack_failure "$name" "$resource_group" >&2
+    fi
+    return "$status"
+  fi
   if [ "${CP_STACK_NO_WAIT:-false}" = true ]; then
-    cp_stack_settle "$name" "$resource_group" "$marker" || return $?
+    status=0
+    cp_stack_settle "$name" "$resource_group" "$marker" || status=$?
+    if (( status != 0 )); then
+      if [[ "$name" = cp-cloud || "$name" = cp-site-r?????? ]] && (( status != 75 )); then
+        cp_report_stack_failure "$name" "$resource_group" >&2
+      fi
+      return "$status"
+    fi
     if [ "$CP_STACK_SETTLED_STATE" != not-found ]; then
       printf 'Deployment stack %s ended in state %s.\n' "$name" "$CP_STACK_SETTLED_STATE" >&2
+      if [[ "$name" = cp-cloud || "$name" = cp-site-r?????? ]]; then
+        cp_report_stack_failure "$name" "$resource_group" >&2
+      fi
       return 1
     fi
   fi
@@ -845,7 +888,7 @@ cp_stack_state() {
 # and the start of the error message.
 cp_failed_operations() {
   local resource_group="$1" deployment="$2" depth="${3:-0}" messages="${4:-true}"
-  local operations nested_group nested_name
+  local operations nested_group nested_name row_type row_name row_status row_code row_message
   (( depth < 4 )) || return 0
   operations="$(az deployment operation group list --resource-group "$resource_group" \
     --name "$deployment" -o json --only-show-errors 2>/dev/null)" || return 0
@@ -857,8 +900,16 @@ cp_failed_operations() {
       (.properties.statusMessage.error.code // "-" | tostring)] +
       (if $messages == "true" then
         [((.properties.statusMessage.error.message // "") | tostring
-          | gsub("[\t\r\n|`]"; " ") | .[0:240])]
-       else [] end) | @tsv' <<<"$operations" 2>/dev/null || true
+          | gsub("[\t\r\n|`]"; " "))]
+       else [] end) | @tsv' <<<"$operations" 2>/dev/null |
+    while IFS=$'\t' read -r row_type row_name row_status row_code row_message; do
+      if [ "$messages" = true ]; then
+        row_message="$(cp_wait_error_message "$row_message" | tr '|`' '  ')"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$row_type" "$row_name" "$row_status" "$row_code" "$row_message"
+      else
+        printf '%s\t%s\t%s\t%s\n' "$row_type" "$row_name" "$row_status" "$row_code"
+      fi
+    done || true
   while IFS=$'\t' read -r nested_group nested_name; do
     [ -n "$nested_name" ] || continue
     cp_failed_operations "$nested_group" "$nested_name" "$((depth + 1))" "$messages"

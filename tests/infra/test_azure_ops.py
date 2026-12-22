@@ -528,7 +528,54 @@ CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
     assert result.returncode == 1
     assert "ended in state failed" in result.stderr
     if action == "up":
-        assert "failure-report" in result.stdout
+        assert "failure-report" in result.stderr
+
+
+@pytest.mark.parametrize("stack", ["cp-cloud", "cp-site-r1a2b3c"])
+@pytest.mark.parametrize("action", ["up", "down"])
+def test_cloud_and_site_stack_failures_report_masked_operations(stack: str, action: str) -> None:
+    message = f"Failure for {GUID} " + "x" * 250
+    operations = json.dumps(
+        [
+            {
+                "properties": {
+                    "provisioningState": "Failed",
+                    "targetResource": {"resourceType": "Example/type", "resourceName": "item"},
+                    "statusCode": "BadRequest",
+                    "statusMessage": {"error": {"code": "SkuNotAvailable", "message": message}},
+                }
+            }
+        ]
+    )
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Succeeded
+      elif [[ " $* " == *" --query tags.generation "* ]]; then echo g123abc
+      else echo /subscriptions/sub/resourceGroups/rg/providers/Microsoft.Resources/deployments/test
+      fi ;;
+    "stack group create"|"stack group delete") return 1 ;;
+    "deployment operation group") printf '%s\\n' "$OPERATIONS" ;;
+  esac
+}}
+cp_stack_{action} '{stack}' rg {"main.bicep /dev/null none" if action == "up" else ""}
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"OPERATIONS": operations},
+        timeout=10,
+    )
+    assert result.returncode == 1
+    assert "SkuNotAvailable" in result.stderr
+    assert "Failure for <id>" in result.stderr
+    assert GUID not in result.stderr
+    line = next(line for line in result.stderr.splitlines() if "SkuNotAvailable" in line)
+    assert len(line.split("|")[-2].strip()) <= 240
 
 
 def test_no_wait_delete_reports_failure_with_unchanged_deployment_id(tmp_path: Path) -> None:
