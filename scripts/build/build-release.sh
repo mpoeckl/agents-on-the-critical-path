@@ -705,5 +705,6 @@ jq -r '
   "BUILD_DIGEST release=\(.releaseArtefact.digest)",
   "BUILD_DIGEST invalid-release=\(.invalidReleaseArtefact.digest)",
   "BUILD_DIGEST admission-image=\(.admissionProbeArtefacts.image.digest)",
-  "BUILD_DIGEST admission-policy=\(.admissionProbeArtefacts.policy.digest)"
+  "BUILD_DIGEST admission-policy=\(.admissionProbeArtefacts.policy.digest)",
+  "BUILD_COMMIT \(.commit[0:12])"
 ' "$work/summary.json"

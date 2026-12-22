@@ -80,6 +80,7 @@ main() {
   local outputs registry key_vault release_key platform_key client_id state
   local repository_url version tools_response build_response guest summary rows line
   local marker_count=0 marker_repository marker_digest digests='{}'
+  local commit_marker_count=0 commit_marker
   [[ "$commit" =~ ^[0-9a-f]{40}$ && "$run_number" =~ ^[0-9]+$ && "$run_number" != 0 ]] ||
     cp_fail "GitHub commit or run number is invalid."
   [[ "$server" =~ ^https://[A-Za-z0-9.-]+$ &&
@@ -134,7 +135,8 @@ main() {
     cp_fail "Release build failed on the build machine."
   guest="$(guest_output "$build_response")" ||
     cp_fail "Release build returned invalid output."
-  summary="$(awk '!/^BUILD_DIGEST/ { last = $0 } END { print last }' <<<"$guest")"
+  summary="$(awk '!/^BUILD_DIGEST / && !/^BUILD_COMMIT / { last = $0 } END { print last }' \
+    <<<"$guest")"
   if [[ "$summary" =~ ^build-release:\ ([a-z][a-z ]{0,40})\ failed$ ]]; then
     local failed_step="${BASH_REMATCH[1]}"
     print_diagnostics "build-release" "$guest"
@@ -160,6 +162,17 @@ main() {
     marker_count=$((marker_count + 1))
   done <<<"$guest"
   (( marker_count > 0 )) || cp_fail "Release build returned no digest markers."
+  while IFS= read -r line; do
+    [[ "$line" == BUILD_COMMIT* ]] || continue
+    [[ "$line" =~ ^BUILD_COMMIT[[:space:]]([0-9a-f]{12})$ ]] ||
+      cp_fail "Release build returned a malformed commit marker."
+    commit_marker="${BASH_REMATCH[1]}"
+    commit_marker_count=$((commit_marker_count + 1))
+  done <<<"$guest"
+  (( commit_marker_count == 1 )) ||
+    cp_fail "Release build returned a missing or duplicate commit marker."
+  [[ "$commit_marker" == "${commit:0:12}" ]] ||
+    cp_fail "Release build returned a different commit."
   jq -e --argjson digests "$digests" '
     all(.images | keys[]; $digests["images/" + .] | type == "string") and
     all(["platform", "release", "invalid-release", "admission-image", "admission-policy"][];

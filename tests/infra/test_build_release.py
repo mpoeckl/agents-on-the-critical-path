@@ -1203,6 +1203,8 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                             markers = []
                         elif mode == "malformed":
                             markers[0] = "BUILD_DIGEST images/workflow-host=sha256:invalid"
+                        if mode != "missing-commit":
+                            markers.append("BUILD_COMMIT " + summary["commit"][:12])
                         stdout += "\\n" + "\\n".join(markers)
                 response = {
                     "properties": {
@@ -1607,6 +1609,7 @@ def test_build_release_command_passes_parameters_and_prints_tables_without_ident
     ("setting", "value"),
     [
         ("AZ_RECEIPT_VERSION", "7654321-42"),
+        ("AZ_RECEIPT_COMMIT", "fedcba9876543210fedcba9876543210fedcba98"),
         ("AZ_RECEIPT_PLATFORM_DIGEST", "not-a-digest"),
         ("AZ_RECEIPT_INVALID_RELEASE_DIGEST", "not-a-digest"),
     ],
@@ -1620,9 +1623,14 @@ def test_build_release_command_refuses_wrong_receipt(
     environment[setting] = value
     result = _run_build_command(environment)
     assert result.returncode == 1
-    assert ("malformed digest marker" if "DIGEST" in setting else "invalid summary") in (
-        result.stdout
+    expected_message = (
+        "different commit"
+        if setting == "AZ_RECEIPT_COMMIT"
+        else "malformed digest marker"
+        if "DIGEST" in setting
+        else "invalid summary"
     )
+    assert expected_message in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -1630,6 +1638,7 @@ def test_build_release_command_refuses_wrong_receipt(
     [
         ("malformed", "malformed digest marker"),
         ("missing", "no digest markers"),
+        ("missing-commit", "missing or duplicate commit marker"),
     ],
 )
 def test_build_release_command_rejects_malformed_or_missing_digest_markers(
