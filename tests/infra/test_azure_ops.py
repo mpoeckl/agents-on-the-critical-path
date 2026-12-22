@@ -704,9 +704,12 @@ def test_azure_call_succeeds_without_timeout_command(tmp_path: Path) -> None:
     assert (tmp_path / "calls").read_text(encoding="utf-8") == "called\n"
 
 
-def test_unbounded_azure_call_reports_expired_maximum(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("exit_code", "expected"), [(1, 75), (0, 0)])
+def test_unbounded_azure_call_reports_expired_maximum(
+    tmp_path: Path, exit_code: int, expected: int
+) -> None:
     az = tmp_path / "az"
-    az.write_text("#!/bin/sh\n/bin/sleep 2\n", encoding="utf-8")
+    az.write_text(f"#!/bin/sh\n/bin/sleep 2\nexit {exit_code}\n", encoding="utf-8")
     az.chmod(0o755)
     (tmp_path / "date").symlink_to("/bin/date")
     result = subprocess.run(
@@ -721,8 +724,8 @@ def test_unbounded_azure_call_reports_expired_maximum(tmp_path: Path) -> None:
         env=os.environ | {"PATH": str(tmp_path)},
         timeout=5,
     )
-    assert result.returncode == 75
-    assert result.stderr == "az: maximum run time reached\n"
+    assert result.returncode == expected
+    assert result.stderr == ("az: maximum run time reached\n" if expected == 75 else "")
 
 
 def test_azure_ops_commands_do_not_reference_github_credentials() -> None:
