@@ -713,7 +713,28 @@ case "$1 $2 $3" in
       printf '{}\\n'
     fi
     ;;
-  "containerapp job execution") printf '%s\\n' "${AZ_EXECUTION_STATUS:-Succeeded}" ;;
+  "containerapp job execution")
+    if [ "$4" = list ]; then
+      printf '%s\\n' "${AZ_EXECUTION_LIST:-[]}"
+    else
+      status="${AZ_EXECUTION_STATUS:-Succeeded}"
+      if [ -n "${AZ_EXECUTION_SEQUENCE:-}" ]; then
+        IFS=, read -r -a statuses <<<"$AZ_EXECUTION_SEQUENCE"
+        count=0
+        [ ! -f "$AZ_EXECUTION_COUNT" ] || read -r count <"$AZ_EXECUTION_COUNT"
+        index=$count
+        (( index < ${#statuses[@]} )) || index=$((${#statuses[@]} - 1))
+        status="${statuses[index]}"
+        printf '%s\\n' "$((count + 1))" >"$AZ_EXECUTION_COUNT"
+      fi
+      if [ "$query" = "properties.status" ]; then
+        printf '%s\\n' "$status"
+      else
+        jq -cn --arg status "$status" '{properties:{status:$status,
+          startTime:"2026-12-22T00:00:00Z",endTime:""}}'
+      fi
+    fi
+    ;;
   "account get-access-token") printf '%s\\n' "${AZ_TOKEN_VALUE:-test-token-canary}" ;;
   "cognitiveservices account deployment")
     printf '%s\\n' '{"modelName":"gpt-5.4-mini","modelVersion":"2026-03-17",'
@@ -927,6 +948,7 @@ print(status)
         "AZ_RESOURCE_LIST_COUNT": str(tmp_path / "resource-list-count"),
         "AZ_SECRET_COUNT": str(tmp_path / "secret-count"),
         "AZ_SECRET_CAPTURE_DIR": str(tmp_path),
+        "AZ_EXECUTION_COUNT": str(tmp_path / "execution-count"),
         "AZ_FILE_MODE_CAPTURE": str(tmp_path / "secret-file-modes"),
         "AZ_TEMP_DIR_CAPTURE": str(tmp_path / "temporary-directory"),
         "CURL_ARGUMENT_CAPTURE": str(tmp_path / "curl-arguments"),

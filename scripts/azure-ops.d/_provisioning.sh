@@ -8,6 +8,46 @@ CP_PROVISIONING_JOB='cp-provision-cloud'
 CP_PROVISIONING_LINE='^(database: (created|present)|migrations: [0-9]+ applied|unit (workflow-host|exchange-relay|partner-exchange|notification-service): identity (present|created), user (present|created), role (present|created), mapping (present|created|not required)|(failed|refused):[a-z-]+ step=[a-z:-]+ error=[A-Za-z0-9]+( sql=[0-9]+)?)$'
 CP_EXECUTION_PATTERN='^[a-z0-9][a-z0-9-]{0,62}$'
 
+cp_provisioning_start_or_reuse() {
+  local job="$1" executions execution
+  executions="$(az containerapp job execution list --name "$job" --resource-group "$RG_CLOUD" \
+    -o json --only-show-errors)" || return 1
+  execution="$(jq -r '(if type == "array" then . else (.value // []) end)
+    | [.[] | select((.properties.status // "" | ascii_downcase) == "running"
+        or (.properties.status // "" | ascii_downcase) == "processing")]
+    | sort_by(.properties.startTime // "") | last | .name // empty' <<<"$executions")" ||
+    return 1
+  if [ -z "$execution" ]; then
+    execution="$(az containerapp job start --name "$job" --resource-group "$RG_CLOUD" \
+      --query name -o tsv --only-show-errors)" || return 1
+  fi
+  [[ "$execution" =~ $CP_EXECUTION_PATTERN ]] || {
+    echo "The provisioning job did not return an execution."
+    return 1
+  }
+  printf '%s\n' "$execution"
+}
+
+cp_provisioning_execution_progress() {
+  local job="$1" execution="$2" response status
+  response="$(az containerapp job execution show --name "$job" --resource-group "$RG_CLOUD" \
+    --job-execution-name "$execution" -o json --only-show-errors)" || return 1
+  status="$(jq -er '.properties.status | strings' <<<"$response")" || return 1
+  printf '%s\n' "$(jq -r '[.properties.status // "unknown",
+    .properties.startTime // "", .properties.endTime // ""] | @tsv' <<<"$response")"
+  case "${status,,}" in
+    succeeded|failed|stopped|canceled|cancelled) return 0 ;;
+    running|processing) CP_WAIT_ACTIVE=true ;;
+  esac
+  return 1
+}
+
+cp_provisioning_wait_execution() {
+  local job="$1" execution="$2"
+  cp_wait_progress "cloud provisioning execution $execution" \
+    "${CP_PROVISIONING_STALL_SECONDS:-900}" cp_provisioning_execution_progress "$job" "$execution"
+}
+
 # The job log stream is a command of the Container Apps CLI extension. The pinned extension is
 # installed into a directory of its own, so that the other Container Apps commands of the run
 # keep using the core CLI.

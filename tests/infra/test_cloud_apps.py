@@ -564,7 +564,7 @@ def test_release_provisions_before_deploying_workers(
     commands = log.read_text(encoding="utf-8")
     first = commands.index("stack group create")
     job = commands.index("containerapp job start")
-    wait = commands.index("containerapp job execution")
+    wait = commands.index("containerapp job execution show")
     second = commands.index("stack group create", first + 1)
     third = commands.index("stack group create", second + 1)
     health = commands.index("containerapp revision show")
@@ -589,3 +589,54 @@ def test_failed_provisioning_never_deploys_workers(
     assert "containerapp job logs" in commands
     assert "Provisioning execution status: Failed" in result.stdout
     assert "failed:provisioning step=connection error=RuntimeError" in result.stdout
+
+
+def test_release_reuses_running_provisioning_execution(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, log = fake_az
+    _release_stub(tmp_path, env)
+    env["AZ_EXECUTION_LIST"] = json.dumps(
+        [
+            {
+                "name": "execution-running",
+                "properties": {
+                    "status": "Running",
+                    "startTime": "2026-12-22T00:00:00Z",
+                },
+            }
+        ]
+    )
+    env["AZ_EXECUTION_STATUS"] = "Succeeded"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8")
+    assert "containerapp job execution list" in commands
+    assert "containerapp job execution show" in commands
+    assert "--job-execution-name execution-running" in commands
+    assert "containerapp job start" not in commands
+
+
+def test_running_provisioning_execution_can_outlast_stall_window(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["RG_CLOUD"] = "rg-test"
+    env["AZ_EXECUTION_SEQUENCE"] = "Running,Running,Succeeded"
+    env["CP_WAIT_INTERVAL"] = "1"
+    env["CP_PROVISIONING_STALL_SECONDS"] = "1"
+    command = (
+        "source scripts/azure-ops.d/lib.sh; "
+        "source scripts/azure-ops.d/_provisioning.sh; "
+        "cp_provisioning_wait_execution cp-provision-cloud execution-running"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        cwd=ROOT,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "stalled" not in result.stderr

@@ -153,7 +153,7 @@ main() {
   cp_deadline 75 || return 1
 
   local version="${1:-}" state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
-  local job execution job_status healthy provisioning_log follower
+  local job execution job_status healthy provisioning_log follower wait_status
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
   [ "$state" = "succeeded" ] || {
     echo "The cp-platform stack must have succeeded. Run /azure platform-up first."
@@ -278,27 +278,27 @@ main() {
     provisioning_log="$CP_PARTNER_TEMP_DIR/provisioning.log"
     cp_provisioning_extension ||
       echo "The Container Apps CLI extension is unavailable; provisioning lines may be missing."
-    execution="$(az containerapp job start --name "$job" --resource-group "$RG_CLOUD" \
-      --query name -o tsv --only-show-errors)" || return 1
-    [[ "$execution" =~ $CP_EXECUTION_PATTERN ]] || {
-      echo "The provisioning job did not return an execution."
-      return 1
-    }
+    execution="$(cp_provisioning_start_or_reuse "$job")" || return 1
     # The log of the job's replica is read while it runs; it is gone soon after the replica ends.
     follower=""
     if [ -n "${CP_PROVISIONING_EXTENSION_DIR:-}" ]; then
       cp_provisioning_follow "$execution" "$provisioning_log" 900 >/dev/null 2>&1 &
       follower=$!
     fi
-    cp_wait "cloud provisioning" 900 execution_finished "$job" "$execution" || true
+    wait_status=0
+    cp_provisioning_wait_execution "$job" "$execution" || wait_status=$?
     job_status="$(execution_status "$job" "$execution" 2>/dev/null || echo unknown)"
     [[ "$job_status" =~ ^(Succeeded|Failed|Stopped|Running|Processing|unknown)$ ]] || job_status=unknown
     [ -z "$follower" ] || cp_provisioning_stop "$follower" "$provisioning_log"
     printf 'Provisioning execution status: %s\n' "$job_status"
     if [ "$job_status" != Succeeded ]; then
       cp_provisioning_report "$execution" "$provisioning_log"
-      return 1
+      case "$wait_status" in
+        4|75) return "$wait_status" ;;
+        *) return 1 ;;
+      esac
     fi
+    [ "$wait_status" -ne 75 ] || return 75
     if [ -s "$provisioning_log" ]; then
       cp_provisioning_lines <"$provisioning_log"
     fi
