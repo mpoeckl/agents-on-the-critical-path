@@ -663,14 +663,14 @@ publish_summary() {
   (cd "$work" && oras push "$registry/releases/summary:$version" \
     summary.json:application/json) >/dev/null 2>&1 || return 1
   receipt="$(jq -n -c \
-    --arg version "$version" --arg commit "$commit" \
+    --arg version "$version" \
     --arg platformArtefact "$platform_digest" --arg releaseArtefact "$release_digest" \
     --arg invalidReleaseArtefact "$invalid_release_digest" \
     --arg admissionImageTag "$admission_image_tag" --arg admissionImageDigest "$admission_image_digest" \
     --arg admissionPolicyTag "$admission_policy_tag" --arg admissionPolicyDigest "$admission_policy_digest" \
     --argjson images "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | split("@")[-1]))' <"$images_file")" \
     --argjson scan "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | fromjson | [.CRITICAL,.HIGH,.MEDIUM,.LOW,.UNKNOWN]))' <"$scans_file")" \
-    '{version:$version,commit:$commit,images:$images,scan:$scan,
+    '{version:$version,images:$images,scan:$scan,
       platformArtefact:$platformArtefact,releaseArtefact:$releaseArtefact,
       admissionProbeArtefacts:{
         image:{tag:$admissionImageTag,digest:$admissionImageDigest},
@@ -699,3 +699,11 @@ if ! publish_summary >"$work/step.log" 2>&1; then
   exit 1
 fi
 cat "$work/step.log"
+jq -r '
+  (.images | to_entries[] | "BUILD_DIGEST images/\(.key)=\(.value)"),
+  "BUILD_DIGEST platform=\(.platformArtefact.digest)",
+  "BUILD_DIGEST release=\(.releaseArtefact.digest)",
+  "BUILD_DIGEST invalid-release=\(.invalidReleaseArtefact.digest)",
+  "BUILD_DIGEST admission-image=\(.admissionProbeArtefacts.image.digest)",
+  "BUILD_DIGEST admission-policy=\(.admissionProbeArtefacts.policy.digest)"
+' "$work/summary.json"

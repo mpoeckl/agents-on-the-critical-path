@@ -423,7 +423,7 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
 ) -> None:
     result = _run_build(release_environment)
     assert result.returncode == 0, result.stderr + result.stdout
-    receipt = json.loads(result.stdout.splitlines()[-1])
+    receipt = json.loads(next(line for line in result.stdout.splitlines() if line.startswith("{")))
     summary = json.loads((release_environment["capture"] / "summary.json").read_text())
     assert summary["version"] == VERSION
     assert summary["commit"] == COMMIT
@@ -927,7 +927,7 @@ def test_failed_build_step_has_no_summary_and_twelve_images_fit(
 
     result = _run_build(release_environment, add_two_images=True)
     assert result.returncode == 0, result.stderr + result.stdout
-    summary_line = result.stdout.splitlines()[-1]
+    summary_line = next(line for line in result.stdout.splitlines() if line.startswith("{"))
     receipt = json.loads(summary_line)
     full_summary = json.loads(
         (release_environment["capture"] / "summary.json").read_text(encoding="utf-8")
@@ -1133,20 +1133,19 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 pass
             elif args[:2] == ["vm", "show"]:
                 pass
-            elif args[:3] == ["vm", "run-command", "invoke"]:
-                script = args[args.index("--scripts") + 1]
-                if script.endswith("/scripts/build/read-summary.sh"):
-                    calls = [
-                        json.loads(line)
-                        for line in Path(os.environ["AZ_COMMAND_LOG"]).read_text().splitlines()
-                    ]
-                    index = sum(call[:3] == ["vm", "run-command", "invoke"] for call in calls) - 1
-                    responses = json.loads(os.environ["AZ_RELEASE_RESPONSES"])
-                    response = responses[min(index, len(responses) - 1)]
-                    print(response.get("output", ""))
-                    print(response.get("error", ""), file=sys.stderr)
-                    raise SystemExit(response.get("exit", 0))
-                if script.endswith("/scripts/build/tools.sh"):
+            elif args[:3] == ["vm", "run-command", "show"]:
+                name = args[args.index("--run-command-name") + 1]
+                resource = Path(os.environ["AZ_COMMAND_LOG"] + "." + name)
+                if not resource.exists():
+                    print("ERROR: (ResourceNotFound) no run command", file=sys.stderr)
+                    raise SystemExit(1)
+                print(resource.read_text(encoding="utf-8"))
+            elif args[:3] == ["vm", "run-command", "delete"]:
+                name = args[args.index("--run-command-name") + 1]
+                Path(os.environ["AZ_COMMAND_LOG"] + "." + name).unlink(missing_ok=True)
+            elif args[:3] == ["vm", "run-command", "create"]:
+                name = args[args.index("--run-command-name") + 1]
+                if name == "cp-build-tools":
                     stdout = "build-tools: ready"
                 else:
                     summary = {
@@ -1188,13 +1187,50 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                         stdout = "build-release: source\\nbuild-release: summary\\n" + json.dumps(
                             summary, separators=(",", ":")
                         )
+                        markers = [
+                            "BUILD_DIGEST images/workflow-host="
+                            + summary["images"]["workflow-host"],
+                            "BUILD_DIGEST platform=" + summary["platformArtefact"],
+                            "BUILD_DIGEST release=" + summary["releaseArtefact"],
+                            "BUILD_DIGEST invalid-release=" + summary["invalidReleaseArtefact"],
+                            "BUILD_DIGEST admission-image="
+                            + summary["admissionProbeArtefacts"]["image"]["digest"],
+                            "BUILD_DIGEST admission-policy="
+                            + summary["admissionProbeArtefacts"]["policy"]["digest"],
+                        ]
+                        mode = os.environ.get("AZ_RECEIPT_MARKER_MODE")
+                        if mode == "missing":
+                            markers = []
+                        elif mode == "malformed":
+                            markers[0] = "BUILD_DIGEST images/workflow-host=sha256:invalid"
+                        stdout += "\\n" + "\\n".join(markers)
                 response = {
-                    "value": [{
-                        "code": "ProvisioningState/succeeded",
-                        "message": "[stdout]\\n" + stdout + "\\n\\n[stderr]\\n",
-                    }]
+                    "properties": {
+                        "provisioningState": "Succeeded",
+                        "instanceView": {
+                            "executionState": "Succeeded",
+                            "exitCode": 0,
+                            "output": stdout,
+                            "error": "",
+                        },
+                    }
                 }
-                print(json.dumps(response))
+                Path(os.environ["AZ_COMMAND_LOG"] + "." + name).write_text(
+                    json.dumps(response), encoding="utf-8"
+                )
+            elif args[:3] == ["vm", "run-command", "invoke"]:
+                script = args[args.index("--scripts") + 1]
+                if script.endswith("/scripts/build/read-summary.sh"):
+                    calls = [
+                        json.loads(line)
+                        for line in Path(os.environ["AZ_COMMAND_LOG"]).read_text().splitlines()
+                    ]
+                    index = sum(call[:3] == ["vm", "run-command", "invoke"] for call in calls) - 1
+                    responses = json.loads(os.environ["AZ_RELEASE_RESPONSES"])
+                    response = responses[min(index, len(responses) - 1)]
+                    print(response.get("output", ""))
+                    print(response.get("error", ""), file=sys.stderr)
+                    raise SystemExit(response.get("exit", 0))
             else:
                 raise SystemExit("unexpected fake az call: " + " ".join(args))
             """
@@ -1549,8 +1585,8 @@ def test_build_release_command_passes_parameters_and_prints_tables_without_ident
     build_call = next(
         call
         for call in calls
-        if call[:3] == ["vm", "run-command", "invoke"]
-        and call[call.index("--scripts") + 1].endswith("/scripts/build/build-release.sh")
+        if call[:3] == ["vm", "run-command", "create"]
+        and call[call.index("--run-command-name") + 1] == "cp-build-release"
     )
     parameters = build_call[build_call.index("--parameters") + 1 :]
     assert parameters == [
@@ -1562,14 +1598,15 @@ def test_build_release_command_passes_parameters_and_prints_tables_without_ident
         "arg6=release-signing",
         "arg7=platform-signing",
         f"arg8={CLIENT_ID}",
-    ] + ["--output", "json", "--only-show-errors"]
+    ]
+    assert build_call[build_call.index("--async-execution") + 1] == "true"
+    assert build_call[build_call.index("--timeout-in-seconds") + 1] == "86400"
 
 
 @pytest.mark.parametrize(
     ("setting", "value"),
     [
         ("AZ_RECEIPT_VERSION", "7654321-42"),
-        ("AZ_RECEIPT_COMMIT", "fedcba9876543210fedcba9876543210fedcba98"),
         ("AZ_RECEIPT_PLATFORM_DIGEST", "not-a-digest"),
         ("AZ_RECEIPT_INVALID_RELEASE_DIGEST", "not-a-digest"),
     ],
@@ -1583,7 +1620,27 @@ def test_build_release_command_refuses_wrong_receipt(
     environment[setting] = value
     result = _run_build_command(environment)
     assert result.returncode == 1
-    assert "invalid summary" in result.stdout
+    assert ("malformed digest marker" if "DIGEST" in setting else "invalid summary") in (
+        result.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "message"),
+    [
+        ("malformed", "malformed digest marker"),
+        ("missing", "no digest markers"),
+    ],
+)
+def test_build_release_command_rejects_malformed_or_missing_digest_markers(
+    build_command_environment: dict[str, str],
+    mode: str,
+    message: str,
+) -> None:
+    build_command_environment["AZ_RECEIPT_MARKER_MODE"] = mode
+    result = _run_build_command(build_command_environment)
+    assert result.returncode == 1
+    assert message in result.stdout
 
 
 @pytest.mark.parametrize("step", ["login", "scan and bill of materials"])

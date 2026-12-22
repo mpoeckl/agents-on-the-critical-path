@@ -102,7 +102,7 @@ CP_JQ_TIME='def cp_epoch:
        end));'
 
 cp_sanitise() {
-  sed -u -E 's/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}/<id>/g'
+  cp_mask_text
 }
 
 cp_run_id_ok() {
@@ -505,12 +505,35 @@ cp_wait_transient_error() {
 }
 
 cp_mask_text() {
-  sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g;
-    s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g;
-    s/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g;
-    s/[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/<email>/g;
-    s/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g;
-    s/[[:cntrl:]]/ /g'
+  python3 -c '
+import re
+import sys
+
+long_value = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
+token = re.compile(r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*")
+guid = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+email = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+ip = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}")
+
+for line in sys.stdin:
+    def mask_long(match):
+        start, end = match.span()
+        prefix_start = start - len("sha256:")
+        if (match.group().isascii() and re.fullmatch(r"[0-9a-f]{64}", match.group())
+                and prefix_start >= 0 and line[start - len("sha256:"):start] == "sha256:"
+                and (prefix_start == 0 or line[prefix_start - 1] in " =@")
+                and (end == len(line.rstrip("\n")) or line[end] in " ,")):
+            return match.group()
+        return "<redacted>"
+
+    line = token.sub("<token>", line)
+    line = long_value.sub(mask_long, line)
+    line = guid.sub("<id>", line)
+    line = email.sub("<email>", line)
+    line = ip.sub("<ip>", line)
+    line = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", " ", line)
+    sys.stdout.write(line)
+'
 }
 
 cp_wait_error_message() {

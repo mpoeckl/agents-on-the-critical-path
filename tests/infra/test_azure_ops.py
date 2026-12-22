@@ -149,6 +149,35 @@ def test_managed_vm_run_command_rejects_invalid_timeout(timeout: str) -> None:
     assert "positive execution timeout" in result.stderr
 
 
+def test_masking_preserves_only_a_whole_lowercase_oci_digest() -> None:
+    digest = "a" * 64
+    shell = (
+        'source "$CP_LIBRARY"; '
+        'printf "%s\\n" "$DIGEST" "$BARE" "$UPPER" "$SHORT" "$TOKEN" | cp_mask_text; '
+        'printf "%s\\n" "$DIGEST" "$BARE" "$UPPER" "$SHORT" "$TOKEN" | cp_sanitise >&2'
+    )
+    env = os.environ | {
+        "CP_LIBRARY": str(LIBRARY),
+        "DIGEST": f"sha256:{digest}",
+        "BARE": digest,
+        "UPPER": "SHA256:" + "A" * 64,
+        "SHORT": "sha256:" + "b" * 63,
+        "TOKEN": "eyJabcdefgh.abcdefgh",
+    }
+    result = subprocess.run(
+        ["bash", "-c", shell], env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        f"sha256:{digest}",
+        "<redacted>",
+        "SHA256:<redacted>",
+        "sha256:<redacted>",
+        "<token>",
+    ]
+    assert result.stderr.splitlines() == result.stdout.splitlines()
+
+
 @pytest.fixture
 def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
     log_path = tmp_path / "az-arguments.txt"
