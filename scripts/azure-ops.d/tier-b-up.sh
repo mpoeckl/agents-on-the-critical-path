@@ -25,6 +25,7 @@ tier_b_report_stack_failure() {
   state="${state,,}"
   code="$(tier_b_extension_code "$run" 2>/dev/null || echo unavailable)"
   printf 'Tier B stack state: %s\nBootstrap extension status code: %s\n' "$state" "$code"
+  cp_report_stack_failure "$(tier_b_stack_name "$run")" "$RG_SITE" >&2
 }
 
 tier_b_up_continuation() {

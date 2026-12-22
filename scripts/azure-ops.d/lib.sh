@@ -748,7 +748,7 @@ cp_stack_up() {
   status=0
   cp_stack_settle "$name" "$resource_group" || status=$?
   if (( status != 0 )); then
-    if [[ "$layer" = cloud-zone || "$layer" = site ]] && (( status != 75 )); then
+    if (( status != 75 )); then
       cp_report_stack_failure "$name" "$resource_group" >&2
     fi
     return "$status"
@@ -791,7 +791,7 @@ cp_stack_up() {
     az "${args[@]}" || status=$?
   fi
   if (( status != 0 )); then
-    if [[ "$layer" = cloud-zone || "$layer" = site ]] && (( status != 75 )); then
+    if (( status != 75 )); then
       cp_report_stack_failure "$name" "$resource_group" >&2
     fi
     return "$status"
@@ -800,7 +800,7 @@ cp_stack_up() {
     status=0
     cp_stack_settle "$name" "$resource_group" "$marker" || status=$?
     if (( status != 0 )); then
-      if [[ "$layer" = cloud-zone || "$layer" = site ]] && (( status != 75 )); then
+      if (( status != 75 )); then
         cp_report_stack_failure "$name" "$resource_group" >&2
       fi
       return "$status"
@@ -819,7 +819,7 @@ cp_stack_down() {
     --action-on-unmanage deleteAll --yes --only-show-errors)
   cp_stack_settle "$name" "$resource_group" || status=$?
   if (( status != 0 )); then
-    if [[ "$name" = cp-cloud || "$name" = cp-site-r?????? ]] && (( status != 75 )); then
+    if (( status != 75 )); then
       cp_report_stack_failure "$name" "$resource_group" >&2
     fi
     return "$status"
@@ -833,7 +833,7 @@ cp_stack_down() {
   fi
   az "${args[@]}" || status=$?
   if (( status != 0 )); then
-    if [[ "$name" = cp-cloud || "$name" = cp-site-r?????? ]] && (( status != 75 )); then
+    if (( status != 75 )); then
       cp_report_stack_failure "$name" "$resource_group" >&2
     fi
     return "$status"
@@ -842,16 +842,14 @@ cp_stack_down() {
     status=0
     cp_stack_settle "$name" "$resource_group" "$marker" || status=$?
     if (( status != 0 )); then
-      if [[ "$name" = cp-cloud || "$name" = cp-site-r?????? ]] && (( status != 75 )); then
+      if (( status != 75 )); then
         cp_report_stack_failure "$name" "$resource_group" >&2
       fi
       return "$status"
     fi
     if [ "$CP_STACK_SETTLED_STATE" != not-found ]; then
       printf 'Deployment stack %s ended in state %s.\n' "$name" "$CP_STACK_SETTLED_STATE" >&2
-      if [[ "$name" = cp-cloud || "$name" = cp-site-r?????? ]]; then
-        cp_report_stack_failure "$name" "$resource_group" >&2
-      fi
+      cp_report_stack_failure "$name" "$resource_group" >&2
       return 1
     fi
   fi

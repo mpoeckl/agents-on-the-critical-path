@@ -531,9 +531,12 @@ CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
         assert "failure-report" in result.stderr
 
 
-@pytest.mark.parametrize("stack", ["cp-cloud", "cp-site-r1a2b3c"])
+@pytest.mark.parametrize(
+    "stack",
+    ["cp-platform", "cp-cloud", "cp-site-r1a2b3c", "cp-tierb-r1a2b3c", "cp-tierb-site-r1a2b3c"],
+)
 @pytest.mark.parametrize("action", ["up", "down"])
-def test_cloud_and_site_stack_failures_report_masked_operations(stack: str, action: str) -> None:
+def test_stack_failures_report_masked_operations(stack: str, action: str) -> None:
     message = f"Failure for {GUID} " + "x" * 250
     operations = json.dumps(
         [

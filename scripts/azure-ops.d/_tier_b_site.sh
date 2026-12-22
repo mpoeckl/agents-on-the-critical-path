@@ -1891,7 +1891,7 @@ tier_b_site_report_failure() {
     tier_b_site_report_stack_error \
       "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" || true
     cp_report_stack_failure "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \
-      "$RG_SITE" false || true
+      "$RG_SITE" || true
   fi
   printf '%s\n' "$rows" | cp_table "Flux configuration" "Compliance"
   if [ "${TIER_B_SITE_FLUX_REPORTED:-false}" != true ]; then
