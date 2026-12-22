@@ -852,7 +852,7 @@ def test_unbounded_azure_call_reports_expired_maximum(
 
 def test_azure_ops_commands_do_not_reference_github_credentials() -> None:
     for path in (ROOT / "scripts" / "azure-ops.d").rglob("*"):
-        if path.is_file():
+        if path.is_file() and "__pycache__" not in path.parts:
             contents = path.read_text(encoding="utf-8")
             for forbidden in ("ACTIONS_ID_TOKEN_REQUEST", "GITHUB_TOKEN", "gh auth"):
                 assert forbidden not in contents, f"{forbidden} in {path}"
