@@ -556,7 +556,9 @@ case "$1 $2 $3" in
         deploymentId:"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.Resources/deployments/deploy-cp-cloud",
         resources:[]},outputs:{cloudVnetName:{value:"vnet-cp-cloud-12345678"}}}'
     elif [ "$query" = "deploymentId" ]; then
-      printf '%s\\n' '/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.Resources/deployments/deploy-cp-cloud'
+      deployment='/subscriptions/test/resourceGroups/rg-test/providers/'
+      deployment+='Microsoft.Resources/deployments/deploy-cp-cloud'
+      printf '%s\\n' "$deployment"
     elif [ "$query" = "outputs.${AZ_MISSING_OUTPUT:-never}.value" ]; then printf 'null\\n'
     elif [ "$query" = "outputs.openAiAccountName.value" ]; then printf '%s\\n' '"oai-cp-test"'
     elif [ "$query" = "outputs.openAiDeploymentName.value" ]; then printf '%s\\n' '"gpt-5.4-mini"'
@@ -1026,9 +1028,9 @@ def test_cloud_zone_up_preserves_stall_exit_status_and_result(
         timeout=10,
     )
     assert result.returncode == 4, result.stdout + result.stderr
-    assert [
-        line for line in result.stdout.splitlines() if line.startswith("RESULT ")
-    ] == ["RESULT command=cloud-zone-up status=stalled exit=4"]
+    assert [line for line in result.stdout.splitlines() if line.startswith("RESULT ")] == [
+        "RESULT command=cloud-zone-up status=stalled exit=4"
+    ]
     assert "stalled" in result.stdout
     assert "Failed resource:" not in result.stdout + result.stderr
 
