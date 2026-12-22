@@ -86,6 +86,47 @@ def test_sigterm_stops_command_with_resumable_result() -> None:
     ]
 
 
+def test_expired_maximum_survives_caller_error(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+    az.chmod(0o755)
+    env = os.environ | {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "CP_MAX_MINUTES": "0",
+    }
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure whoami"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 75
+    assert _result_lines(result.stdout) == [
+        'RESULT command=whoami status=incomplete exit=75 resume="whoami"'
+    ]
+    assert "whoami: maximum run time reached" in result.stderr
+
+    swallowed = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'source "{LIBRARY}"; cp_command_start example example; az account show || exit 1',
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert swallowed.returncode == 75
+    assert _result_lines(swallowed.stdout) == [
+        'RESULT command=example status=incomplete exit=75 resume="example"'
+    ]
+
+
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
 @pytest.mark.parametrize("hide_setsid", [False, True])
 def test_signal_to_dispatcher_stops_running_step(
@@ -104,7 +145,7 @@ def test_signal_to_dispatcher_stops_running_step(
     if hide_setsid:
         path = tmp_path / "path"
         path.mkdir()
-        for name in ("bash", "dirname", "sleep", "pkill"):
+        for name in ("bash", "date", "dirname", "sleep", "pkill"):
             executable = shutil.which(name)
             if executable is not None:
                 (path / name).symlink_to(executable)

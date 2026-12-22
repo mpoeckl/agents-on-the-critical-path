@@ -21,6 +21,11 @@ cp_command_finish() {
   local exit_code="${1:-1}" status
   [ "${CP_COMMAND_RESULT_EMITTED:-false}" = false ] || return 0
   CP_COMMAND_RESULT_EMITTED=true
+  if (( exit_code != 0 && exit_code != 2 && exit_code != 3 )) &&
+    [[ "${CP_MAX_END_EPOCH:-}" =~ ^[0-9]+$ ]] &&
+    (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+    exit_code=75
+  fi
   case "$exit_code" in
     0) status=ok ;;
     2) status=usage ;;
@@ -35,6 +40,7 @@ cp_command_finish() {
     printf ' resume="%s"' "${CP_COMMAND_RESULT_RESUME:-}"
   fi
   printf '\n'
+  exit "$exit_code"
 }
 
 cp_command_interrupted() {
@@ -207,6 +213,7 @@ cp_az_retry() {
   if [ -n "${CP_MAX_END_EPOCH:-}" ]; then
     budget=$((10#$CP_MAX_END_EPOCH - $(date +%s)))
     if (( budget <= 0 )); then
+      printf '%s: maximum run time reached\n' "${CP_COMMAND_RESULT_COMMAND:-az}" >&2
       return 75
     fi
   fi
@@ -218,6 +225,7 @@ cp_az_retry() {
     fi
   fi
 
+  local retry_status=0
   CP_AZ_RETRY_BUDGET="$budget" python3 -c '
 import os
 import re
@@ -376,7 +384,15 @@ for attempt in range(1, 5):
         sys.exit(result.returncode if result.returncode > 0 else 1)
     notice(code, attempt, informational=expected_not_found and code == "ResourceNotFound")
     time.sleep(delay)
-' "$executable" "$@"
+' "$executable" "$@" || retry_status=$?
+  if (( retry_status == 124 )) && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+    (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+    retry_status=75
+  fi
+  if (( retry_status == 75 )); then
+    printf '%s: maximum run time reached\n' "${CP_COMMAND_RESULT_COMMAND:-az}" >&2
+  fi
+  return "$retry_status"
 }
 
 cp_enable_az_retries() {
@@ -419,16 +435,14 @@ az() {
   local max_remaining=0
   if [ -n "${CP_MAX_END_EPOCH:-}" ]; then
     max_remaining=$((10#$CP_MAX_END_EPOCH - $(date +%s)))
-    (( max_remaining > 0 )) || return 75
+    if (( max_remaining <= 0 )); then
+      printf '%s: maximum run time reached\n' "${CP_COMMAND_RESULT_COMMAND:-az}" >&2
+      return 75
+    fi
   fi
   if [ "${CP_AZ_RETRY:-false}" = true ]; then
     cp_az_retry "$@"
-    local retry_status=$?
-    if (( retry_status == 124 )) && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
-      (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
-      return 75
-    fi
-    return "$retry_status"
+    return $?
   fi
   local executable timeout_seconds remaining deadline status=0
   executable="$(type -P az)" || { echo "AzureCliUnavailable" >&2; return 127; }
@@ -450,6 +464,7 @@ az() {
   timeout --kill-after=5 "$timeout_seconds" "$executable" "$@" || status=$?
   if (( status == 124 )) && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
     (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+    printf '%s: maximum run time reached\n' "${CP_COMMAND_RESULT_COMMAND:-az}" >&2
     return 75
   fi
   return "$status"
