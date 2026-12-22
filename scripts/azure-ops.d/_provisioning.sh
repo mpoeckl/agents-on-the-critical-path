@@ -89,6 +89,7 @@ cp_provisioning_extension() {
 
 # Writes the provision container's log of one execution to a file in text format: up to 300
 # past lines and, with follow, new lines until the container ends or the time limit is reached.
+# A time limit of zero leaves the stream running until it is stopped.
 # An interrupt ends the stream so that the CLI writes what it has read; the process ID of the
 # stream is kept in <file>.pid while it runs.
 cp_provisioning_stream() {
@@ -111,9 +112,9 @@ cp_provisioning_stream() {
 # Follows the log while the execution runs, until the stream returns lines or a stop file
 # exists; a replica's log is only readable while the replica exists.
 cp_provisioning_follow() {
-  local execution="$1" file="$2" stop_at=$((SECONDS + $3))
-  while [ "$SECONDS" -lt "$stop_at" ] && [ ! -e "$file.stop" ]; do
-    cp_provisioning_stream "$execution" "$file" "$((stop_at - SECONDS))" true && return 0
+  local execution="$1" file="$2"
+  while [ ! -e "$file.stop" ]; do
+    cp_provisioning_stream "$execution" "$file" 0 true && return 0
     sleep 5
   done
   return 1

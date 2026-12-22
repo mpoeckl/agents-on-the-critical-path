@@ -289,7 +289,7 @@ main() {
     # The log of the job's replica is read while it runs; it is gone soon after the replica ends.
     follower=""
     if [ -n "${CP_PROVISIONING_EXTENSION_DIR:-}" ]; then
-      cp_provisioning_follow "$execution" "$provisioning_log" 900 >/dev/null 2>&1 &
+      cp_provisioning_follow "$execution" "$provisioning_log" >/dev/null 2>&1 &
       follower=$!
     fi
     wait_status=0
