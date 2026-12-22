@@ -93,15 +93,23 @@ cp_provisioning_extension() {
 # An interrupt ends the stream so that the CLI writes what it has read; the process ID of the
 # stream is kept in <file>.pid while it runs.
 cp_provisioning_stream() {
-  local execution="$1" file="$2" seconds="$3" follow="${4:-false}" pid
+  local execution="$1" file="$2" seconds="$3" follow="${4:-false}" pid executable
+  local -a arguments
   [[ "$execution" =~ $CP_EXECUTION_PATTERN ]] && [ -n "${CP_PROVISIONING_EXTENSION_DIR:-}" ] ||
     return 1
+  executable="$(type -P az)" || return 1
+  arguments=(containerapp job logs show
+    --name "$CP_PROVISIONING_JOB" --resource-group "$RG_CLOUD" --execution "$execution"
+    --container provision --format text --tail 300 --follow "$follow" --only-show-errors)
   # Unbuffered output keeps the lines that were read when the stream is interrupted.
-  AZURE_EXTENSION_DIR="$CP_PROVISIONING_EXTENSION_DIR" PYTHONUNBUFFERED=1 \
-    timeout --signal=INT --kill-after=10 "$seconds" az containerapp job logs show \
-    --name "$CP_PROVISIONING_JOB" --resource-group "$RG_CLOUD" --execution "$execution" \
-    --container provision --format text --tail 300 --follow "$follow" --only-show-errors \
-    >"$file" 2>/dev/null &
+  if command -v timeout >/dev/null 2>&1; then
+    AZURE_EXTENSION_DIR="$CP_PROVISIONING_EXTENSION_DIR" PYTHONUNBUFFERED=1 \
+      timeout --signal=INT --kill-after=10 "$seconds" "$executable" "${arguments[@]}" \
+      >"$file" 2>/dev/null &
+  else
+    AZURE_EXTENSION_DIR="$CP_PROVISIONING_EXTENSION_DIR" PYTHONUNBUFFERED=1 \
+      "$executable" "${arguments[@]}" >"$file" 2>/dev/null &
+  fi
   pid=$!
   printf '%s\n' "$pid" >"$file.pid"
   wait "$pid" || true

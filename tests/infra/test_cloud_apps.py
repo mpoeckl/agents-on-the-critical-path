@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess  # noqa: S404
 from pathlib import Path
 
@@ -491,6 +492,51 @@ def _release_stub(tmp_path: Path, env: dict[str, str]) -> None:
         encoding="utf-8",
     )
     env["BASH_ENV"] = str(stub)
+
+
+def test_provisioning_stream_reads_logs_without_timeout(tmp_path: Path) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for command in ("date", "rm"):
+        executable = shutil.which(command)
+        assert executable is not None
+        (tools / command).symlink_to(executable)
+    az = tools / "az"
+    az.write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$*" >"$AZ_STREAM_ARGUMENTS"\n'
+        "printf 'database: present\\nmigrations: 3 applied\\n' >\"$AZ_STREAM_CAPTURE\"\n",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    env = os.environ | {
+        "PATH": str(tools),
+        "AZ_STREAM_ARGUMENTS": str(tmp_path / "arguments"),
+        "AZ_STREAM_CAPTURE": str(tmp_path / "stream"),
+        "CP_LIBRARY": str(ROOT / "scripts/azure-ops.d/lib.sh"),
+        "CP_PROVISIONING_LIBRARY": str(ROOT / "scripts/azure-ops.d/_provisioning.sh"),
+        "RG_CLOUD": "rg-test",
+    }
+    result = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            'source "$CP_LIBRARY"; source "$CP_PROVISIONING_LIBRARY"; '
+            "CP_PROVISIONING_EXTENSION_DIR=extension; "
+            'cp_provisioning_stream execution-1 "$AZ_STREAM_CAPTURE" 0 false',
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        timeout=5,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "stream").read_text(encoding="utf-8").splitlines() == [
+        "database: present",
+        "migrations: 3 applied",
+    ]
+    assert "--follow false" in (tmp_path / "arguments").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
