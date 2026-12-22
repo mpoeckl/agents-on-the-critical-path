@@ -94,7 +94,7 @@ deploy_stack() {
     Microsoft.App/jobs/getAuthToken/action \
     Microsoft.Network/virtualNetworks/subnets/join/action \
     Microsoft.Network/publicIPAddresses/join/action \
-    Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/join/action >/dev/null || return 1
+    Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/join/action >/dev/null || return $?
 }
 
 execution_status() {
@@ -146,7 +146,7 @@ report_failed_resources() {
     <<<"$resources" | while IFS=$'\t' read -r type name; do
       [ -z "$type$name" ] || printf 'Failed resource: %s %s\n' "$type" "$name"
     done
-  echo "Run /azure cloud-zone-up again or /azure cloud-zone-down."
+  echo "Run cloud-zone-up again or cloud-zone-down."
 }
 
 main() {
@@ -257,11 +257,11 @@ main() {
   if [ -z "$existing_apim" ] || [ "$existing_apim" = null ] || [ "$existing_apim" = '""' ]; then
     CP_APIM_PUBLIC_NETWORK_ACCESS=Enabled
     export CP_APIM_PUBLIC_NETWORK_ACCESS
-    deploy_stack "$parameters_file" || return 1
+    deploy_stack "$parameters_file" || return $?
   fi
   CP_APIM_PUBLIC_NETWORK_ACCESS=Disabled
   export CP_APIM_PUBLIC_NETWORK_ACCESS
-  deploy_stack "$parameters_file" || return 1
+  deploy_stack "$parameters_file" || return $?
   api_management_name="$(cp_stack_output cp-cloud "$RG_CLOUD" apiManagementName | jq -er 'strings')" || return 1
   public_network_access="$(az apim show --name "$api_management_name" --resource-group "$RG_CLOUD" \
     --query publicNetworkAccess -o tsv --only-show-errors)" || return 1
@@ -371,6 +371,10 @@ cp_init || exit 1
 if main "$@" 2>&1 | cp_sanitise; then
   :
 else
+  command_status="${PIPESTATUS[0]}"
+  if [ "$command_status" -eq 4 ] || [ "$command_status" -eq 75 ]; then
+    exit "$command_status"
+  fi
   report_failed_resources | cp_sanitise >&2
   exit 1
 fi

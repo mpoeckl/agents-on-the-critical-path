@@ -548,6 +548,15 @@ case "$1 $2 $3" in
       if [ "$name" = "cp-platform" ]; then printf '%s\\n' "${AZ_PLATFORM_STATE:-Succeeded}"
       elif [[ "$name" == cp-site-* ]]; then printf '%s\\n' "${AZ_SITE_STATE:-Succeeded}"
       else printf '%s\\n' "${AZ_CLOUD_STATE:-Succeeded}"; fi
+    elif [ -z "$query" ]; then
+      state="${AZ_CLOUD_STATE:-Succeeded}"
+      [[ "$name" == cp-platform ]] && state="${AZ_PLATFORM_STATE:-Succeeded}"
+      [[ "$name" == cp-site-* ]] && state="${AZ_SITE_STATE:-Succeeded}"
+      jq -cn --arg state "$state" '{properties:{provisioningState:$state,
+        deploymentId:"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.Resources/deployments/deploy-cp-cloud",
+        resources:[]},outputs:{cloudVnetName:{value:"vnet-cp-cloud-12345678"}}}'
+    elif [ "$query" = "deploymentId" ]; then
+      printf '%s\\n' '/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.Resources/deployments/deploy-cp-cloud'
     elif [ "$query" = "outputs.${AZ_MISSING_OUTPUT:-never}.value" ]; then printf 'null\\n'
     elif [ "$query" = "outputs.openAiAccountName.value" ]; then printf '%s\\n' '"oai-cp-test"'
     elif [ "$query" = "outputs.openAiDeploymentName.value" ]; then printf '%s\\n' '"gpt-5.4-mini"'
@@ -993,6 +1002,35 @@ def test_cloud_zone_up_requires_platform_success(fake_az: tuple[dict[str, str], 
     assert "Run /azure platform-up first" in result.stdout
     assert "unbound variable" not in result.stdout + result.stderr
     assert "stack group create" not in log.read_text(encoding="utf-8")
+
+
+def test_cloud_zone_up_preserves_stall_exit_status_and_result(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _log = fake_az
+    env.update(
+        {
+            "AZ_CLOUD_STATE": "Deploying",
+            "CP_STALL_SECONDS": "1",
+            "CP_WAIT_INTERVAL": "0",
+            "CP_PROGRESS_SECONDS": "1",
+        }
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure cloud-zone-up"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        cwd=ROOT,
+        timeout=10,
+    )
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert [
+        line for line in result.stdout.splitlines() if line.startswith("RESULT ")
+    ] == ["RESULT command=cloud-zone-up status=stalled exit=4"]
+    assert "stalled" in result.stdout
+    assert "Failed resource:" not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize(
