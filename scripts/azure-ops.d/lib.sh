@@ -653,7 +653,10 @@ cp_stack_settle_probe() {
   if [[ "$state" != deploying && "$state" != deleting ]]; then
     CP_STACK_SETTLED_STATE="$state"
     printf '%s|%s\n' "$state" "$resource_count"
-    [ -z "$baseline" ] || [ "$baseline" != "id:$deployment_id" ] || return 1
+    [ -z "$baseline" ] || {
+      [ "$baseline" != "id:$deployment_id" ] &&
+        [ "$baseline" != "id:$deployment_id|state:$state" ]
+    } || return 1
     return 0
   fi
   deployment="${deployment_id##*/}"
@@ -688,6 +691,7 @@ cp_stack_settle_probe() {
 
 cp_stack_settle() {
   local name="$1" resource_group="$2" baseline="${3-}" state
+  CP_STACK_SETTLED_STATE=""
   if [ -n "$baseline" ]; then
     cp_wait_progress "deployment stack $name after submission" \
       "${CP_STALL_SECONDS:-1200}" cp_stack_settle_probe "$name" "$resource_group" "$baseline"
@@ -795,6 +799,7 @@ cp_stack_down() {
   [[ "$state" != "not-found" ]] || return 0
   if [ "${CP_STACK_NO_WAIT:-false}" = true ]; then
     marker="$(cp_stack_deployment_marker "$name" "$resource_group")" || return $?
+    marker="$marker|state:$state"
     args+=(--no-wait)
   fi
   az "${args[@]}" || return $?

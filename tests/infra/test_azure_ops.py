@@ -531,6 +531,49 @@ CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
         assert "failure-report" in result.stdout
 
 
+def test_no_wait_delete_reports_failure_with_unchanged_deployment_id(tmp_path: Path) -> None:
+    reads = tmp_path / "reads"
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Succeeded
+      elif [[ " $* " == *" --query deploymentId "* ]]; then echo deploy
+      else
+        n=0; [ ! -f '{reads}' ] || n=$(<'{reads}')
+        n=$((n + 1)); echo "$n" >'{reads}'
+        if (( n == 1 )); then state=Succeeded; else state=Failed; fi
+        printf '{{"provisioningState":"%s","deploymentId":"deploy"}}\\n' "$state"
+      fi ;;
+    "stack group delete") : ;;
+  esac
+}}
+CP_STACK_NO_WAIT=true CP_STALL_SECONDS=10 CP_WAIT_INTERVAL=1 cp_stack_down cp-platform rg
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=5
+    )
+    assert result.returncode == 1
+    assert "ended in state failed" in result.stderr
+    assert int(reads.read_text(encoding="utf-8")) == 2
+
+
+def test_stack_settle_resets_previous_state() -> None:
+    script = f"""
+source '{LIBRARY}'
+CP_STACK_SETTLED_STATE=failed
+az() {{ echo Succeeded; }}
+cp_stack_settle cp-platform rg
+printf 'state=%s\\n' "$CP_STACK_SETTLED_STATE"
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=5
+    )
+    assert result.returncode == 0
+    assert result.stdout == "state=\n"
+
+
 def test_no_wait_stack_up_waits_for_new_deployment(tmp_path: Path) -> None:
     reads = tmp_path / "reads"
     script = f"""
