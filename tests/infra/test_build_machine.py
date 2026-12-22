@@ -163,6 +163,7 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
     print(json.dumps({"value": [{"message": "[stdout]\\nMIRROR_RESULT="
                                 + json.dumps(statuses) + "\\n[stderr]\\n"}]}))
 elif args[:2] == ["acr", "import"] and os.environ.get("MIRROR_IMPORT_FAIL"):
+    print(os.environ.get("MIRROR_IMPORT_ERROR", ""), file=sys.stderr)
     sys.exit(1)
 elif args[:2] == ["vm", "deallocate"] and os.environ.get("MIRROR_DEALLOCATE_FAIL"):
     sys.exit(1)
@@ -217,6 +218,31 @@ def test_mirror_imports_only_verified_missing_entries(
         assert args[args.index("--repository") + 1] == "thirdparty/mssql-server"
     assert any(call[:2] == ["vm", "deallocate"] for call in calls)
     assert "12345678-9abc-4def-8123-456789abcdef" not in result.stdout + result.stderr
+
+
+def test_mirror_import_reports_masked_error(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = mirror_az
+    env["MIRROR_IMPORT_FAIL"] = "1"
+    env["MIRROR_IMPORT_ERROR"] = (
+        "ERROR: (ImportDenied) blocked 11111111-2222-4333-8444-555555555555 "
+        + "eyJ"
+        + "x" * 50
+        + ".payload.signature "
+        + "word " * 100
+    )
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 1
+    assert result.stderr.splitlines()[0] == (
+        "Image import thirdparty/mssql-server failed (code ImportDenied)."
+    )
+    lines = result.stderr.splitlines()
+    assert len(lines) == 2
+    assert lines[1].startswith("ERROR: (ImportDenied) blocked <id> <token>")
+    assert len(lines[1]) <= 240
+    assert "11111111-2222-4333-8444-555555555555" not in result.stdout + result.stderr
+    assert "eyJ" + "x" * 50 not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("failure", ["run", "deallocate"])

@@ -195,12 +195,17 @@ PY
     status="$(jq -r ".[$index]" <<<"$result")"
     if [ "$status" = absent ]; then
       remaining="$(cp_remaining)"
-      if (( remaining > 0 )) && timeout "$remaining" az acr import --name "${registry%%.*}" \
-        --resource-group "$RG_PLATFORM" --source "$source@$digest" --repository "$mirror" \
-        --output none --only-show-errors >/dev/null 2>&1; then
+      response=""
+      if (( remaining > 0 )) && response="$(timeout "$remaining" az acr import \
+        --name "${registry%%.*}" --resource-group "$RG_PLATFORM" --source "$source@$digest" \
+        --repository "$mirror" --output none --only-show-errors 2>&1)"; then
         status=imported
       else
         status=failed
+        printf 'Image import %s failed (code %s).\n' "$mirror" \
+          "$(cp_az_error_code "$response")" >&2
+        response="$(cp_wait_error_message "$response")"
+        printf '%s\n' "${response:-Image import failed.}" >&2
       fi
     fi
     [ "$status" != failed ] || failed=true
