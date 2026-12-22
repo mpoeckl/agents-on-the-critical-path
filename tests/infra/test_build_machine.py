@@ -142,15 +142,28 @@ def mirror_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
 import base64, json, os, sys
 args = sys.argv[1:]
 with open(os.environ["MIRROR_LOG"], "a") as log:
-    log.write(json.dumps(args[:3] if args[:3] == ["vm", "run-command", "invoke"] else args) + "\\n")
+    log.write(json.dumps(args[:3] if args[:2] == ["vm", "run-command"] else args) + "\\n")
 if args[:3] == ["stack", "group", "show"]:
     print(json.dumps({"registryLoginServer": {"value": "example.azurecr.io"},
                       "buildMachineName": {"value": "vm-cp-build"},
                       "buildIdentityClientId": {"value": "12345678-9abc-4def-8123-456789abcdef"}}))
 elif args[:2] == ["vm", "get-instance-view"]:
     print(os.environ.get("MIRROR_STATE", "PowerState/deallocated"))
-elif args[:3] == ["vm", "run-command", "invoke"]:
+elif args[:3] == ["vm", "run-command", "show"]:
+    if not os.path.exists(os.environ["MIRROR_RESULT"]):
+        print("ERROR: (ResourceNotFound) absent", file=sys.stderr)
+        sys.exit(1)
+    with open(os.environ["MIRROR_RESULT"]) as result:
+        output = result.read()
+    print(json.dumps({"properties": {"provisioningState": "Succeeded",
+        "instanceView": {"executionState": "Succeeded", "exitCode": 0, "output": output}}}))
+elif args[:3] == ["vm", "run-command", "create"]:
     if os.environ.get("MIRROR_RUN_FAIL"):
+        sys.exit(1)
+    if (args[args.index("--run-command-name") + 1] != "cp-mirror-images" or
+            args[args.index("--async-execution") + 1] != "true"):
+        sys.exit(1)
+    if 'set -- "$arg1" "$arg2" "$arg3"' not in args[args.index("--script") + 1]:
         sys.exit(1)
     i = args.index("--parameters")
     params = [arg.split("=", 1) if "=" in arg else ["", arg] for arg in args[i + 1:i + 4]]
@@ -160,8 +173,8 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
         sys.exit(1)
     entries = json.loads(base64.b64decode(params[2][1], validate=True))
     statuses = [os.environ.get("MIRROR_FIRST", "absent")] + ["present"] * (len(entries) - 1)
-    print(json.dumps({"value": [{"message": "[stdout]\\nMIRROR_RESULT="
-                                + json.dumps(statuses) + "\\n[stderr]\\n"}]}))
+    with open(os.environ["MIRROR_RESULT"], "w") as result:
+        result.write("MIRROR_RESULT=" + json.dumps(statuses))
 elif args[:2] == ["acr", "import"] and os.environ.get("MIRROR_IMPORT_FAIL"):
     print(os.environ.get("MIRROR_IMPORT_ERROR", ""), file=sys.stderr)
     sys.exit(1)
@@ -176,6 +189,7 @@ elif args[:2] == ["vm", "deallocate"] and os.environ.get("MIRROR_DEALLOCATE_FAIL
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "MIRROR_LOG": str(log),
+            "MIRROR_RESULT": str(tmp_path / "mirror-result"),
             "AZURE_RESOURCE_GROUP": "rg-test",
             "AZURE_LOCATION": "swedencentral",
         },
@@ -207,6 +221,7 @@ def test_mirror_imports_only_verified_missing_entries(
     assert result.returncode == exit_code, result.stdout + result.stderr
     assert f"| thirdparty/mssql-server | {expected} |" in result.stdout
     calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 1
     imports = [call for call in calls if call[:2] == ["acr", "import"]]
     assert len(imports) == (1 if first == "absent" else 0)
     if imports:

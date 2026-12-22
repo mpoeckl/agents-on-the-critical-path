@@ -680,7 +680,7 @@ cp_vm_run_command() {
   local resource_group="$1" vm="$2" operation="$3" script="$4"
   shift 4
   local run_command hash resource existing_hash state wait_status=0 response status=0 reuse=false
-  local output error exit_code location provisioning
+  local output error exit_code location provisioning message
   local timeout="${CP_VM_RUN_COMMAND_TIMEOUT_SECONDS:-86400}"
   local CP_VM_RUN_COMMAND_RESOURCE=""
   local -a parameters=() protected_parameters=() create_args
@@ -821,7 +821,8 @@ cp_vm_run_command() {
     cp_vm_run_command_failure "$error" "${protected_parameters[@]}"
     return 1
   fi
-  jq -cn --arg message "Enable succeeded: \n[stdout]\n${output}\n[stderr]\n${error}" \
+  printf -v message 'Enable succeeded: \n[stdout]\n%s\n[stderr]\n%s' "$output" "$error"
+  jq -cn --arg message "$message" \
     '{value:[{code:"ProvisioningState/succeeded",message:$message}]}'
 }
 
