@@ -704,6 +704,27 @@ def test_azure_call_succeeds_without_timeout_command(tmp_path: Path) -> None:
     assert (tmp_path / "calls").read_text(encoding="utf-8") == "called\n"
 
 
+def test_unbounded_azure_call_reports_expired_maximum(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text("#!/bin/sh\n/bin/sleep 2\n", encoding="utf-8")
+    az.chmod(0o755)
+    (tmp_path / "date").symlink_to("/bin/date")
+    result = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            f"source '{LIBRARY}'; CP_MAX_END_EPOCH=$(($(date +%s) + 1)); az account show",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"PATH": str(tmp_path)},
+        timeout=5,
+    )
+    assert result.returncode == 75
+    assert result.stderr == "az: maximum run time reached\n"
+
+
 def test_azure_ops_commands_do_not_reference_github_credentials() -> None:
     for path in (ROOT / "scripts" / "azure-ops.d").rglob("*"):
         if path.is_file():

@@ -452,8 +452,13 @@ az() {
     timeout_seconds=$max_remaining
   fi
   if ! command -v timeout >/dev/null 2>&1; then
-    "$executable" "$@"
-    return $?
+    "$executable" "$@" || status=$?
+    if [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+      (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+      printf '%s: maximum run time reached\n' "${CP_COMMAND_RESULT_COMMAND:-az}" >&2
+      return 75
+    fi
+    return "$status"
   fi
   deadline="${CP_AZ_WAIT_DEADLINE:-0}"
   if (( deadline > 0 )); then
