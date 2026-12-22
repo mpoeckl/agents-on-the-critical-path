@@ -454,12 +454,13 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     )
     assert not Path(summary_push["args"][2].split(":", 1)[0]).is_absolute()
     assert Path(summary_push["cwd"]) == Path(summary_push["docker_config"]).parent
-    assert receipt["images"]["workflow-host"].startswith("sha256:")
+    assert receipt["images"] == dict.fromkeys(UNITS)
     assert receipt["scan"]["workflow-host"] == [0, 120, 240, 110, 0]
-    assert receipt["platformArtefact"] == summary["platformArtefact"]["digest"]
-    assert receipt["releaseArtefact"] == summary["releaseArtefact"]["digest"]
-    assert receipt["invalidReleaseArtefact"] == summary["invalidReleaseArtefact"]["digest"]
-    assert receipt["admissionProbeArtefacts"] == summary["admissionProbeArtefacts"]
+    assert "sha256:" not in json.dumps(receipt)
+    assert receipt["admissionProbeArtefacts"] == {
+        "image": {"tag": f"{VERSION}-admission-image"},
+        "policy": {"tag": f"{VERSION}-admission-policy"},
+    }
     invalid_push = next(
         call
         for call in _calls(release_environment)
@@ -1148,14 +1149,20 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 if name == "cp-build-tools":
                     stdout = "build-tools: ready"
                 else:
+                    image_count = int(os.environ.get("AZ_RECEIPT_IMAGE_COUNT", "1"))
+                    image_digests = {
+                        ("workflow-host" if index == 1 else f"sample-image-{index:02d}"):
+                        "sha256:" + "a" * 64
+                        for index in range(1, image_count + 1)
+                    }
                     summary = {
                         "version": os.environ.get("AZ_RECEIPT_VERSION", "0123456-42"),
                         "commit": os.environ.get(
                             "AZ_RECEIPT_COMMIT",
                             "0123456789abcdef0123456789abcdef01234567",
                         ),
-                        "images": {"workflow-host": "sha256:" + "a" * 64},
-                        "scan": {"workflow-host": [0, 1, 2, 3, 4]},
+                        "images": dict.fromkeys(image_digests),
+                        "scan": {name: [0, 1, 2, 3, 4] for name in image_digests},
                         "platformArtefact": os.environ.get(
                             "AZ_RECEIPT_PLATFORM_DIGEST", "sha256:" + "b" * 64
                         ),
@@ -1188,8 +1195,9 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                             summary, separators=(",", ":")
                         )
                         markers = [
-                            "BUILD_DIGEST images/workflow-host="
-                            + summary["images"]["workflow-host"],
+                            "BUILD_DIGEST images/" + key + "=" + value
+                            for key, value in image_digests.items()
+                        ] + [
                             "BUILD_DIGEST platform=" + summary["platformArtefact"],
                             "BUILD_DIGEST release=" + summary["releaseArtefact"],
                             "BUILD_DIGEST invalid-release=" + summary["invalidReleaseArtefact"],
@@ -1603,6 +1611,25 @@ def test_build_release_command_passes_parameters_and_prints_tables_without_ident
     ]
     assert build_call[build_call.index("--async-execution") + 1] == "true"
     assert build_call[build_call.index("--timeout-in-seconds") + 1] == "86400"
+
+
+def test_twelve_image_receipt_and_digest_markers_fit_run_command_output_limit(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    environment["AZ_RECEIPT_IMAGE_COUNT"] = "12"
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    response = json.loads(
+        Path(environment["AZ_COMMAND_LOG"] + ".cp-build-release").read_text(encoding="utf-8")
+    )
+    guest_output = response["properties"]["instanceView"]["output"]
+    lines = guest_output.splitlines()
+    receipt_index = next(index for index, line in enumerate(lines) if line.startswith("{"))
+    retained_output = "\n".join(lines[receipt_index:]) + "\n"
+    assert len(retained_output.encode("utf-8")) <= 4096
+    assert sum(line.startswith("BUILD_DIGEST ") for line in lines[receipt_index:]) == 17
+    assert lines[-1] == "BUILD_COMMIT " + COMMIT[:12]
 
 
 @pytest.mark.parametrize(

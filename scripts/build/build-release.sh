@@ -664,19 +664,14 @@ publish_summary() {
     summary.json:application/json) >/dev/null 2>&1 || return 1
   receipt="$(jq -n -c \
     --arg version "$version" \
-    --arg platformArtefact "$platform_digest" --arg releaseArtefact "$release_digest" \
-    --arg invalidReleaseArtefact "$invalid_release_digest" \
-    --arg admissionImageTag "$admission_image_tag" --arg admissionImageDigest "$admission_image_digest" \
-    --arg admissionPolicyTag "$admission_policy_tag" --arg admissionPolicyDigest "$admission_policy_digest" \
-    --argjson images "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | split("@")[-1]))' <"$images_file")" \
+    --arg admissionImageTag "$admission_image_tag" \
+    --arg admissionPolicyTag "$admission_policy_tag" \
+    --argjson images "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = null)' <"$images_file")" \
     --argjson scan "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | fromjson | [.CRITICAL,.HIGH,.MEDIUM,.LOW,.UNKNOWN]))' <"$scans_file")" \
     '{version:$version,images:$images,scan:$scan,
-      platformArtefact:$platformArtefact,releaseArtefact:$releaseArtefact,
       admissionProbeArtefacts:{
-        image:{tag:$admissionImageTag,digest:$admissionImageDigest},
-        policy:{tag:$admissionPolicyTag,digest:$admissionPolicyDigest}}}')" || return 1
-  receipt="$(jq -c --arg invalidReleaseArtefact "$invalid_release_digest" \
-    '. + {invalidReleaseArtefact:$invalidReleaseArtefact}' <<<"$receipt")" || return 1
+        image:{tag:$admissionImageTag},
+        policy:{tag:$admissionPolicyTag}}}')" || return 1
   printf '%s\n' "$receipt"
 }
 
