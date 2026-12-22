@@ -462,6 +462,8 @@ az() {{
         if [ -f "$CALLS.created" ]; then echo Deploying; else echo Succeeded; fi
       elif [[ " $* " == *" --query tags.generation "* ]]; then
         echo g123abc
+      elif [[ " $* " == *" --query deploymentId "* ]]; then
+        echo old-deploy
       elif [[ " $* " == *" -o json "* ]]; then
         json_reads=0
         [ ! -f "$CALLS.json_reads" ] || json_reads=$(<"$CALLS.json_reads")
@@ -470,7 +472,7 @@ az() {{
         if (( json_reads == 1 )); then
           echo '{{"properties":{{"provisioningState":"Deploying","deploymentId":"deploy"}}}}'
         else
-          echo '{{"properties":{{"provisioningState":"Succeeded","resources":[]}}}}'
+          echo '{{"properties":{{"provisioningState":"Succeeded","deploymentId":"deploy"}}}}'
         fi
       fi
       ;;
@@ -499,6 +501,113 @@ CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
         entry.startswith("stack group create ") and "--no-wait" in entry for entry in entries
     )
     assert any(entry.startswith("deployment operation group list ") for entry in entries)
+
+
+@pytest.mark.parametrize(("action", "state"), [("up", "Failed"), ("down", "Failed")])
+def test_no_wait_stack_failure_is_not_success(action: str, state: str) -> None:
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Succeeded
+      elif [[ " $* " == *" --query tags.generation "* ]]; then echo g123abc
+      elif [[ " $* " == *" --query deploymentId "* ]]; then echo old-deploy
+      else echo '{{"properties":{{"provisioningState":"{state}","deploymentId":"new-deploy"}}}}'
+      fi ;;
+    "stack group create"|"stack group delete") : ;;
+  esac
+}}
+cp_report_stack_failure() {{ echo failure-report; }}
+CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
+  cp_stack_{action} cp-platform rg {"main.bicep /dev/null DenyDelete" if action == "up" else ""}
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=10
+    )
+    assert result.returncode == 1
+    assert "ended in state failed" in result.stderr
+    if action == "up":
+        assert "failure-report" in result.stdout
+
+
+def test_no_wait_stack_up_waits_for_new_deployment(tmp_path: Path) -> None:
+    reads = tmp_path / "reads"
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Succeeded
+      elif [[ " $* " == *" --query tags.generation "* ]]; then echo g123abc
+      elif [[ " $* " == *" --query deploymentId "* ]]; then echo old-deploy
+      else
+        n=0; [ ! -f '{reads}' ] || n=$(<'{reads}')
+        n=$((n + 1)); echo "$n" >'{reads}'
+        if (( n == 1 )); then id=old-deploy; else id=new-deploy; fi
+        printf '{{"provisioningState":"Succeeded","deploymentId":"%s"}}\\n' "$id"
+      fi ;;
+    "stack group create") : ;;
+  esac
+}}
+CP_STACK_NO_WAIT=true CP_STALL_SECONDS=3 CP_WAIT_INTERVAL=1 \
+  cp_stack_up cp-platform rg main.bicep /dev/null DenyDelete
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+    assert int(reads.read_text(encoding="utf-8")) >= 2
+
+
+def test_no_wait_stale_terminal_state_stalls() -> None:
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Succeeded
+      elif [[ " $* " == *" --query tags.generation "* ]]; then echo g123abc
+      elif [[ " $* " == *" --query deploymentId "* ]]; then echo old-deploy
+      else echo '{{"provisioningState":"Succeeded","deploymentId":"old-deploy"}}'
+      fi ;;
+    "stack group create") : ;;
+  esac
+}}
+CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
+  cp_stack_up cp-platform rg main.bicep /dev/null DenyDelete
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=10
+    )
+    assert result.returncode == 4
+    assert "stalled" in result.stderr
+
+
+def test_stack_running_operation_refreshes_stall_window(tmp_path: Path) -> None:
+    reads = tmp_path / "reads"
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Deploying
+      else
+        n=0; [ ! -f '{reads}' ] || n=$(<'{reads}')
+        n=$((n + 1)); echo "$n" >'{reads}'
+        if (( n <= 3 )); then state=Deploying; else state=Succeeded; fi
+        printf '{{"provisioningState":"%s","deploymentId":"deploy"}}\\n' "$state"
+      fi ;;
+    "deployment operation group") echo '[{{"properties":{{"provisioningState":"Running"}}}}]' ;;
+  esac
+}}
+CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 cp_stack_settle cp-platform rg
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+    assert int(reads.read_text(encoding="utf-8")) >= 4
 
 
 def test_stack_settle_stall_names_stack_and_state(tmp_path: Path) -> None:
@@ -544,6 +653,19 @@ def test_stack_down_fails_when_resource_group_is_missing() -> None:
     )
     assert result.returncode == 1
     assert "Resource group rg was not found." in result.stderr
+
+
+def test_cloud_down_missing_resource_group_reports_failed_result(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_STACK_ERROR"] = "ERROR: (ResourceGroupNotFound) missing"
+    result = run_azure("/azure cloud-zone-down", env)
+    assert result.returncode == 1
+    assert "Resource group rg-test was not found." in result.stdout
+    assert [line for line in result.stdout.splitlines() if line.startswith("RESULT ")] == [
+        "RESULT command=cloud-zone-down status=failed exit=1"
+    ]
 
 
 @pytest.mark.parametrize(

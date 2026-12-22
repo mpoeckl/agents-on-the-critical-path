@@ -625,16 +625,18 @@ cp_is_resource_group_not_found() {
 }
 
 cp_stack_settle_probe() {
-  local name="$1" resource_group="$2" stack_json state deployment_id deployment operations
+  local name="$1" resource_group="$2" baseline="${3-}" stack_json state deployment_id deployment operations
   local resource_count operation_token
   if ! stack_json="$(az stack group show --name "$name" --resource-group "$resource_group" \
     -o json --only-show-errors 2>&1)"; then
     if cp_is_resource_group_not_found "$stack_json"; then
-      printf 'Resource group %s was not found.\n' "$resource_group" >&2
-      return 1
+      printf 'ERROR: (ResourceGroupNotFound) Resource group %s was not found.\n' "$resource_group" >&2
+      return 2
     fi
     if cp_is_not_found "$stack_json"; then
+      CP_STACK_SETTLED_STATE=not-found
       printf 'not-found\n'
+      [ "$baseline" != "not-found" ] || return 1
       return 0
     fi
     printf 'Unable to read deployment stack state (code %s).\n' \
@@ -646,20 +648,22 @@ cp_stack_settle_probe() {
     | ascii_downcase' <<<"$stack_json")" || return 1
   resource_count="$(jq -er '(.properties.resources // .resources // []) | length' \
     <<<"$stack_json")" || return 1
-  if [[ "$state" != deploying && "$state" != deleting ]]; then
-    printf '%s|%s\n' "$state" "$resource_count"
-    return 0
-  fi
   deployment_id="$(jq -r '.properties.deploymentId // .deploymentId // empty' \
     <<<"$stack_json")" || return 1
+  if [[ "$state" != deploying && "$state" != deleting ]]; then
+    CP_STACK_SETTLED_STATE="$state"
+    printf '%s|%s\n' "$state" "$resource_count"
+    [ -z "$baseline" ] || [ "$baseline" != "id:$deployment_id" ] || return 1
+    return 0
+  fi
   deployment="${deployment_id##*/}"
   operations='[]'
   if [ -n "$deployment" ]; then
     if ! operations="$(az deployment operation group list --resource-group "$resource_group" \
       --name "$deployment" -o json --only-show-errors 2>&1)"; then
       if cp_is_resource_group_not_found "$operations"; then
-        printf 'Resource group %s was not found.\n' "$resource_group" >&2
-        return 1
+        printf 'ERROR: (ResourceGroupNotFound) Resource group %s was not found.\n' "$resource_group" >&2
+        return 2
       fi
       if ! cp_is_not_found "$operations"; then
         printf '%s\n' "$operations" >&2
@@ -668,8 +672,8 @@ cp_stack_settle_probe() {
       operations='[]'
     fi
   fi
-  if jq -e 'any(.[]?; (["running", "accepted", "inprogress", "deploying", "creating", "deleting"]
-    | index((.properties.provisioningState // .status // "") | ascii_downcase)) != null
+  if jq -e 'any(.[]?; ((.properties.provisioningState // .status // "") | ascii_downcase) as $state
+    | ["running", "accepted", "inprogress", "deploying", "creating", "deleting"] | index($state) != null
   )' <<<"$operations" >/dev/null 2>&1; then
     CP_WAIT_ACTIVE=true
   fi
@@ -683,7 +687,12 @@ cp_stack_settle_probe() {
 }
 
 cp_stack_settle() {
-  local name="$1" resource_group="$2" state
+  local name="$1" resource_group="$2" baseline="${3-}" state
+  if [ -n "$baseline" ]; then
+    cp_wait_progress "deployment stack $name after submission" \
+      "${CP_STALL_SECONDS:-1200}" cp_stack_settle_probe "$name" "$resource_group" "$baseline"
+    return $?
+  fi
   state="$(cp_stack_state "$name" "$resource_group")" || return $?
   case "$state" in
     deploying|deleting)
@@ -694,12 +703,30 @@ cp_stack_settle() {
   esac
 }
 
+cp_stack_deployment_marker() {
+  local name="$1" resource_group="$2" result
+  if result="$(az stack group show --name "$name" --resource-group "$resource_group" \
+    --query deploymentId -o tsv --only-show-errors 2>&1)"; then
+    [ "$result" != None ] || result=""
+    printf 'id:%s\n' "$result"
+  elif cp_is_resource_group_not_found "$result"; then
+    printf 'Resource group %s was not found.\n' "$resource_group" >&2
+    return 1
+  elif cp_is_not_found "$result"; then
+    printf 'not-found\n'
+  else
+    printf 'Unable to read deployment stack deployment (code %s).\n' \
+      "$(cp_az_error_code "$result")" >&2
+    return 1
+  fi
+}
+
 cp_stack_up() {
   [ "$#" -ge 5 ] || { echo "cp_stack_up requires a name, group, template, parameters file and deny mode."; return 1; }
   local name="$1" resource_group="$2" template="$3" parameters="$4" deny_mode="$5"
   shift 5
   cp_keep_signed_in
-  local generation layer
+  local generation layer marker
   local -a excluded=() overrides=() tags args
   case "$name" in
     cp-platform) layer=platform ;;
@@ -739,26 +766,45 @@ cp_stack_up() {
   # The stack JSON is not printed: callers read outputs with cp_stack_output, and the
   # result comment has a size limit that the failure diagnostics need.
   args+=(--tags "${tags[@]}" --yes --only-show-errors --output none)
-  [ "${CP_STACK_NO_WAIT:-false}" != true ] || args+=(--no-wait)
+  if [ "${CP_STACK_NO_WAIT:-false}" = true ]; then
+    marker="$(cp_stack_deployment_marker "$name" "$resource_group")" || return $?
+    args+=(--no-wait)
+  fi
   args+=("${overrides[@]}")
   if [ "${CP_STACK_EXTERNAL_RETRY:-false}" = true ]; then
     CP_AZ_RETRY_NO_REPLAY=true CP_AZ_RETRY_TRANSIENT_EXIT=true az "${args[@]}" || return $?
   else
     az "${args[@]}" || return $?
   fi
-  [ "${CP_STACK_NO_WAIT:-false}" != true ] || cp_stack_settle "$name" "$resource_group"
+  if [ "${CP_STACK_NO_WAIT:-false}" = true ]; then
+    cp_stack_settle "$name" "$resource_group" "$marker" || return $?
+    if [ "$CP_STACK_SETTLED_STATE" != succeeded ]; then
+      printf 'Deployment stack %s ended in state %s.\n' "$name" "$CP_STACK_SETTLED_STATE" >&2
+      cp_report_stack_failure "$name" "$resource_group"
+      return 1
+    fi
+  fi
 }
 
 cp_stack_down() {
-  local name="$1" resource_group="$2" state
+  local name="$1" resource_group="$2" state marker
   local -a args=(stack group delete --name "$name" --resource-group "$resource_group"
     --action-on-unmanage deleteAll --yes --only-show-errors)
   cp_stack_settle "$name" "$resource_group" || return $?
   state="$(cp_stack_state "$name" "$resource_group")" || return $?
   [[ "$state" != "not-found" ]] || return 0
-  [ "${CP_STACK_NO_WAIT:-false}" != true ] || args+=(--no-wait)
+  if [ "${CP_STACK_NO_WAIT:-false}" = true ]; then
+    marker="$(cp_stack_deployment_marker "$name" "$resource_group")" || return $?
+    args+=(--no-wait)
+  fi
   az "${args[@]}" || return $?
-  [ "${CP_STACK_NO_WAIT:-false}" != true ] || cp_stack_settle "$name" "$resource_group"
+  if [ "${CP_STACK_NO_WAIT:-false}" = true ]; then
+    cp_stack_settle "$name" "$resource_group" "$marker" || return $?
+    if [ "$CP_STACK_SETTLED_STATE" != not-found ]; then
+      printf 'Deployment stack %s ended in state %s.\n' "$name" "$CP_STACK_SETTLED_STATE" >&2
+      return 1
+    fi
+  fi
 }
 
 cp_stack_output() {
