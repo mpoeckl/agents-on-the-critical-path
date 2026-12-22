@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 import re
+import select
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -153,8 +155,7 @@ def test_masking_preserves_only_a_whole_lowercase_oci_digest() -> None:
     digest = "a" * 64
     shell = (
         'source "$CP_LIBRARY"; '
-        'printf "%s\\n" "$DIGEST" "$BARE" "$UPPER" "$SHORT" "$TOKEN" | cp_mask_text; '
-        'printf "%s\\n" "$DIGEST" "$BARE" "$UPPER" "$SHORT" "$TOKEN" | cp_sanitise >&2'
+        'printf "%s\\n" "$DIGEST" "$BARE" "$UPPER" "$SHORT" "$TOKEN" | cp_mask_text'
     )
     env = os.environ | {
         "CP_LIBRARY": str(LIBRARY),
@@ -175,7 +176,31 @@ def test_masking_preserves_only_a_whole_lowercase_oci_digest() -> None:
         "sha256:<redacted>",
         "<token>",
     ]
-    assert result.stderr.splitlines() == result.stdout.splitlines()
+
+
+def test_cp_sanitise_streams_each_line_before_producer_finishes() -> None:
+    process = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; '
+            '{ printf "first\\n"; sleep 2; printf "second\\n"; } | cp_sanitise',
+        ],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdout is not None
+    ready, _, _ = select.select([process.stdout], [], [], 1)
+    assert ready, "first line was buffered until the producer finished"
+    started = time.monotonic()
+    assert process.stdout.readline() == "first\n"
+    assert time.monotonic() - started < 1
+    assert process.poll() is None
+    output, error = process.communicate(timeout=5)
+    assert process.returncode == 0, error
+    assert output == "second\n"
 
 
 @pytest.fixture

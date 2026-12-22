@@ -102,7 +102,7 @@ CP_JQ_TIME='def cp_epoch:
        end));'
 
 cp_sanitise() {
-  cp_mask_text
+  sed -u -E 's/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}/<id>/g'
 }
 
 cp_run_id_ok() {
