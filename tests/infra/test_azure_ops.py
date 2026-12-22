@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -14,6 +15,135 @@ ROOT = Path(__file__).resolve().parents[2]
 DISPATCHER = ROOT / "scripts/azure-ops.sh"
 LIBRARY = ROOT / "scripts/azure-ops.d/lib.sh"
 GUID = "12345678-9ABC-4def-8123-456789abcdef"
+
+
+@pytest.mark.parametrize(
+    ("mode", "initial_hash", "old_states", "new_states", "expected", "creates"),
+    [
+        ("reuse", "matching", "Running,Succeeded", "", 0, 0),
+        ("replace", "different", "Running,Failed", "Running,Succeeded", 0, 1),
+        ("long", "absent", "", "Running,Running,Succeeded", 0, 1),
+        ("failure", "absent", "", "Failed", 1, 1),
+        ("initialising", "absent", "", "None,Running,Succeeded", 0, 1),
+        ("creating", "different", "Creating,Running,Succeeded", "Succeeded", 0, 1),
+        ("provision-failed", "absent", "", "ProvisionFailed", 1, 1),
+    ],
+)
+def test_managed_vm_run_command_progress_and_reuse(
+    tmp_path: Path,
+    mode: str,
+    initial_hash: str,
+    old_states: str,
+    new_states: str,
+    expected: int,
+    creates: int,
+) -> None:
+    script = "echo hello"
+    digest = hashlib.sha256(f"{script}\0arg1=value\0".encode()).hexdigest()
+    shell = r"""
+source "$CP_LIBRARY"
+az() {
+  printf '%s\n' "$1 $2 $3" >>"$CALLS"
+  case "$1 $2 $3" in
+    "vm run-command create")
+      printf '%s\n' "$@" >"$CREATE_ARGS"
+      touch "$CREATED"
+      ;;
+    "vm run-command delete") touch "$DELETED" ;;
+    "vm run-command show")
+      if [ -f "$CREATED" ]; then
+        sequence="$NEW_STATES"; counter="$NEW_COUNT"; hash="$EXPECTED_HASH"
+      else
+        [ "$INITIAL_HASH" != absent ] || {
+          echo 'ERROR: (ResourceNotFound) absent' >&2
+          return 1
+        }
+        sequence="$OLD_STATES"; counter="$OLD_COUNT"; hash="$INITIAL_HASH"
+      fi
+      count=0
+      [ ! -f "$counter" ] || read -r count <"$counter"
+      IFS=, read -r -a states <<<"$sequence"
+      index=$count
+      (( index < ${#states[@]} )) || index=$((${#states[@]} - 1))
+      state="${states[index]}"
+      printf '%s\n' "$((count + 1))" >"$counter"
+      provisioning=Succeeded
+      [ "$state" != Creating ] || { provisioning=Creating; state=None; }
+      [ "$state" != ProvisionFailed ] || { provisioning=Failed; state=None; }
+      jq -cn --arg hash "$hash" --arg state "$state" --arg provisioning "$provisioning" \
+        --arg error "$FAILURE_MESSAGE" '
+        {tags:{"cp-script-hash":$hash},properties:{provisioningState:$provisioning,
+          instanceView:({output:"hello",error:(if $state == "Failed" then $error else "" end),
+            exitCode:(if $state == "Failed" then 1 else 0 end)}
+            + if $state == "None" then {} else {executionState:$state} end)}}'
+      ;;
+  esac
+}
+cp_vm_run_command rg-test vm-test operation 'echo hello' \
+  --parameters arg1=value --protected-parameters "example=$CANARY"
+"""
+    env = os.environ | {
+        "CP_LIBRARY": str(LIBRARY),
+        "AZURE_LOCATION": "eastus",
+        "CP_VM_RUN_COMMAND_STALL_SECONDS": "1",
+        "CP_WAIT_INTERVAL": "1" if mode == "long" else "0",
+        "CALLS": str(tmp_path / "calls"),
+        "CREATE_ARGS": str(tmp_path / "create-args"),
+        "CREATED": str(tmp_path / "created"),
+        "DELETED": str(tmp_path / "deleted"),
+        "OLD_COUNT": str(tmp_path / "old-count"),
+        "NEW_COUNT": str(tmp_path / "new-count"),
+        "EXPECTED_HASH": digest,
+        "INITIAL_HASH": digest if initial_hash == "matching" else initial_hash,
+        "OLD_STATES": old_states,
+        "NEW_STATES": new_states,
+        "FAILURE_MESSAGE": f"ERROR: (GuestFailed) short-secret {GUID}",
+        "CANARY": "short-secret",
+    }
+    result = subprocess.run(
+        ["bash", "-c", shell], env=env, capture_output=True, text=True, check=False, timeout=15
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    calls = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    assert calls.count("vm run-command create") == creates
+    assert calls.count("vm run-command delete") == (1 if mode in {"replace", "creating"} else 0)
+    if mode in {"replace", "creating"}:
+        assert calls.index("vm run-command delete") > 1
+        assert calls.index("vm run-command delete") < calls.index("vm run-command create")
+    if creates:
+        args = (tmp_path / "create-args").read_text(encoding="utf-8").splitlines()
+        assert args[args.index("--async-execution") + 1] == "true"
+        assert args[args.index("--timeout-in-seconds") + 1] == "86400"
+        assert args[args.index("--tags") + 1] == f"cp-script-hash={digest}"
+    if mode == "initialising":
+        assert int((tmp_path / "new-count").read_text(encoding="utf-8")) == 3
+    if mode == "failure":
+        assert "GuestFailed" in result.stderr
+        assert "<redacted>" in result.stderr and "<id>" in result.stderr
+        assert "short-secret" not in result.stdout + result.stderr
+        assert GUID not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("timeout", ["0", "-1", "invalid"])
+def test_managed_vm_run_command_rejects_invalid_timeout(timeout: str) -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; cp_vm_run_command rg-test vm-test operation "echo hello"',
+        ],
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(LIBRARY),
+            "AZURE_LOCATION": "eastus",
+            "CP_VM_RUN_COMMAND_TIMEOUT_SECONDS": timeout,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "positive execution timeout" in result.stderr
 
 
 @pytest.fixture

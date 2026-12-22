@@ -615,15 +615,22 @@ cp_vm_run_command_read() {
 }
 
 cp_vm_run_command_probe() {
-  local resource state
-  resource="$(cp_vm_run_command_read)" || return 1
-  state="$(jq -r '(.properties.instanceView.executionState // .instanceView.executionState //
-    .properties.provisioningState // "unknown") | strings' <<<"$resource")" || return 1
+  local state provisioning
+  CP_VM_RUN_COMMAND_RESOURCE="$(cp_vm_run_command_read)" || return $?
+  state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
+    "unknown" | strings' <<<"$CP_VM_RUN_COMMAND_RESOURCE")" || return 1
+  provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
+    "unknown" | strings' <<<"$CP_VM_RUN_COMMAND_RESOURCE")" || return 1
   printf '%s\n' "$(jq -r '[.properties.provisioningState // "",
     .properties.instanceView.executionState // .instanceView.executionState // "",
     .properties.instanceView.exitCode // .instanceView.exitCode // "",
     .properties.instanceView.startTime // .instanceView.startTime // "",
-    .properties.instanceView.endTime // .instanceView.endTime // ""] | @tsv' <<<"$resource")"
+    .properties.instanceView.endTime // .instanceView.endTime // ""] | @tsv' \
+    <<<"$CP_VM_RUN_COMMAND_RESOURCE")"
+  case "${provisioning,,}" in
+    creating|updating|deleting|accepted) return 1 ;;
+    failed) return 0 ;;
+  esac
   case "${state,,}" in
     succeeded|failed|canceled|cancelled|timedout|timed_out|completed) return 0 ;;
     running|pending) CP_WAIT_ACTIVE=true ;;
@@ -673,7 +680,9 @@ cp_vm_run_command() {
   local resource_group="$1" vm="$2" operation="$3" script="$4"
   shift 4
   local run_command hash resource existing_hash state wait_status=0 response status=0 reuse=false
-  local output error exit_code location
+  local output error exit_code location provisioning
+  local timeout="${CP_VM_RUN_COMMAND_TIMEOUT_SECONDS:-86400}"
+  local CP_VM_RUN_COMMAND_RESOURCE=""
   local -a parameters=() protected_parameters=() create_args
   while (($#)); do
     case "$1" in
@@ -708,6 +717,10 @@ cp_vm_run_command() {
     echo "cp_vm_run_command requires a valid Azure location." >&2
     return 2
   }
+  [[ "$timeout" =~ ^[1-9][0-9]{0,8}$ ]] || {
+    echo "cp_vm_run_command requires a positive execution timeout." >&2
+    return 2
+  }
   if [[ "$script" == @* ]]; then
     [ -f "${script#@}" ] || {
       echo "cp_vm_run_command script file is unavailable." >&2
@@ -730,15 +743,22 @@ cp_vm_run_command() {
   CP_VM_RUN_COMMAND_NAME="$run_command"
   if resource="$(cp_vm_run_command_read 2>&1)"; then
     existing_hash="$(jq -r '.tags["cp-script-hash"] // empty' <<<"$resource")" || return 1
-    state="$(jq -r '(.properties.instanceView.executionState // .instanceView.executionState //
-      .properties.provisioningState // "unknown") | strings' <<<"$resource")" || return 1
+    state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
+      "unknown" | strings' <<<"$resource")" || return 1
+    provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
+      "unknown" | strings' <<<"$resource")" || return 1
+    case "${provisioning,,}" in
+      creating|updating|deleting|accepted) state=unknown ;;
+      failed) state=failed ;;
+    esac
     case "${state,,}" in
-      running|pending)
+      running|pending|unknown|"")
         if [ "$existing_hash" = "$hash" ]; then
           reuse=true
         else
           cp_wait_progress "VM run command $run_command" \
-            "${CP_VM_RUN_COMMAND_STALL_SECONDS:-1200}" cp_vm_run_command_probe || wait_status=$?
+            "${CP_VM_RUN_COMMAND_STALL_SECONDS:-1200}" cp_vm_run_command_probe >&2 ||
+            wait_status=$?
           [ "$wait_status" -eq 0 ] || return "$wait_status"
           cp_vm_run_command_delete "$resource_group" "$vm" "$run_command" \
             "${protected_parameters[@]}" || return $?
@@ -764,6 +784,7 @@ cp_vm_run_command() {
   if [ "$reuse" = false ]; then
     create_args=(vm run-command create --resource-group "$resource_group" --vm-name "$vm"
       --run-command-name "$run_command" --location "$location" --async-execution true
+      --timeout-in-seconds "$timeout"
       --script "$script" --tags "cp-script-hash=$hash" --only-show-errors -o none)
     [ "${#parameters[@]}" -eq 0 ] || create_args+=(--parameters "${parameters[@]}")
     [ "${#protected_parameters[@]}" -eq 0 ] ||
@@ -780,13 +801,13 @@ cp_vm_run_command() {
   fi
 
   cp_wait_progress "VM run command $run_command" \
-    "${CP_VM_RUN_COMMAND_STALL_SECONDS:-1200}" cp_vm_run_command_probe || return $?
-  response="$(cp_vm_run_command_read 2>&1)" || {
-    cp_vm_run_command_failure "$response" "${protected_parameters[@]}"
-    return 1
-  }
-  state="$(jq -r '(.properties.instanceView.executionState // .instanceView.executionState //
-    .properties.provisioningState // "unknown") | strings' <<<"$response")" || return 1
+    "${CP_VM_RUN_COMMAND_STALL_SECONDS:-1200}" cp_vm_run_command_probe >&2 || return $?
+  response="$CP_VM_RUN_COMMAND_RESOURCE"
+  state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
+    "unknown" | strings' <<<"$response")" || return 1
+  provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
+    "unknown" | strings' <<<"$response")" || return 1
+  [ "${provisioning,,}" != failed ] || state=failed
   exit_code="$(jq -r '(.properties.instanceView.exitCode // .instanceView.exitCode // "unknown")
     | tostring' <<<"$response")" || return 1
   output="$(jq -r '.properties.instanceView.output // .instanceView.output // "" | strings' \
