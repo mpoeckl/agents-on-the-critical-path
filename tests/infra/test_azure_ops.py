@@ -691,29 +691,35 @@ CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
         "InProgress",
     ],
 )
-def test_non_terminal_stack_state_is_active(state: str) -> None:
+@pytest.mark.parametrize("operation_active", [False, True])
+def test_non_terminal_stack_state_waits_and_only_active_operation_counts(
+    state: str, operation_active: bool
+) -> None:
+    operations = '[{"properties":{"provisioningState":"Running"}}]' if operation_active else "[]"
     script = f"""
 source '{LIBRARY}'
 az() {{
-  if [[ " $* " == *" --query provisioningState "* ]]; then echo "$STATE"
-  elif [[ "$1 $2 $3" == "stack group show" ]]; then
+  if [[ "$1 $2 $3" == "stack group show" ]]; then
     printf '{{"provisioningState":"%s","deploymentId":"deploy"}}\\n' "$STATE"
-  else echo '[]'; fi
+  elif [[ "$1 $2 $3 $4" == "deployment operation group list" ]]; then
+    echo "$OPERATIONS"
+  fi
 }}
-cp_wait_progress() {{
-  shift 2
-  CP_WAIT_ACTIVE=false
-  "$@" || status=$?
-  [[ "${{status:-0}}" == 1 && "$CP_WAIT_ACTIVE" == true ]]
-}}
-cp_stack_settle cp-platform rg
+CP_WAIT_ACTIVE=false
+cp_stack_settle_probe cp-platform rg || status=$?
+[[ "${{status:-0}}" == 1 && "$CP_WAIT_ACTIVE" == "$EXPECTED_ACTIVE" ]]
 """
     result = subprocess.run(
         ["bash", "-c", script],
         capture_output=True,
         check=False,
         text=True,
-        env=os.environ | {"STATE": state.swapcase()},
+        env=os.environ
+        | {
+            "STATE": state.swapcase(),
+            "OPERATIONS": operations,
+            "EXPECTED_ACTIVE": str(operation_active).lower(),
+        },
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
@@ -756,7 +762,7 @@ az() {{
         echo '{{"properties":{{"provisioningState":"Deploying","deploymentId":"deploy"}}}}'
       fi
       ;;
-    "deployment operation group") echo 'ERROR: HTTP 503 unavailable' >&2; return 1 ;;
+    "deployment operation group") echo '[]' ;;
   esac
 }}
 CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 cp_stack_settle cp-platform rg

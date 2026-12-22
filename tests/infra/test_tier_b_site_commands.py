@@ -4609,14 +4609,18 @@ print("Creating")
     )
     env["BASH_ENV"] = str(_wait_clock_hook(tmp_path))
     command = (
-        'az() { command az "$@"; }; source scripts/azure-ops.d/_tier_b_site.sh; '
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
         "TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; RG_SITE=rg-test; "
         "unset SECONDS; SECONDS=0; "
         "CP_DEADLINE=$((SECONDS + 1800)); "
-        'cp_keep_signed_in() { echo renewed >>"$RENEWALS"; }; '
+        'echo 0 >"$RENEWAL_STATE"; cp_keep_signed_in() { '
+        'last_renewal=$(<"$RENEWAL_STATE"); '
+        "if (( SECONDS - last_renewal >= 60 )); then "
+        'echo renewed >>"$RENEWALS"; echo "$SECONDS" >"$RENEWAL_STATE"; fi; }; '
         'started=$SECONDS; tier_b_site_wait_sql_extension; echo "Elapsed: $((SECONDS - started))"'
     )
     env["RENEWALS"] = str(tmp_path / "renewals")
+    env["RENEWAL_STATE"] = str(tmp_path / "renewal-state")
     result = subprocess.run(
         ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
     )

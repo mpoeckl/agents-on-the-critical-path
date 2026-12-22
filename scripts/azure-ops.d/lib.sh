@@ -681,7 +681,6 @@ cp_stack_settle_probe() {
     } || return 1
     return 0
   fi
-  CP_WAIT_ACTIVE=true
   deployment="${deployment_id##*/}"
   operations='[]'
   if [ -n "$deployment" ]; then
@@ -699,7 +698,8 @@ cp_stack_settle_probe() {
     fi
   fi
   if jq -e 'any(.[]?; ((.properties.provisioningState // .status // "") | ascii_downcase) as $state
-    | ["running", "accepted", "inprogress", "deploying", "creating", "deleting"] | index($state) != null
+    | ["initializing", "validating", "waiting", "running", "accepted", "inprogress",
+       "deploying", "creating", "deleting"] | index($state) != null
   )' <<<"$operations" >/dev/null 2>&1; then
     CP_WAIT_ACTIVE=true
   fi
