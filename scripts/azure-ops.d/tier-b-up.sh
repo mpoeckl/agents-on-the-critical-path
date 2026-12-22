@@ -20,12 +20,14 @@ tier_b_up_cleanup() {
 }
 
 tier_b_report_stack_failure() {
-  local run="$1" state code
+  local run="$1" report="${2:-true}" state code
   state="$(tier_b_host_stack_state 2>/dev/null || echo unknown)"
   state="${state,,}"
   code="$(tier_b_extension_code "$run" 2>/dev/null || echo unavailable)"
   printf 'Tier B stack state: %s\nBootstrap extension status code: %s\n' "$state" "$code"
-  cp_report_stack_failure "$(tier_b_stack_name "$run")" "$RG_SITE" >&2
+  if [ "$report" = true ]; then
+    cp_report_stack_failure "$(tier_b_stack_name "$run")" "$RG_SITE" >&2
+  fi
 }
 
 tier_b_up_continuation() {
@@ -168,20 +170,25 @@ main() {
   TIER_B_SECRET_ATTEMPTED=true
   tier_b_write_admin_secret "$secret_name" "$expiry" || return 1
 
-  local root
+  local root status
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-  if ! CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_STACK" "$RG_SITE" "$root/infra/tier-b/main.bicep" \
-    "$TIER_B_PARAMETERS_FILE" none; then
+  status=0
+  CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_STACK" "$RG_SITE" "$root/infra/tier-b/main.bicep" \
+    "$TIER_B_PARAMETERS_FILE" none || status=$?
+  if (( status != 0 )); then
     if [ "$(tier_b_host_stack_state 2>/dev/null || echo not-found)" = not-found ]; then
       :
     else
-      tier_b_report_stack_failure "$run"
+      tier_b_report_stack_failure "$run" false
     fi
-    return 1
+    case "$status" in
+      4|75) return "$status" ;;
+      *) return 1 ;;
+    esac
   fi
   fi
 
-  local remaining status
+  local remaining
   if tier_b_wait_bootstrap "$run"; then
     :
   else

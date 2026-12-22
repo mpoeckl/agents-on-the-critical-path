@@ -118,6 +118,8 @@ if args[:3] == ["stack", "group", "show"]:
         if query == "provisioningState":
             print("Succeeded" if Path(os.environ["AZ_STACK_CREATED"]).exists()
                   else os.environ["AZ_STACK_STATE"])
+        elif query == "deploymentId" and os.environ.get("AZ_STACK_FAILURE_REPORT"):
+            print("/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Resources/deployments/test")
         elif query == "resources[].id":
             print(os.environ["AZ_STACK_RESOURCE_IDS"])
         elif query:
@@ -140,6 +142,8 @@ elif args[:3] == ["stack", "group", "create"]:
         encoding="utf-8",
     )
     if os.environ["AZ_STACK_CREATE_FAIL"] == "true":
+        if os.environ.get("AZ_STACK_FAILURE_REPORT"):
+            Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
         raise SystemExit(1)
     Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
 elif args[:3] == ["stack", "group", "delete"]:
@@ -247,6 +251,8 @@ elif args[:3] == ["vm", "extension", "delete"]:
     Path(os.environ["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
 elif args[:2] == ["vm", "run-command"]:
     print(json.dumps({"value": [{"message": os.environ["AZ_VM_MESSAGE"]}]}))
+elif args[:4] == ["deployment", "operation", "group", "list"]:
+    print(os.environ.get("AZ_FAILED_OPERATIONS", "[]"))
 elif args[:3] == ["deployment", "group", "show"]:
     deployments = json.loads(os.environ["AZ_GROUP_DEPLOYMENTS"])
     print(json.dumps(deployments.get(option("--name"), {})))
@@ -651,6 +657,28 @@ def test_tier_b_up_failure_disables_secret_through_management_plane(tmp_path: Pa
     assert (
         "Disabled resource: Microsoft.KeyVault/vaults/secrets tierb-r1a2b3c-admin" in result.stdout
     )
+
+
+def test_tier_b_submit_failure_reports_operations_once(tmp_path: Path) -> None:
+    env = _environment(tmp_path, stack_create_fail=True)
+    env["AZ_STACK_FAILURE_REPORT"] = "true"
+    env["AZ_FAILED_OPERATIONS"] = json.dumps(
+        [
+            {
+                "properties": {
+                    "provisioningState": "Failed",
+                    "targetResource": {"resourceType": "Example/type", "resourceName": "item"},
+                    "statusCode": "BadRequest",
+                    "statusMessage": {"error": {"code": "SkuNotAvailable", "message": "failed"}},
+                }
+            }
+        ]
+    )
+    result = _run(f"tier-b-up {RUN}", env)
+    assert result.returncode == 1
+    assert result.stdout.count("| Resource type | Name | Status | Code | Message |") == 1
+    assert result.stdout.count("SkuNotAvailable") == 1
+    assert "Tier B stack state:" in result.stdout
 
 
 def _mock_host_wait(tmp_path: Path) -> None:
