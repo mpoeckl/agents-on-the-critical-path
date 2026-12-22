@@ -588,6 +588,9 @@ def test_failed_provisioning_never_deploys_workers(
                 "properties": {
                     "status": "Running",
                     "startTime": "2026-12-22T00:00:00Z",
+                    "template": {
+                        "containers": [{"image": "registry.example.test/provision:current"}]
+                    },
                 },
             }
         ]
@@ -618,6 +621,9 @@ def test_release_reuses_running_provisioning_execution(
                 "properties": {
                     "status": "Running",
                     "startTime": "2026-12-22T00:00:00Z",
+                    "template": {
+                        "containers": [{"image": "registry.example.test/provision:current"}]
+                    },
                 },
             }
         ]
@@ -632,3 +638,31 @@ def test_release_reuses_running_provisioning_execution(
     assert "containerapp job execution show" in commands
     assert "--job-execution-name execution-running" in commands
     assert "containerapp job start" not in commands
+
+
+def test_release_waits_for_different_image_before_starting_provisioning(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, log = fake_az
+    _release_stub(tmp_path, env)
+    env["AZ_EXECUTION_LIST"] = json.dumps(
+        [
+            {
+                "name": "execution-old",
+                "properties": {
+                    "status": "Running",
+                    "template": {"containers": [{"image": "registry.example.test/provision:old"}]},
+                },
+            }
+        ]
+    )
+    env["AZ_EXECUTION_SEQUENCE"] = "Running,Succeeded,Succeeded"
+    env["CP_WAIT_INTERVAL"] = "0"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8")
+    assert commands.count("containerapp job start") == 1
+    assert commands.index("--job-execution-name execution-old") < commands.index(
+        "containerapp job start"
+    )
+    assert "--job-execution-name execution-1" in commands

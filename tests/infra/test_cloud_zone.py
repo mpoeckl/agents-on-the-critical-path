@@ -681,7 +681,9 @@ case "$1 $2 $3" in
   "containerapp job show")
     probe_query="{id: id, container: properties.template.containers"
     probe_query+="[?name=='site-probe'] | [0]}"
-    if [ "$query" = "$probe_query" ]; then
+    if [ "$query" = 'properties.template.containers[0].image' ]; then
+      printf '%s\\n' "${AZ_PROVISIONING_IMAGE:-registry.example.test/provision:current}"
+    elif [ "$query" = "$probe_query" ]; then
       if [ -n "${AZ_SITE_PROBE_DEFINITION:-}" ]; then
         printf '%s\\n' "$AZ_SITE_PROBE_DEFINITION"
       else

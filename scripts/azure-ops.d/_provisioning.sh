@@ -9,14 +9,38 @@ CP_PROVISIONING_LINE='^(database: (created|present)|migrations: [0-9]+ applied|u
 CP_EXECUTION_PATTERN='^[a-z0-9][a-z0-9-]{0,62}$'
 
 cp_provisioning_start_or_reuse() {
-  local job="$1" executions execution
+  local job="$1" executions execution image entry execution_image matching="" wait_status=0
+  image="$(az containerapp job show --name "$job" --resource-group "$RG_CLOUD" \
+    --query 'properties.template.containers[0].image' -o tsv --only-show-errors)" || return 1
+  [ -n "$image" ] && [ "$image" != None ] || {
+    echo "The provisioning job image is unavailable." >&2
+    return 1
+  }
   executions="$(az containerapp job execution list --name "$job" --resource-group "$RG_CLOUD" \
     -o json --only-show-errors)" || return 1
-  execution="$(jq -r '(if type == "array" then . else (.value // []) end)
+  executions="$(jq -c '(if type == "array" then . else (.value // []) end)
     | [.[] | select((.properties.status // "" | ascii_downcase) == "running"
         or (.properties.status // "" | ascii_downcase) == "processing")]
-    | sort_by(.properties.startTime // "") | last | .name // empty' <<<"$executions")" ||
+    | sort_by(.properties.startTime // "") | .[]' <<<"$executions")" ||
     return 1
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    execution="$(jq -r '.name // empty' <<<"$entry")" || return 1
+    [[ "$execution" =~ $CP_EXECUTION_PATTERN ]] || {
+      echo "The provisioning job did not return an execution." >&2
+      return 1
+    }
+    execution_image="$(jq -r '.properties.template.containers[0].image // empty' <<<"$entry")" ||
+      return 1
+    if [ "$execution_image" = "$image" ]; then
+      matching="$execution"
+    else
+      wait_status=0
+      cp_provisioning_wait_execution "$job" "$execution" >&2 || wait_status=$?
+      [ "$wait_status" -eq 0 ] || return "$wait_status"
+    fi
+  done <<<"$executions"
+  execution="$matching"
   if [ -z "$execution" ]; then
     execution="$(az containerapp job start --name "$job" --resource-group "$RG_CLOUD" \
       --query name -o tsv --only-show-errors)" || return 1

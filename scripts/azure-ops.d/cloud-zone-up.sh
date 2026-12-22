@@ -278,7 +278,14 @@ main() {
     provisioning_log="$CP_PARTNER_TEMP_DIR/provisioning.log"
     cp_provisioning_extension ||
       echo "The Container Apps CLI extension is unavailable; provisioning lines may be missing."
-    execution="$(cp_provisioning_start_or_reuse "$job")" || return 1
+    wait_status=0
+    execution="$(cp_provisioning_start_or_reuse "$job")" || wait_status=$?
+    if [ "$wait_status" -ne 0 ]; then
+      case "$wait_status" in
+        4|75) return "$wait_status" ;;
+        *) return 1 ;;
+      esac
+    fi
     # The log of the job's replica is read while it runs; it is gone soon after the replica ends.
     follower=""
     if [ -n "${CP_PROVISIONING_EXTENSION_DIR:-}" ]; then
