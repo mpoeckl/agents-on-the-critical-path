@@ -89,9 +89,8 @@ run_node_script() {
   # Run Command runs a script without an interpreter line with /bin/sh, which refuses
   # `set -o pipefail`, so every script starts with the bash interpreter line.
   printf '#!/usr/bin/env bash\n%s\n' "$script" >"$REMOTE_BOOTSTRAP"
-  response="$(timeout "$limit" az vm run-command invoke --resource-group "$RG_SITE" \
-    --name "$(site_node_name)" --command-id RunShellScript \
-    --scripts "@$REMOTE_BOOTSTRAP" --output json --only-show-errors 2>/dev/null)" || return 1
+  response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$limit" cp_vm_run_command \
+    "$RG_SITE" "$(site_node_name)" incident-drill "@$REMOTE_BOOTSTRAP")" || return $?
   jq -er '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |

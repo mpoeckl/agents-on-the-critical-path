@@ -52,8 +52,8 @@ foreach ($category in $categories.Keys) {
 }
 POWERSHELL
 )"
-  response="$(tier_b_timed_az 300 vm run-command invoke --resource-group "$RG_SITE" --name "$vm_name" \
-    --command-id RunPowerShellScript --scripts "$script" -o json --only-show-errors 2>/dev/null)" || {
+  response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS=300 cp_vm_run_command \
+    "$RG_SITE" "$vm_name" tier-b-status "$script" --command-id RunPowerShellScript 2>/dev/null)" || {
     echo "Log progress: unavailable"
     echo "Errors in logs: no"
     return 0

@@ -704,9 +704,10 @@ cp_vm_run_command() {
   shift 4
   local run_command hash resource existing_hash state wait_status=0 response status=0 reuse=false
   local output error exit_code location provisioning message
+  local command_id="RunShellScript"
   local timeout="${CP_VM_RUN_COMMAND_TIMEOUT_SECONDS:-86400}"
   local CP_VM_RUN_COMMAND_RESOURCE=""
-  local -a parameters=() protected_parameters=() create_args
+  local -a parameters=() protected_parameters=() create_args hash_input
   while (($#)); do
     case "$1" in
       --parameters)
@@ -722,6 +723,15 @@ cp_vm_run_command() {
           protected_parameters+=("$1")
           shift
         done
+        ;;
+      --command-id)
+        shift
+        (($#)) || {
+          echo "cp_vm_run_command requires a command ID." >&2
+          return 2
+        }
+        command_id="$1"
+        shift
         ;;
       *)
         echo "cp_vm_run_command received an invalid parameter option." >&2
@@ -757,7 +767,16 @@ cp_vm_run_command() {
       return 2
     }
   done
-  hash="$(printf '%s\0' "$script" "${parameters[@]}" |
+  [[ "$command_id" =~ ^Run(Shell|PowerShell)Script$ ]] || {
+    echo "cp_vm_run_command received an invalid command ID." >&2
+    return 2
+  }
+  if [ "$command_id" = RunShellScript ]; then
+    hash_input=("$script" "${parameters[@]}")
+  else
+    hash_input=("$script" "command-id=$command_id" "${parameters[@]}")
+  fi
+  hash="$(printf '%s\0' "${hash_input[@]}" |
     python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')" ||
     return 1
   run_command="cp-$operation"
@@ -809,6 +828,7 @@ cp_vm_run_command() {
       --run-command-name "$run_command" --location "$location" --async-execution true
       --timeout-in-seconds "$timeout"
       --script "$script" --tags "cp-script-hash=$hash" --only-show-errors -o none)
+    [ "$command_id" = RunShellScript ] || create_args+=(--command-id "$command_id")
     [ "${#parameters[@]}" -eq 0 ] || create_args+=(--parameters "${parameters[@]}")
     [ "${#protected_parameters[@]}" -eq 0 ] ||
       create_args+=(--protected-parameters "${protected_parameters[@]}")
@@ -844,7 +864,7 @@ cp_vm_run_command() {
     cp_vm_run_command_failure "$error" "${protected_parameters[@]}"
     return 1
   fi
-  printf -v message 'Enable succeeded: \n[stdout]\n%s\n[stderr]\n%s' "$output" "$error"
+  printf -v message 'Enable succeeded: \n[stdout]\n%s\n\n[stderr]\n%s' "$output" "$error"
   jq -cn --arg message "$message" \
     '{value:[{code:"ProvisioningState/succeeded",message:$message}]}'
 }
@@ -1331,7 +1351,7 @@ cp_release_read() (
   # A build machine that has just started can fail the first read (for example while its
   # managed identity endpoint is not ready yet), so a failed or invalid read is repeated up to
   # CP_RELEASE_READ_ATTEMPTS times, CP_RELEASE_READ_PAUSE seconds apart, within the deadline.
-  local root attempt=1 problem read_status
+  local root attempt=1 problem read_status remaining
   local attempts="${CP_RELEASE_READ_ATTEMPTS:-3}" pause="${CP_RELEASE_READ_PAUSE:-30}"
   [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=3
   [[ "$pause" =~ ^[0-9]+$ ]] || pause=30
@@ -1340,11 +1360,13 @@ cp_release_read() (
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   while :; do
     summary=""
-    if response="$(run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" \
-      --name "$machine" --command-id RunShellScript \
-      --scripts "@$root/scripts/build/read-summary.sh" \
-      --parameters "arg1=$registry" "arg2=$version" "arg3=$client_id" "arg4=$kind" \
-      --output json --only-show-errors 2>/dev/null)"; then
+    remaining="$(cp_remaining)"
+    if (( remaining > 86400 )); then remaining=86400; fi
+    if (( remaining > 0 )) &&
+      response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$remaining" cp_vm_run_command \
+        "$RG_PLATFORM" "$machine" "release-summary-$kind" \
+        "@$root/scripts/build/read-summary.sh" \
+        --parameters "arg1=$registry" "arg2=$version" "arg3=$client_id" "arg4=$kind")"; then
       summary="$(jq -er '
         .value | select(type == "array" and length == 1) | .[0] |
         select(.code == "ProvisioningState/succeeded") | .message | strings |
@@ -1356,6 +1378,7 @@ cp_release_read() (
       read_status=$?
       response=""
       problem="The release summary could not be read on the build machine."
+      (( remaining > 0 )) || read_status=75
       if (( read_status >= 128 )); then
         attempts=$attempt
       fi

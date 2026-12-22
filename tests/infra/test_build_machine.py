@@ -442,11 +442,23 @@ elif args[:2] == ["vm", "start"] and os.environ.get("REGISTRY_START_FAIL"):
     sys.exit(1)
 elif args[:2] == ["vm", "deallocate"] and os.environ.get("REGISTRY_CLEANUP_FAIL"):
     sys.exit(1)
-elif args[:3] == ["vm", "run-command", "invoke"]:
-    print(json.dumps({"value": [{"code": "ProvisioningState/succeeded",
-        "message": os.environ.get("REGISTRY_GUEST", "Enable succeeded: \\n[stdout]\\n"
-            "resolve-login-server private\\nresolve-data-endpoint private\\n"
-            "authenticate ok\\ncatalogue 120 repositories\\n\\n[stderr]\\n")}]}))
+elif args[:3] == ["vm", "run-command", "show"]:
+    calls = [json.loads(line) for line in open(os.environ["REGISTRY_LOG"], encoding="utf-8")]
+    created = next((call for call in calls if call[:3] == ["vm", "run-command", "create"]), None)
+    if created is None:
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+        sys.exit(1)
+    output = os.environ.get("REGISTRY_GUEST",
+        "resolve-login-server private\\nresolve-data-endpoint private\\n"
+        "authenticate ok\\ncatalogue 120 repositories\\n")
+    print(json.dumps({"tags": {
+        "cp-script-hash": created[created.index("--tags") + 1].split("=", 1)[1]},
+        "properties": {"provisioningState": "Succeeded", "instanceView": {
+            "executionState": "Succeeded", "exitCode": 0, "output": output, "error": ""}}}))
+elif args[:3] == ["vm", "run-command", "create"]:
+    print("{}")
+elif args[:3] == ["vm", "run-command", "delete"]:
+    print("{}")
 """,
         encoding="utf-8",
     )
@@ -494,7 +506,7 @@ def test_registry_check_machine_lifecycle_and_parameters(
         assert any(call[:2] == ["vm", action] for call in calls) is (
             state == "PowerState/deallocated"
         )
-    command = next(call for call in calls if call[:3] == ["vm", "run-command", "invoke"])
+    command = next(call for call in calls if call[:3] == ["vm", "run-command", "create"])
     index = command.index("--parameters")
     assert command[index + 1 : index + 5] == [
         "arg1=example.azurecr.io",
@@ -578,7 +590,7 @@ def test_registry_check_cleans_up_and_rejects_bad_guest_output(
 ) -> None:
     env, log = registry_az
     if failure == "guest":
-        env["REGISTRY_GUEST"] = "[stdout]\\nresolve-login-server private\\n[stderr]\\n"
+        env["REGISTRY_GUEST"] = "resolve-login-server private\\n"
     else:
         env[f"REGISTRY_{failure.upper()}_FAIL"] = "1"
     result = run_azure("registry-check", env)
@@ -599,7 +611,7 @@ def test_registry_check_reports_each_guest_prefix(
         "authenticate ok",
         "catalogue 120 repositories",
     ]
-    env["REGISTRY_GUEST"] = "[stdout]\n" + "\n".join(lines[:passed]) + "\n[stderr]\n"
+    env["REGISTRY_GUEST"] = "\n".join(lines[:passed]) + "\n"
     result = run_azure("registry-check", env)
     assert (result.returncode == 0) is (passed == 4), result.stdout + result.stderr
     for index, (check, success) in enumerate(
@@ -640,7 +652,7 @@ def test_registry_check_rejects_noncanonical_guest_lines(
     registry_az: tuple[dict[str, str], Path], guest: str
 ) -> None:
     env, log = registry_az
-    env["REGISTRY_GUEST"] = "[stdout]\n" + guest + "\n[stderr]\n"
+    env["REGISTRY_GUEST"] = guest + "\n"
     result = run_azure("registry-check", env)
     output = result.stdout + result.stderr
     assert result.returncode == 1, output

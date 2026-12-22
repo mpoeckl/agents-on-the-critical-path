@@ -14,9 +14,8 @@ ADMISSION_POLICY_GENERATION=""
 
 admission_probe() {
   local response message
-  response="$(az vm run-command invoke --resource-group "$RG_SITE" --name "$(site_node_name)" \
-    --command-id RunShellScript --scripts "@$ADMISSION_PROBE_SCRIPT" \
-    --output json --only-show-errors 2>/dev/null)" || return 1
+  response="$(cp_vm_run_command "$RG_SITE" "$(site_node_name)" release-admission-probe \
+    "@$ADMISSION_PROBE_SCRIPT")" || return $?
   message="$(jq -er '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |

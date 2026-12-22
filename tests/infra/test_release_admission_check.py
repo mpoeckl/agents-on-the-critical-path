@@ -289,9 +289,21 @@ def _command_environment(
                         if item["name"] == "release-release-check":
                             item["complianceState"] = "Non-compliant"
                 print(json.dumps(configs))
-            elif args[:3] == ["vm", "run-command", "invoke"]:
-                script = args[args.index("--scripts") + 1]
-                if script.endswith("release_admission_check.sh"):
+            elif args[:3] == ["vm", "run-command", "show"]:
+                command = state.get("run_command")
+                if command is None:
+                    print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+                    raise SystemExit(1)
+                print(json.dumps({
+                    "tags": {"cp-script-hash": command["hash"]},
+                    "properties": {"provisioningState": "Succeeded", "instanceView": {
+                        "executionState": "Succeeded", "exitCode": 0,
+                        "output": command["output"], "error": "",
+                    }},
+                }))
+            elif args[:3] == ["vm", "run-command", "create"]:
+                run_name = args[args.index("--run-command-name") + 1]
+                if run_name == "cp-release-admission-probe":
                     overrides = state["updates"][-1] if state["updates"] else {}
                     tag = overrides.get("release-check", {}).get("tag")
                     mode = os.environ.get("AZ_FAILURE_MODE", "")
@@ -325,10 +337,14 @@ def _command_environment(
                     stdout = json.dumps(payload, separators=(",", ":"))
                 else:
                     stdout = json.dumps(json.loads(os.environ["AZ_SUMMARY"]), separators=(",", ":"))
-                print(json.dumps({"value": [{
-                    "code": "ProvisioningState/succeeded",
-                    "message": "Enable succeeded: \\n[stdout]\\n" + stdout + "\\n\\n[stderr]\\n",
-                }]}))
+                state["run_command"] = {
+                    "hash": args[args.index("--tags") + 1].split("=", 1)[1],
+                    "output": stdout,
+                }
+                state_path.write_text(json.dumps(state))
+            elif args[:3] == ["vm", "run-command", "delete"]:
+                state.pop("run_command", None)
+                state_path.write_text(json.dumps(state))
             elif args[:3] == ["stack", "group", "create"]:
                 parameter_arg = next(arg for arg in args if arg.startswith("@"))
                 parameters = json.loads(Path(parameter_arg[1:]).read_text())
@@ -361,6 +377,8 @@ def _command_environment(
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
+        "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+        "CP_WAIT_INTERVAL": "0",
         "AZ_STATE": str(state_path),
         "AZ_LOG": str(log_path),
         "AZ_CONFIGS": json.dumps(configurations),

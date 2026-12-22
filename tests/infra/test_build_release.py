@@ -1144,6 +1144,49 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
             elif args[:3] == ["vm", "run-command", "delete"]:
                 name = args[args.index("--run-command-name") + 1]
                 Path(os.environ["AZ_COMMAND_LOG"] + "." + name).unlink(missing_ok=True)
+            elif args[:3] == ["vm", "run-command", "create"] and args[
+                args.index("--run-command-name") + 1
+            ].startswith("cp-release-summary-"):
+                name = args[args.index("--run-command-name") + 1]
+                calls = [
+                    json.loads(line)
+                    for line in Path(os.environ["AZ_COMMAND_LOG"]).read_text().splitlines()
+                ]
+                index = sum(
+                    call[:3] == ["vm", "run-command", "create"]
+                    and call[call.index("--run-command-name") + 1].startswith(
+                        "cp-release-summary-"
+                    )
+                    for call in calls
+                ) - 1
+                responses = json.loads(os.environ["AZ_RELEASE_RESPONSES"])
+                response = responses[min(index, len(responses) - 1)]
+                try:
+                    old_response = json.loads(response.get("output", ""))
+                    message = old_response["value"][0]["message"]
+                    output = message.split("[stdout]\\n", 1)[1].split("\\n[stderr]\\n", 1)[0]
+                    error = message.split("[stderr]\\n", 1)[1]
+                except (IndexError, KeyError, TypeError, json.JSONDecodeError):
+                    output = response.get("output", "")
+                    error = response.get("error", "")
+                exit_code = response.get("exit", 0)
+                resource = {
+                    "tags": {
+                        "cp-script-hash": args[args.index("--tags") + 1].split("=", 1)[1]
+                    },
+                    "properties": {
+                        "provisioningState": "Succeeded",
+                        "instanceView": {
+                            "executionState": "Succeeded" if exit_code == 0 else "Failed",
+                            "exitCode": exit_code,
+                            "output": output,
+                            "error": error,
+                        },
+                    },
+                }
+                Path(os.environ["AZ_COMMAND_LOG"] + "." + name).write_text(
+                    json.dumps(resource), encoding="utf-8"
+                )
             elif args[:3] == ["vm", "run-command", "create"]:
                 name = args[args.index("--run-command-name") + 1]
                 if name == "cp-build-tools":
@@ -1215,6 +1258,9 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                             markers.append("BUILD_COMMIT " + summary["commit"][:12])
                         stdout += "\\n" + "\\n".join(markers)
                 response = {
+                    "tags": {
+                        "cp-script-hash": args[args.index("--tags") + 1].split("=", 1)[1]
+                    },
                     "properties": {
                         "provisioningState": "Succeeded",
                         "instanceView": {
@@ -1228,19 +1274,6 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 Path(os.environ["AZ_COMMAND_LOG"] + "." + name).write_text(
                     json.dumps(response), encoding="utf-8"
                 )
-            elif args[:3] == ["vm", "run-command", "invoke"]:
-                script = args[args.index("--scripts") + 1]
-                if script.endswith("/scripts/build/read-summary.sh"):
-                    calls = [
-                        json.loads(line)
-                        for line in Path(os.environ["AZ_COMMAND_LOG"]).read_text().splitlines()
-                    ]
-                    index = sum(call[:3] == ["vm", "run-command", "invoke"] for call in calls) - 1
-                    responses = json.loads(os.environ["AZ_RELEASE_RESPONSES"])
-                    response = responses[min(index, len(responses) - 1)]
-                    print(response.get("output", ""))
-                    print(response.get("error", ""), file=sys.stderr)
-                    raise SystemExit(response.get("exit", 0))
             else:
                 raise SystemExit("unexpected fake az call: " + " ".join(args))
             """
@@ -1253,6 +1286,8 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
         "AZ_COMMAND_LOG": str(log),
         "AZURE_RESOURCE_GROUP": "rg-platform",
         "AZURE_LOCATION": "swedencentral",
+        "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+        "CP_WAIT_INTERVAL": "0",
         "GITHUB_SHA": COMMIT,
         "GITHUB_RUN_NUMBER": "42",
         "GITHUB_SERVER_URL": "https://github.com",
@@ -1348,7 +1383,7 @@ def test_release_read_retries_invalid_then_prints_summary_and_cleans_up(
     assert result.returncode == 0, result.stderr
     assert result.stdout == summary + "\n"
     assert result.stderr == ""
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 2
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 2
     assert _count_calls(calls, ["vm", "start"]) == 1
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
 
@@ -1371,7 +1406,7 @@ def test_release_read_reports_final_invalid_response_shape_and_errors(
         "Release summary read attempts: 3.",
     ]
     assert marker not in result.stdout + result.stderr
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 3
     assert _count_calls(calls, ["vm", "start"]) == 1
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
 
@@ -1412,7 +1447,7 @@ def test_release_read_masks_and_limits_final_error_lines(
     assert all(
         value not in result.stderr for value in (token, long_value, identifier, registry_name)
     )
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 3
 
 
 @pytest.mark.parametrize("marker", ["untrusted-output-marker", "untrusted[stderr]marker"])
@@ -1429,7 +1464,7 @@ def test_release_read_without_stderr_prints_no_error_lines(
     assert len(result.stderr.splitlines()) == 2
     assert result.stderr.splitlines()[1].startswith("Run command status: ")
     assert marker not in result.stderr
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 1
 
 
 def test_release_read_masks_value_crossing_line_limit(
@@ -1458,7 +1493,7 @@ def test_release_read_reports_failed_run_command_without_shape(
         "Release summary read attempts: 3.",
     ]
     assert marker not in result.stdout + result.stderr
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 3
 
 
 @pytest.mark.parametrize("exit_status", [137, 143])
@@ -1470,7 +1505,7 @@ def test_release_read_does_not_retry_signal_terminated_command(
     assert result.stderr.splitlines() == [
         "The release summary could not be read on the build machine."
     ]
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 1
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
     assert not Path(release_read_environment["SLEEP_LOG"]).exists()
 
@@ -1484,7 +1519,7 @@ def test_release_read_reports_attempts_when_later_read_is_interrupted(
         "The release summary could not be read on the build machine.",
         "Release summary read attempts: 2.",
     ]
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 2
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 2
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
 
 
@@ -1500,7 +1535,7 @@ def test_release_read_stops_before_pause_exceeds_deadline(
         "The build machine returned an invalid release summary.",
         "Run command status: ProvisioningState/succeeded; output lines: 0; error output lines: 0.",
     ]
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 1
     assert not Path(release_read_environment["SLEEP_LOG"]).exists()
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
 
@@ -1519,7 +1554,7 @@ def test_release_read_invalid_settings_fall_back_to_defaults(
     )
     assert result.returncode != 0
     assert result.stderr.endswith("Release summary read attempts: 3.\n")
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 3
     assert Path(release_read_environment["SLEEP_LOG"]).read_text(encoding="utf-8").splitlines() == [
         "30",
         "30",
@@ -1545,7 +1580,7 @@ def test_release_read_reports_non_json_or_missing_status_shape(
         "The build machine returned an invalid release summary.",
         shape,
     ]
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 1
 
 
 def test_build_release_command_starts_and_deallocates_only_deallocated_machine(

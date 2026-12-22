@@ -60,6 +60,8 @@ def _environment(tmp_path: Path, az_script: str) -> dict[str, str]:
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "westeurope",
         "CP_STALL_SECONDS": "3",
+        "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+        "CP_WAIT_INTERVAL": "0",
     }
 
 
@@ -252,13 +254,36 @@ elif args[:2] == ["account", "show"]:
     output("sub")
 elif args[:2] == ["vm", "get-instance-view"]:
     output("PowerState/running")
-elif args[:2] == ["vm", "run-command"] and args[2:3] == ["invoke"]:
-    if os.environ.get("SITE_FAIL") == "release":
-        output({"value": []})
+elif args[:3] == ["vm", "run-command", "show"]:
+    command = state.get("managed_run_command")
+    if command is None:
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+        raise SystemExit(1)
+    output({
+        "tags": {"cp-script-hash": command["hash"]},
+        "properties": {"provisioningState": "Succeeded", "instanceView": {
+            "executionState": "Succeeded", "exitCode": 0,
+            "output": command["output"], "error": "",
+        }},
+    })
+elif args[:3] == ["vm", "run-command", "create"]:
+    run_name = option("--run-command-name")
+    if run_name == "cp-release-signature-probe":
+        guest_output = json.dumps(json.loads(os.environ["SITE_RELEASE_JSON"]))
+    elif run_name == "cp-tier-b-status":
+        guest_output = ""
+    elif os.environ.get("SITE_FAIL") == "release":
+        guest_output = ""
     else:
-        release = json.loads(os.environ["SITE_RELEASE_JSON"])
-        message = "[stdout]\\n" + json.dumps(release) + "\\n\\n[stderr]\\n"
-        output({"value": [{"code": "ProvisioningState/succeeded", "message": message}]})
+        guest_output = json.dumps(json.loads(os.environ["SITE_RELEASE_JSON"]))
+    state["managed_run_command"] = {
+        "hash": option("--tags").split("=", 1)[1],
+        "output": guest_output,
+    }
+    save()
+elif args[:3] == ["vm", "run-command", "delete"]:
+    state.pop("managed_run_command", None)
+    save()
 elif args[:3] == ["stack", "group", "create"]:
     if os.environ.get("FAIL_ON_POLICY_EXTENSION") and Path(os.environ["POLICY_EXTENSION"]).exists():
         raise SystemExit(8)

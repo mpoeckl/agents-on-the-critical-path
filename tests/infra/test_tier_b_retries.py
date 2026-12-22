@@ -374,7 +374,7 @@ def test_stack_read_failures_report_only_sanitised_codes(
 @pytest.mark.parametrize(
     "command",
     [
-        "az vm run-command invoke",
+        "az vm run-command create",
         "az rest --method post",
         "az rest --method get --method post",
         "az resource delete",

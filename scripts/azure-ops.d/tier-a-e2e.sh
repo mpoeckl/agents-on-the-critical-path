@@ -28,24 +28,11 @@ new_run_id() {
 # Run Command runs a script without an interpreter line with /bin/sh, which refuses
 # `set -o pipefail`, so every script starts with the bash interpreter line.
 run_node_script() {
-  local script="$1" response status=0 code
+  local script="$1" response limit="${NODE_TIMEOUT:-1200}"
   REMOTE_BOOTSTRAP="$TEMP_DIR/run-command.sh"
   printf '#!/usr/bin/env bash\n%s\n' "$script" >"$REMOTE_BOOTSTRAP"
-  response="$(timeout "${NODE_TIMEOUT:-1200}" az vm run-command invoke --resource-group "$RG_SITE" \
-    --name "$(site_node_name)" --command-id RunShellScript \
-    --scripts "@$REMOTE_BOOTSTRAP" --output json --only-show-errors \
-    2>"$TEMP_DIR/run-command.err")" || status=$?
-  if [ "$status" -ne 0 ]; then
-    code=timed-out
-    if [ "$status" -ne 124 ]; then
-      code="$(grep -oE '\([A-Za-z]+\)|Code: [A-Za-z]+' "$TEMP_DIR/run-command.err" 2>/dev/null |
-        head -n 1 | sed -E 's/^Code: //; s/[()]//g' || true)"
-    fi
-    rm -f "$TEMP_DIR/run-command.err"
-    printf 'Run Command on the site node failed (%s).\n' "${code:-unknown}" >&2
-    return 1
-  fi
-  rm -f "$TEMP_DIR/run-command.err"
+  response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$limit" cp_vm_run_command \
+    "$RG_SITE" "$(site_node_name)" tier-a-e2e "@$REMOTE_BOOTSTRAP")" || return $?
   jq -er '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |

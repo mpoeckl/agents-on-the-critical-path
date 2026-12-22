@@ -293,9 +293,21 @@ elif args[:3] == ["k8s-configuration", "flux", "list"]:
             if item["name"] == "release-release-check":
                 item["complianceState"] = "Non-compliant"
     print(json.dumps(configs))
-elif args[:3] == ["vm", "run-command", "invoke"]:
-    script = args[args.index("--scripts") + 1]
-    if script.endswith("release_signature_check.sh"):
+elif args[:3] == ["vm", "run-command", "show"]:
+    command = state.get("run_command")
+    if command is None:
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+        raise SystemExit(1)
+    print(json.dumps({{
+        "tags": {{"cp-script-hash": command["hash"]}},
+        "properties": {{"provisioningState": "Succeeded", "instanceView": {{
+            "executionState": "Succeeded", "exitCode": 0,
+            "output": command["output"], "error": "",
+        }}}},
+    }}))
+elif args[:3] == ["vm", "run-command", "create"]:
+    run_name = args[args.index("--run-command-name") + 1]
+    if run_name == "cp-release-signature-probe":
         state["probes"] += 1
         invalid_phase = len(state["updates"]) == 1
         not_ready = invalid_phase or (
@@ -323,17 +335,14 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
         stdout = json.dumps(payload, separators=(",", ":"))
     else:
         stdout = json.dumps(json.loads(os.environ["AZ_SUMMARY"]), separators=(",", ":"))
-    response = {{
-        "value": [{{
-            "code": "ProvisioningState/succeeded",
-            "message": (
-                "Enable succeeded: \\n[stdout]\\n"
-                + stdout
-                + "\\n\\n[stderr]\\n"
-            ),
-        }}]
+    state["run_command"] = {{
+        "hash": args[args.index("--tags") + 1].split("=", 1)[1],
+        "output": stdout,
     }}
-    print(json.dumps(response))
+    state_file.write_text(json.dumps(state))
+elif args[:3] == ["vm", "run-command", "delete"]:
+    state.pop("run_command", None)
+    state_file.write_text(json.dumps(state))
 elif args[:3] == ["stack", "group", "create"]:
     parameter_arg = next(arg for arg in args if arg.startswith("@"))
     parameters = json.loads(Path(parameter_arg[1:]).read_text())
@@ -365,6 +374,8 @@ else:
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
+        "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+        "CP_WAIT_INTERVAL": "0",
         "AZ_STACK_STATE": stack_state,
         "AZ_MARKER_INVALID": "1" if marker_invalid else "0",
         "AZ_INITIAL_UNREADY": "1" if initial_unready else "0",

@@ -121,7 +121,7 @@ cp_vm_run_command rg-test vm-test operation 'echo hello' \
         assert int((tmp_path / "new-count").read_text(encoding="utf-8")) == 3
     if expected == 0:
         message = json.loads(result.stdout)["value"][0]["message"]
-        assert message == "Enable succeeded: \n[stdout]\nhello\n[stderr]\n"
+        assert message == "Enable succeeded: \n[stdout]\nhello\n\n[stderr]\n"
     if mode == "failure":
         assert "GuestFailed" in result.stderr
         assert "<redacted>" in result.stderr and "<id>" in result.stderr

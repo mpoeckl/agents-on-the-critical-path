@@ -471,9 +471,26 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                     "/subscriptions/sub/resourceGroups/rg-site/providers/"
                     "Microsoft.Kubernetes/connectedClusters/arc-cp-r1a2b3c"
                 )
-            elif args[:3] == ["vm", "run-command", "invoke"]:
-                message = "Enable succeeded: \\n[stdout]\\nnode lines\\n[stderr]\\n"
-                print(json.dumps({"value": [{"message": message}]}))
+            elif args[:3] == ["vm", "run-command", "show"]:
+                state_path = Path(os.environ["AZ_RUN_COMMAND_STATE"])
+                if not state_path.exists():
+                    print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+                    raise SystemExit(1)
+                command = json.loads(state_path.read_text())
+                print(json.dumps({
+                    "tags": {"cp-script-hash": command["hash"]},
+                    "properties": {"provisioningState": "Succeeded", "instanceView": {
+                        "executionState": "Succeeded", "exitCode": 0,
+                        "output": command["output"], "error": "",
+                    }},
+                }))
+            elif args[:3] == ["vm", "run-command", "create"]:
+                Path(os.environ["AZ_RUN_COMMAND_STATE"]).write_text(json.dumps({
+                    "hash": args[args.index("--tags") + 1].split("=", 1)[1],
+                    "output": "node lines",
+                }))
+            elif args[:3] == ["vm", "run-command", "delete"]:
+                Path(os.environ["AZ_RUN_COMMAND_STATE"]).unlink(missing_ok=True)
             elif args[:3] == ["stack", "group", "create"]:
                 pass
             else:
@@ -499,11 +516,14 @@ printf '{"parametersJson":"{}","templateSpecId":null}\\n'
     return os.environ | {
         "PATH": f"{fake_bin}:{ROOT / '.tools/bin'}:{os.environ['PATH']}",
         "AZ_LOG": str(log),
+        "AZ_RUN_COMMAND_STATE": str(tmp_path / "run-command.json"),
         "BICEP_LOG": str(bicep_log),
         "RELEASE_LOG": str(release_log),
         "AZ_REST_LOG": str(rest_log),
         "AZURE_RESOURCE_GROUP": "rg-site",
         "AZURE_LOCATION": "swedencentral",
+        "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+        "CP_WAIT_INTERVAL": "0",
         "CP_FIRST_BOOT_RENDERER": str(renderer),
         "AZ_RELEASE_CONFIGURATIONS": json.dumps(RELEASE_CONFIGURATIONS),
         "AZ_RESULT_RECORDS": json.dumps(

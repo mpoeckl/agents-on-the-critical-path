@@ -107,6 +107,8 @@ else:
         "PATH": f"{fakebin}:{os.environ['PATH']}",
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "westeurope",
+        "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+        "CP_WAIT_INTERVAL": "0",
     }
 
 
@@ -536,20 +538,36 @@ elif args[:3] == ["role", "assignment", "create"]:
 elif args[:3] == ["role", "assignment", "delete"]:
     state["assignments"].clear()
     save()
-elif args[:3] == ["vm", "run-command", "invoke"]:
-    if option("--command-id") == "RunShellScript":
-        state["submission_attempts"] += 1
-        save()
-        failures = int(os.environ.get("SUBMISSION_FAILURES", "0"))
-        status = 500 if os.environ.get("FAIL_SUBMISSION") == "1" or (
-            state["submission_attempts"] <= failures
-        ) else 202
-        body = json.dumps({"httpStatus":status,"messageId":"m1","status":"accepted"})
-        emit({"value":[{"code":"ProvisioningState/succeeded",
-          "message":"[stdout]\\n"+body+"\\n[stderr]\\n"}]})
-    else:
-        emit({"value":[{"code":"ProvisioningState/succeeded",
-          "message":"[stdout]\\n\\n[stderr]\\n"}]})
+elif args[:3] == ["vm", "run-command", "show"]:
+    command = state.get("managed_run_command")
+    if command is None:
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+        raise SystemExit(1)
+    emit({
+        "tags": {"cp-script-hash": command["hash"]},
+        "properties": {"provisioningState": "Succeeded", "instanceView": {
+            "executionState": command["state"], "exitCode": command["exit_code"],
+            "output": command["output"], "error": "",
+        }},
+    })
+elif args[:3] == ["vm", "run-command", "create"]:
+    state["submission_attempts"] += 1
+    save()
+    failures = int(os.environ.get("SUBMISSION_FAILURES", "0"))
+    status = 500 if os.environ.get("FAIL_SUBMISSION") == "1" or (
+        state["submission_attempts"] <= failures
+    ) else 202
+    body = json.dumps({"httpStatus":status,"messageId":"m1","status":"accepted"})
+    state["managed_run_command"] = {
+        "hash": option("--tags").split("=", 1)[1],
+        "state": "Succeeded",
+        "exit_code": 0,
+        "output": body if option("--command-id") != "RunPowerShellScript" else "",
+    }
+    save()
+elif args[:3] == ["vm", "run-command", "delete"]:
+    state.pop("managed_run_command", None)
+    save()
 elif args[:2] == ["resource", "list"]:
     emit([])
 elif args[:1] == ["rest"]:

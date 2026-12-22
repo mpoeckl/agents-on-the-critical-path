@@ -109,13 +109,13 @@ telemetry_node_probe() {
   TELEMETRY_REMOTE_SCRIPT="$(mktemp)"
   chmod 600 "$TELEMETRY_REMOTE_SCRIPT"
   # The interpreter line comes first: Run Command runs a script without one with /bin/sh.
-  printf '#!/usr/bin/env bash\nset -- %q %q %q\n' "$token" "$library" "$raw" \
+  printf '#!/usr/bin/env bash\nset -- "$arg1" "$arg2" "$arg3"\n' \
     >"$TELEMETRY_REMOTE_SCRIPT"
   cat "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/tier-a/telemetry_canary.sh" \
     >>"$TELEMETRY_REMOTE_SCRIPT"
-  response="$(az vm run-command invoke --resource-group "$RG_SITE" --name "$(site_node_name)" \
-    --command-id RunShellScript --scripts "@$TELEMETRY_REMOTE_SCRIPT" \
-    --output json --only-show-errors 2>/dev/null)" || return 1
+  response="$(cp_vm_run_command "$RG_SITE" "$(site_node_name)" telemetry-canary-probe \
+    "@$TELEMETRY_REMOTE_SCRIPT" --protected-parameters \
+    "arg1=$token" "arg2=$library" "arg3=$raw")" || return $?
   message="$(jq -er '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
