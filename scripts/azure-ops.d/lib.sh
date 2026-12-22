@@ -504,18 +504,21 @@ cp_wait_transient_error() {
   grep -Eiq 'TooManyRequests|Throttl(ed|ing)|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+429([^0-9]|$)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+5[0-9]{2}([^0-9]|$)|Conflict|OperationInProgress|connection (reset|aborted)|ConnectionResetError|remote end closed connection' <<<"$error"
 }
 
+cp_mask_text() {
+  sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g;
+    s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g;
+    s/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g;
+    s/[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/<email>/g;
+    s/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g;
+    s/[[:cntrl:]]/ /g'
+}
+
 cp_wait_error_message() {
   printf '%s\n' "$1" | awk '
     /^[[:space:]]*ERROR([[:space:]:]|$)/ { print; found = 1; exit }
     !first && /[^[:space:]]/ { first = $0 }
     END { if (!found && first) print first }
-  ' |
-    sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g;
-      s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g;
-      s/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g;
-      s/[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/<email>/g;
-      s/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g;
-      s/[[:cntrl:]]/ /g' | cut -c1-240
+  ' | cp_mask_text | cut -c1-240
 }
 
 # A probe prints its progress token and returns 0 when complete or 1 while pending.
@@ -603,6 +606,202 @@ cp_wait_progress() {
     fi
     cp_sleep "$delay"
   done
+}
+
+cp_vm_run_command_read() {
+  az vm run-command show --resource-group "$CP_VM_RUN_COMMAND_RESOURCE_GROUP" \
+    --vm-name "$CP_VM_RUN_COMMAND_VM" --run-command-name "$CP_VM_RUN_COMMAND_NAME" \
+    --expand instanceView -o json --only-show-errors
+}
+
+cp_vm_run_command_probe() {
+  local resource state
+  resource="$(cp_vm_run_command_read)" || return 1
+  state="$(jq -r '(.properties.instanceView.executionState // .instanceView.executionState //
+    .properties.provisioningState // "unknown") | strings' <<<"$resource")" || return 1
+  printf '%s\n' "$(jq -r '[.properties.provisioningState // "",
+    .properties.instanceView.executionState // .instanceView.executionState // "",
+    .properties.instanceView.exitCode // .instanceView.exitCode // "",
+    .properties.instanceView.startTime // .instanceView.startTime // "",
+    .properties.instanceView.endTime // .instanceView.endTime // ""] | @tsv' <<<"$resource")"
+  case "${state,,}" in
+    succeeded|failed|canceled|cancelled|timedout|timed_out|completed) return 0 ;;
+    running|pending) CP_WAIT_ACTIVE=true ;;
+  esac
+  return 1
+}
+
+cp_vm_run_command_mask() {
+  local text="$1" parameter secret
+  shift
+  for parameter in "$@"; do
+    secret="${parameter#*=}"
+    [ -z "$secret" ] || text="${text//"$secret"/<redacted>}"
+  done
+  printf '%s\n' "$text" | cp_mask_text
+}
+
+cp_vm_run_command_failure() {
+  local error="$1" code message
+  shift
+  code="$(cp_az_error_code "$error")"
+  printf 'Run Command %s failed (code %s).\n' "$CP_VM_RUN_COMMAND_NAME" "$code" >&2
+  message="$(cp_wait_error_message "$(cp_vm_run_command_mask "$error" "$@")")"
+  [ -z "$message" ] || printf '%s\n' "$message" >&2
+}
+
+cp_vm_run_command_delete() {
+  local resource_group="$1" vm="$2" name="$3" response status=0
+  shift 3
+  response="$(az vm run-command delete --resource-group "$resource_group" --vm-name "$vm" \
+    --run-command-name "$name" --yes --only-show-errors -o none 2>&1)" || status=$?
+  if (( status == 0 )) || cp_is_not_found "$response"; then
+    return 0
+  fi
+  if (( status != 4 && status != 75 )); then
+    cp_vm_run_command_failure "$response" "$@"
+    status=1
+  fi
+  return "$status"
+}
+
+cp_vm_run_command() {
+  [ "$#" -ge 4 ] || {
+    echo "cp_vm_run_command requires a resource group, VM, operation, and script." >&2
+    return 2
+  }
+  local resource_group="$1" vm="$2" operation="$3" script="$4"
+  shift 4
+  local run_command hash resource existing_hash state wait_status=0 response status=0 reuse=false
+  local output error exit_code location
+  local -a parameters=() protected_parameters=() create_args
+  while (($#)); do
+    case "$1" in
+      --parameters)
+        shift
+        while (($#)) && [[ "$1" != --* ]]; do
+          parameters+=("$1")
+          shift
+        done
+        ;;
+      --protected-parameters)
+        shift
+        while (($#)) && [[ "$1" != --* ]]; do
+          protected_parameters+=("$1")
+          shift
+        done
+        ;;
+      *)
+        echo "cp_vm_run_command received an invalid parameter option." >&2
+        return 2
+        ;;
+    esac
+  done
+  [[ "$resource_group" =~ ^[A-Za-z0-9_.()-]{1,90}$ &&
+     "$vm" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,63}$ &&
+     "$operation" =~ ^[a-z0-9][a-z0-9-]{0,56}$ && -n "$script" ]] || {
+    echo "cp_vm_run_command received an invalid resource group, VM, operation, or script." >&2
+    return 2
+  }
+  location="${AZURE_LOCATION:-${CP_LOCATION:-}}"
+  [[ "$location" =~ ^[a-z0-9]{3,30}$ ]] || {
+    echo "cp_vm_run_command requires a valid Azure location." >&2
+    return 2
+  }
+  if [[ "$script" == @* ]]; then
+    [ -f "${script#@}" ] || {
+      echo "cp_vm_run_command script file is unavailable." >&2
+      return 1
+    }
+    script="$(<"${script#@}")"
+  fi
+  for parameter in "${parameters[@]}" "${protected_parameters[@]}"; do
+    [[ "$parameter" =~ ^[A-Za-z][A-Za-z0-9_]*= ]] || {
+      echo "cp_vm_run_command parameters must be named." >&2
+      return 2
+    }
+  done
+  hash="$(printf '%s\0' "$script" "${parameters[@]}" |
+    python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')" ||
+    return 1
+  run_command="cp-$operation"
+  CP_VM_RUN_COMMAND_RESOURCE_GROUP="$resource_group"
+  CP_VM_RUN_COMMAND_VM="$vm"
+  CP_VM_RUN_COMMAND_NAME="$run_command"
+  if resource="$(cp_vm_run_command_read 2>&1)"; then
+    existing_hash="$(jq -r '.tags["cp-script-hash"] // empty' <<<"$resource")" || return 1
+    state="$(jq -r '(.properties.instanceView.executionState // .instanceView.executionState //
+      .properties.provisioningState // "unknown") | strings' <<<"$resource")" || return 1
+    case "${state,,}" in
+      running|pending)
+        if [ "$existing_hash" = "$hash" ]; then
+          reuse=true
+        else
+          cp_wait_progress "VM run command $run_command" \
+            "${CP_VM_RUN_COMMAND_STALL_SECONDS:-1200}" cp_vm_run_command_probe || wait_status=$?
+          [ "$wait_status" -eq 0 ] || return "$wait_status"
+          cp_vm_run_command_delete "$resource_group" "$vm" "$run_command" \
+            "${protected_parameters[@]}" || return $?
+        fi
+        ;;
+      succeeded|failed|canceled|cancelled|timedout|timed_out|completed)
+        cp_vm_run_command_delete "$resource_group" "$vm" "$run_command" \
+          "${protected_parameters[@]}" || return $?
+        ;;
+      *)
+        cp_vm_run_command_failure "ERROR: (InvalidRunCommandState) $state" \
+          "${protected_parameters[@]}"
+        return 1
+        ;;
+    esac
+  elif cp_is_not_found "$resource"; then
+    status=0
+  else
+    cp_vm_run_command_failure "$resource" "${protected_parameters[@]}"
+    return 1
+  fi
+
+  if [ "$reuse" = false ]; then
+    create_args=(vm run-command create --resource-group "$resource_group" --vm-name "$vm"
+      --run-command-name "$run_command" --location "$location" --async-execution true
+      --script "$script" --tags "cp-script-hash=$hash" --only-show-errors -o none)
+    [ "${#parameters[@]}" -eq 0 ] || create_args+=(--parameters "${parameters[@]}")
+    [ "${#protected_parameters[@]}" -eq 0 ] ||
+      create_args+=(--protected-parameters "${protected_parameters[@]}")
+    if response="$(az "${create_args[@]}" 2>&1)"; then
+      state=""
+    else
+      status=$?
+      [ "$status" -eq 4 ] || [ "$status" -eq 75 ] ||
+        cp_vm_run_command_failure "$response" "${protected_parameters[@]}"
+      [ "$status" -eq 4 ] || [ "$status" -eq 75 ] || status=1
+      return "$status"
+    fi
+  fi
+
+  cp_wait_progress "VM run command $run_command" \
+    "${CP_VM_RUN_COMMAND_STALL_SECONDS:-1200}" cp_vm_run_command_probe || return $?
+  response="$(cp_vm_run_command_read 2>&1)" || {
+    cp_vm_run_command_failure "$response" "${protected_parameters[@]}"
+    return 1
+  }
+  state="$(jq -r '(.properties.instanceView.executionState // .instanceView.executionState //
+    .properties.provisioningState // "unknown") | strings' <<<"$response")" || return 1
+  exit_code="$(jq -r '(.properties.instanceView.exitCode // .instanceView.exitCode // "unknown")
+    | tostring' <<<"$response")" || return 1
+  output="$(jq -r '.properties.instanceView.output // .instanceView.output // "" | strings' \
+    <<<"$response")" || return 1
+  error="$(jq -r '.properties.instanceView.error // .instanceView.error // "" | strings' \
+    <<<"$response")" || return 1
+  output="$(cp_vm_run_command_mask "$output" "${protected_parameters[@]}")"
+  error="$(cp_vm_run_command_mask "$error" "${protected_parameters[@]}")"
+  if [[ "${state,,}" != succeeded || "$exit_code" != 0 ]]; then
+    [ -n "$error" ] || error="$output"
+    cp_vm_run_command_failure "$error" "${protected_parameters[@]}"
+    return 1
+  fi
+  jq -cn --arg message "Enable succeeded: \n[stdout]\n${output}\n[stderr]\n${error}" \
+    '{value:[{code:"ProvisioningState/succeeded",message:$message}]}'
 }
 
 cp_wait() {
