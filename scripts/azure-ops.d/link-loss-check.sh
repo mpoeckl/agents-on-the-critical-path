@@ -132,6 +132,20 @@ kill_recorded() {
   done
 }
 
+recorded_alive() {
+  local entry pid started stat IFS=$' \t\n'
+  for entry in "$@"; do
+    pid="${entry%%:*}"
+    started="${entry#*:}"
+    if { read -r stat <"/proc/$pid/stat"; } 2>/dev/null; then
+      stat="${stat##*) }"
+      set -- $stat
+      if [ "${20:-}" = "$started" ] && [ "${1:-}" != Z ]; then return 0; fi
+    fi
+  done
+  return 1
+}
+
 stop_call() {
   local child deadline entry IFS=$' \t\n'
   local -a DESCENDANTS=() LEAVES=()
@@ -166,7 +180,9 @@ stop_call() {
       deadline=$((SECONDS + 5))
     fi
     # Waiting for the group would also wait for detached, uncooperative children.
-    while (( SECONDS < deadline )) && kill -0 "$NODE_PID" 2>/dev/null; do
+    while (( SECONDS < deadline )) &&
+      { kill -0 "$NODE_PID" 2>/dev/null ||
+        { [ "$CALL_RELEASE" = true ] && recorded_alive "${DESCENDANTS[@]}"; }; }; do
       sleep 0.1
     done
   fi

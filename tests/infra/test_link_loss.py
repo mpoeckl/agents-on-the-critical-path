@@ -54,6 +54,9 @@ if os.environ.get("AZ_RELEASE_TEST"):
         raise SystemExit(0)
     if args[:2] == ["vm", "deallocate"] and os.environ.get("AZ_FAIL_DEALLOCATE"):
         raise SystemExit(1)
+    if args[:2] == ["vm", "deallocate"] and os.environ.get("AZ_DEALLOCATE_FINISHED"):
+        time.sleep(3)
+        Path(os.environ["AZ_DEALLOCATE_FINISHED"]).touch()
     if args[:2] in (["vm", "start"], ["vm", "deallocate"]):
         raise SystemExit(0)
     if args[:3] == ["vm", "run-command", "create"]:
@@ -369,8 +372,8 @@ ps() { if [ "$4" = 1 ]; then echo 999999999; fi; }
 DESCENDANTS=()
 LEAVES=()
 capture_descendants 1
-signal_leaves 999999999
-kill_recorded 999999999:1
+capture_leaves 999999999
+kill_recorded TERM 999999999:1
 """,
     )
     assert result.returncode == 0
@@ -2107,6 +2110,52 @@ bounded_call 400 cp_release_images abcdef0-1
         calls = _calls(log)
         assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 1
         assert sum(call[:2] == ["vm", "deallocate"] for call in calls) == 1
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=30)
+
+
+def test_interrupted_release_waits_for_deallocation(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    environment, _ = fake_az
+    started = tmp_path / "release-started"
+    finished = tmp_path / "deallocation-finished"
+    environment.update(
+        RELEASE_STARTED=str(started),
+        AZ_RELEASE_TEST="true",
+        AZ_DEALLOCATE_FINISHED=str(finished),
+    )
+    process = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            _source()
+            + """
+cp_init
+CP_DEADLINE=$((SECONDS + 600))
+FLOW_DEADLINE=$((SECONDS + 500))
+trap cleanup EXIT
+trap 'exit 143' TERM
+CALL_RELEASE=true
+bounded_call 400 cp_release_images abcdef0-1
+""",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=environment,
+        cwd=ROOT,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert started.exists()
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=15)
+        assert process.returncode == 143
+        assert finished.exists()
     finally:
         if process.poll() is None:
             process.kill()
