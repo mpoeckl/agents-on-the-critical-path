@@ -16,6 +16,15 @@ cp_command_start() {
   CP_COMMAND_RESULT_EMITTED=false
   trap 'cp_command_finish "$?"' EXIT
   trap 'cp_command_interrupted' INT TERM
+  if [ "${CP_WAIT_INTERVAL+x}" = x ]; then
+    [[ "$CP_WAIT_INTERVAL" =~ ^[0-9]+$ ]] || {
+      echo "Invalid CP_WAIT_INTERVAL." >&2
+      return 2
+    }
+    CP_WAIT_INTERVAL="${CP_WAIT_INTERVAL#"${CP_WAIT_INTERVAL%%[!0]*}"}"
+    CP_WAIT_INTERVAL="${CP_WAIT_INTERVAL:-0}"
+    export CP_WAIT_INTERVAL
+  fi
   cp_max_init || return $?
 }
 
@@ -531,10 +540,11 @@ export -f cp_max_init cp_keep_signed_in
 # Sleeps for a poll interval of a long command, renewing the sign-in first when it is due.
 cp_sleep() {
   local remaining="${1:-}" slice
-  [[ "$remaining" =~ ^[0-9]+$ ]] || {
+  [[ "$remaining" =~ ^-?[0-9]+$ ]] || {
     echo "Invalid sleep interval." >&2
     return 2
   }
+  [[ "$remaining" != -* ]] || return 0
   remaining="${remaining#"${remaining%%[!0]*}"}"
   remaining="${remaining:-0}"
   [ "$remaining" != 0 ] || return 0

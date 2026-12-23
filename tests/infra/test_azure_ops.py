@@ -292,7 +292,8 @@ def test_sleep_stops_on_shared_interrupt(tmp_path: Path) -> None:
         ("0", True, 0, ""),
         ("1", True, 75, ""),
         ("0.1", False, 2, "Invalid sleep interval.\n"),
-        ("-1", False, 2, "Invalid sleep interval.\n"),
+        ("-1", False, 0, ""),
+        ("-2", True, 0, ""),
         ("abc", False, 2, "Invalid sleep interval.\n"),
     ],
 )
@@ -313,6 +314,29 @@ def test_sleep_interval_validation(
     )
     assert result.returncode == expected
     assert result.stderr == error
+
+
+def test_invalid_wait_interval_fails_before_azure(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text('#!/bin/sh\ntouch "$AZ_CALLED"\n', encoding="utf-8")
+    az.chmod(0o755)
+    marker = tmp_path / "called"
+    result = subprocess.run(
+        ["bash", str(DISPATCHER), "/azure whoami"],
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "AZ_CALLED": str(marker),
+            "CP_WAIT_INTERVAL": "0.5",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 2
+    assert result.stderr == "Invalid CP_WAIT_INTERVAL.\n"
+    assert not marker.exists()
 
 
 @pytest.mark.parametrize(
