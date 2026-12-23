@@ -68,7 +68,7 @@ run_node_script "set -euo pipefail; printf 'ok\\n'"
 @pytest.mark.parametrize(
     ("command", "fragment"),
     [
-        ("link-loss-check.sh", 'cp_vm_run_command \\'),
+        ("link-loss-check.sh", "cp_vm_run_command \\"),
         ("tier-b-e2e.sh", "printf '#!/usr/bin/env bash\\nset -euo pipefail\\n"),
         ("telemetry-canary-check.sh", 'set -- "$arg1" "$arg2" "$arg3"'),
     ],
