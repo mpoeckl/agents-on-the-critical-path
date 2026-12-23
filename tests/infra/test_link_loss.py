@@ -279,6 +279,25 @@ def _function(
     )
 
 
+def test_node_script_stops_at_restore_budget(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    environment, _ = fake_az
+    result = _function(
+        environment,
+        """
+cp_init
+CP_RUN_ID=r123abc
+NODE_TIMEOUT=1
+FLOW_DEADLINE=0
+cp_vm_run_command() { sleep 10; }
+node_script 'echo restore'
+""",
+        timeout=15,
+    )
+    assert result.returncode == 124
+
+
 @pytest.mark.parametrize("state", ["failed", "succeeded"])
 @pytest.mark.parametrize(
     ("code", "expected"),
@@ -1327,9 +1346,7 @@ exit 1
     assert all(call[:2] == ["-k", "1"] for call in calls)
     rule_calls = [call for call in calls if call[3:7] == ["az", "network", "nsg", "rule"]]
     role_calls = [call for call in calls if call[3:6] == ["az", "role", "assignment"]]
-    node_calls = [
-        call for call in calls if call[3:7] == ["az", "vm", "run-command", "create"]
-    ]
+    node_calls = [call for call in calls if call[3:7] == ["az", "vm", "run-command", "create"]]
     assert rule_calls and all(0 < int(call[2]) <= 300 for call in rule_calls)
     assert role_calls and all(0 < int(call[2]) <= 150 for call in role_calls)
     assert node_calls

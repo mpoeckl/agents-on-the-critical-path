@@ -561,10 +561,30 @@ cp_wait_progress() {
   }
   directory="$(mktemp -d)" || return 1
   while true; do
+    now="$(date +%s)"
+    if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= 10#$CP_MAX_END_EPOCH )); then
+      rm -rf -- "$directory"
+      return 75
+    fi
+    if (( ${CP_WAIT_LIMIT_END:-0} > 0 && SECONDS >= CP_WAIT_LIMIT_END )); then
+      printf '%s\n' "Run Command did not finish within the execution time limit." >&2
+      rm -rf -- "$directory"
+      return 1
+    fi
     CP_WAIT_ACTIVE=false
     status=0
     "$@" >"$directory/token" 2>"$directory/error" || status=$?
     error="$(<"$directory/error")"
+    now="$(date +%s)"
+    if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= 10#$CP_MAX_END_EPOCH )); then
+      rm -rf -- "$directory"
+      return 75
+    fi
+    if (( ${CP_WAIT_LIMIT_END:-0} > 0 && SECONDS >= CP_WAIT_LIMIT_END )); then
+      printf '%s\n' "Run Command did not finish within the execution time limit." >&2
+      rm -rf -- "$directory"
+      return 1
+    fi
     if (( status <= 1 )) && ! grep -Eq '^[[:space:]]*ERROR([[:space:]:]|$)' <<<"$error"; then
       error=""
     fi
@@ -627,6 +647,10 @@ cp_wait_progress() {
       remaining=$((10#$CP_MAX_END_EPOCH - now))
       (( delay <= remaining )) || delay=$remaining
     fi
+    if (( ${CP_WAIT_LIMIT_END:-0} > 0 )); then
+      remaining=$((CP_WAIT_LIMIT_END - SECONDS))
+      (( delay <= remaining )) || delay=$remaining
+    fi
     cp_sleep "$delay"
   done
 }
@@ -656,7 +680,7 @@ cp_vm_run_command_probe() {
   esac
   case "${state,,}" in
     succeeded|failed|canceled|cancelled|timedout|timed_out|completed) return 0 ;;
-    running|pending) CP_WAIT_ACTIVE=true ;;
+    running) CP_WAIT_ACTIVE=true ;;
   esac
   return 1
 }
@@ -695,6 +719,16 @@ cp_vm_run_command_delete() {
   return "$status"
 }
 
+cp_vm_run_command_wait() {
+  local CP_AZ_WAIT_DEADLINE="${CP_AZ_WAIT_DEADLINE:-0}"
+  if (( CP_WAIT_LIMIT_END > 0 )) &&
+    (( CP_AZ_WAIT_DEADLINE == 0 || CP_WAIT_LIMIT_END < CP_AZ_WAIT_DEADLINE )); then
+    CP_AZ_WAIT_DEADLINE=$CP_WAIT_LIMIT_END
+  fi
+  cp_wait_progress "VM run command $CP_VM_RUN_COMMAND_NAME" \
+    "${CP_VM_RUN_COMMAND_STALL_SECONDS:-1200}" cp_vm_run_command_probe >&2
+}
+
 cp_vm_run_command() {
   [ "$#" -ge 4 ] || {
     echo "cp_vm_run_command requires a resource group, VM, operation, and script." >&2
@@ -707,6 +741,7 @@ cp_vm_run_command() {
   local command_id="RunShellScript"
   local timeout="${CP_VM_RUN_COMMAND_TIMEOUT_SECONDS:-86400}"
   local CP_VM_RUN_COMMAND_RESOURCE=""
+  local CP_WAIT_LIMIT_END=0
   local -a parameters=() protected_parameters=() create_args hash_input
   while (($#)); do
     case "$1" in
@@ -754,6 +789,9 @@ cp_vm_run_command() {
     echo "cp_vm_run_command requires a positive execution timeout." >&2
     return 2
   }
+  if (( timeout < 86400 )); then
+    CP_WAIT_LIMIT_END=$((SECONDS + timeout + 120))
+  fi
   if [[ "$script" == @* ]]; then
     [ -f "${script#@}" ] || {
       echo "cp_vm_run_command script file is unavailable." >&2
@@ -798,9 +836,7 @@ cp_vm_run_command() {
         if [ "$existing_hash" = "$hash" ]; then
           reuse=true
         else
-          cp_wait_progress "VM run command $run_command" \
-            "${CP_VM_RUN_COMMAND_STALL_SECONDS:-1200}" cp_vm_run_command_probe >&2 ||
-            wait_status=$?
+          cp_vm_run_command_wait || wait_status=$?
           [ "$wait_status" -eq 0 ] || return "$wait_status"
           cp_vm_run_command_delete "$resource_group" "$vm" "$run_command" \
             "${protected_parameters[@]}" || return $?
@@ -843,8 +879,7 @@ cp_vm_run_command() {
     fi
   fi
 
-  cp_wait_progress "VM run command $run_command" \
-    "${CP_VM_RUN_COMMAND_STALL_SECONDS:-1200}" cp_vm_run_command_probe >&2 || return $?
+  cp_vm_run_command_wait || return $?
   response="$CP_VM_RUN_COMMAND_RESOURCE"
   state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
     "unknown" | strings' <<<"$response")" || return 1

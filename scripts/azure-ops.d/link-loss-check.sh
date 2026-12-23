@@ -277,15 +277,14 @@ bounded_sleep() {
 # Run Command runs a script without an interpreter line with /bin/sh, which refuses
 # `set -o pipefail`, so every script starts with the bash interpreter line.
 node_script() {
-  local result status=0
-  result="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$NODE_TIMEOUT" cp_vm_run_command \
+  local result
+  CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$NODE_TIMEOUT" bounded_call "$NODE_TIMEOUT" cp_vm_run_command \
     "$RG_SITE" "$(site_node_name)" link-loss-check \
-    "$(printf '#!/usr/bin/env bash\n%s' "$1")")" || status=$?
-  (( status == 0 )) || return "$status"
+    "$(printf '#!/usr/bin/env bash\n%s' "$1")" || return $?
   result="$(jq -er '.value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
     capture("(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out' \
-    <<<"$result")" || return 1
+    <<<"$CALL_OUTPUT")" || return 1
   NODE_OUTPUT="$result"
   printf '%s\n' "$result"
 }

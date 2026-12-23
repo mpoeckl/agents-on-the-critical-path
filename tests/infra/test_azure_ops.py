@@ -151,6 +151,72 @@ def test_managed_vm_run_command_rejects_invalid_timeout(timeout: str) -> None:
     assert "positive execution timeout" in result.stderr
 
 
+@pytest.mark.parametrize(("state", "expected"), [("Pending", 4), ("Running", 1)])
+def test_managed_vm_run_command_bounds_pending_and_running_waits(
+    tmp_path: Path, state: str, expected: int
+) -> None:
+    shell = r"""
+source "$CP_LIBRARY"
+az() {
+  case "$1 $2 $3" in
+    "vm run-command create") touch "$CREATED" ;;
+    "vm run-command show")
+      [ -f "$CREATED" ] || { echo 'ERROR: (ResourceNotFound) absent' >&2; return 1; }
+      jq -cn --arg state "$STATE" \
+        '{properties:{provisioningState:"Succeeded",instanceView:{executionState:$state}}}'
+      ;;
+  esac
+}
+cp_sleep() { SECONDS=$((SECONDS + $1)); }
+cp_vm_run_command rg-test vm-test operation 'echo hello'
+"""
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(LIBRARY),
+            "AZURE_LOCATION": "eastus",
+            "CP_VM_RUN_COMMAND_TIMEOUT_SECONDS": "5",
+            "CP_VM_RUN_COMMAND_STALL_SECONDS": "3" if state == "Pending" else "10",
+            "CP_WAIT_INTERVAL": "1",
+            "CP_PROGRESS_SECONDS": "60",
+            "CREATED": str(tmp_path / "created"),
+            "STATE": state,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    if state == "Running":
+        assert result.stderr.count("did not finish within the execution time limit") == 1
+        assert "stalled" not in result.stderr
+    else:
+        assert "stalled" in result.stderr
+
+
+def test_managed_vm_wait_preserves_maximum_run_time_exit() -> None:
+    shell = r"""
+source "$CP_LIBRARY"
+cp_vm_run_command_probe() { echo running; CP_WAIT_ACTIVE=true; return 1; }
+CP_VM_RUN_COMMAND_NAME=cp-test
+CP_WAIT_LIMIT_END=$((SECONDS + 125))
+CP_MAX_END_EPOCH=$(($(date +%s) - 1))
+cp_vm_run_command_wait
+"""
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 75
+    assert "did not finish within the execution time limit" not in result.stderr
+
+
 def test_masking_preserves_only_a_whole_lowercase_oci_digest() -> None:
     digest = "a" * 64
     shell = (
