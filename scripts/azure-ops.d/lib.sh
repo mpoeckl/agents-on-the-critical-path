@@ -659,6 +659,15 @@ try:
             and not unsafe.search(key)
         )
         label = f"{kind} {key}" if safe_key else kind
+        allowed = {
+            "RELEASE_FIELD": r"(?:version|image\." + field + r"\.path)",
+            "RELEASE_DIGEST": r"(?:platform|release|invalid-release|admission-image|"
+                              r"admission-policy|image\." + field + r")",
+            "PUBLIC_KEY_SPKI": r"(?:platform|release)",
+            "CHECK": r"(?:tags|repositories|images)",
+        }
+        if not re.fullmatch(allowed[kind], key):
+            fail(f"unexpected {label}")
         match = patterns[kind].fullmatch(content)
         if match is None:
             fail(f"malformed {label}")

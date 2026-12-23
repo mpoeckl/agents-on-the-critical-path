@@ -1669,6 +1669,11 @@ def _site_marker_lines() -> list[str]:
 def test_release_marker_parser_accepts_complete_output(kind: str) -> None:
     lines = _site_marker_lines()
     digest = "sha256:" + "a" * 64
+    lines += [
+        f"RELEASE_DIGEST invalid-release={digest}",
+        f"RELEASE_DIGEST admission-image={digest}",
+        f"RELEASE_DIGEST admission-policy={digest}",
+    ]
     if kind == "images":
         lines.append("CHECK images=ok")
     for index in range(12):
@@ -1691,7 +1696,7 @@ def test_release_marker_parser_accepts_complete_output(kind: str) -> None:
         ("CHECK tags=mismatch\n", "mismatch CHECK tags"),
         ("RELEASE_DIGEST platform=sha256:abc\n", "malformed RELEASE_DIGEST platform"),
         ("RELEASE_FIELD version=1.2.3.4\n", "malformed RELEASE_FIELD version"),
-        ("PUBLIC_KEY_SPKI other=" + "a" * 100 + "\n", "malformed PUBLIC_KEY_SPKI other"),
+        ("PUBLIC_KEY_SPKI other=" + "a" * 100 + "\n", "unexpected PUBLIC_KEY_SPKI other"),
     ],
 )
 def test_release_marker_parser_refuses_invalid_output(markers: str, error: str) -> None:
@@ -1699,6 +1704,14 @@ def test_release_marker_parser_refuses_invalid_output(markers: str, error: str) 
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr == f"Invalid release markers: {error}.\n"
+
+
+@pytest.mark.parametrize("kind", ["RELEASE_FIELD", "RELEASE_DIGEST", "PUBLIC_KEY_SPKI", "CHECK"])
+def test_release_marker_parser_rejects_unknown_key(kind: str) -> None:
+    result = _parse_release_markers(f"{kind} other=secret-value\n")
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == f"Invalid release markers: unexpected {kind} other.\n"
 
 
 @pytest.mark.parametrize(
