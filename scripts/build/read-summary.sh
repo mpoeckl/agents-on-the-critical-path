@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 4 ]; then
+if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
   exit 1
 fi
 
@@ -9,6 +9,7 @@ registry="$1"
 version="$2"
 client_id="$3"
 kind="$4"
+mode="${5:-json}"
 tool_dir="${CP_BUILD_TOOLS_DIR:-/var/lib/critical-path-build}"
 export PATH="$tool_dir/bin:$PATH"
 export HOME="${HOME:-/root}"
@@ -30,10 +31,22 @@ release_version_valid() {
   [[ ! "$value" =~ ([0-9]{1,3}\.){3}[0-9]{1,3} ]]
 }
 
+release_artefact_tag() {
+  local version="$1"
+  case "$2" in
+    platform|release) printf '%s\n' "$version" ;;
+    invalid) printf '%s-invalid\n' "$version" ;;
+    admission-image) printf '%s-admission-image\n' "$version" ;;
+    admission-policy) printf '%s-admission-policy\n' "$version" ;;
+    *) return 2 ;;
+  esac
+}
+
 [[ "$registry" =~ ^[a-z0-9-]+\.azurecr\.io$ ]] || exit 1
 release_version_valid "$version" || exit 1
 [[ "$client_id" =~ ^[0-9a-fA-F-]{36}$ ]] || exit 1
 [[ "$kind" == site || "$kind" == images ]] || exit 1
+[[ "$mode" == json || "$mode" == markers ]] || exit 1
 
 directory="$(mktemp -d "$tool_dir/summary.XXXXXX")"
 trap 'rm -rf -- "$directory"' EXIT
@@ -87,6 +100,27 @@ jq -ec --arg version "$version" --arg registry "$registry" '
     (.platformPublicKey | type == "string" and startswith("-----BEGIN PUBLIC KEY-----")) and
     (.releasePublicKey | type == "string" and startswith("-----BEGIN PUBLIC KEY-----")))
 ' "$directory/summary.json" >/dev/null
+if [ "$mode" = markers ]; then
+  printf 'RELEASE_FIELD version=%s\n' "$version"
+  for field in platform release invalid admission-image admission-policy; do
+    expected="$(release_artefact_tag "$version" "$field")"
+    if ! jq -e --arg field "$field" --arg expected "$expected" '
+      (if $field == "platform" then .platformArtefact
+       elif $field == "release" then .releaseArtefact
+       elif $field == "invalid" then .invalidReleaseArtefact
+       elif $field == "admission-image" then .admissionProbeArtefacts.image
+       else .admissionProbeArtefacts.policy end) as $artefact
+      | if $artefact == null and ($field != "platform" and $field != "release")
+        then true else $artefact.tag == $expected end
+    ' "$directory/summary.json" >/dev/null; then
+      echo "CHECK tags=mismatch"
+      printf 'Release tag mismatch: %s; run build-release again.\n' "$field" >&2
+      exit 1
+    fi
+  done
+  echo "CHECK tags=ok"
+  exit 0
+fi
 if [ "$kind" = site ]; then
   jq -c '{version,platformRepository,releaseRepository,platformArtefact,
     releaseArtefact,invalidReleaseArtefact,admissionProbeArtefacts,

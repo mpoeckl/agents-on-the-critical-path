@@ -135,6 +135,17 @@ cp_run_id_ok() {
   [[ "${1:-}" =~ ^r[0-9a-f]{6}$ ]]
 }
 
+cp_release_artefact_tag() {
+  local version="$1"
+  case "$2" in
+    platform|release) printf '%s\n' "$version" ;;
+    invalid) printf '%s-invalid\n' "$version" ;;
+    admission-image) printf '%s-admission-image\n' "$version" ;;
+    admission-policy) printf '%s-admission-policy\n' "$version" ;;
+    *) return 2 ;;
+  esac
+}
+
 cp_new_run_id() {
   printf 'r%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
 }

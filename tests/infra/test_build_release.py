@@ -1105,6 +1105,92 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
     )
 
 
+def test_read_summary_tag_markers_match_library_and_reject_old_tags(
+    release_environment: dict[str, Any],
+) -> None:
+    built = _run_build(release_environment)
+    assert built.returncode == 0, built.stderr + built.stdout
+    summary_path = release_environment["capture"] / "summary.json"
+    original = json.loads(summary_path.read_text(encoding="utf-8"))
+    environment = release_environment["env"].copy() | {"FAKE_SUMMARY": str(summary_path)}
+    bash = require_tool("bash")
+    library = ROOT / "scripts/azure-ops.d/lib.sh"
+    fields = {
+        "platform": ("platformArtefact",),
+        "release": ("releaseArtefact",),
+        "invalid": ("invalidReleaseArtefact",),
+        "admission-image": ("admissionProbeArtefacts", "image"),
+        "admission-policy": ("admissionProbeArtefacts", "policy"),
+    }
+
+    def read(version: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603
+            [
+                bash,
+                str(ROOT / "scripts/build/read-summary.sh"),
+                REGISTRY,
+                version,
+                CLIENT_ID,
+                "site",
+                "markers",
+            ],
+            capture_output=True,
+            text=True,
+            env=environment,
+            check=False,
+            timeout=30,
+        )
+
+    for version in (VERSION, "abcdef0-202612231037", "custom_release"):
+        summary = json.loads(json.dumps(original))
+        summary["version"] = version
+        for field, path in fields.items():
+            tag = subprocess.run(  # noqa: S603
+                [
+                    bash,
+                    "-c",
+                    'source "$1"; cp_release_artefact_tag "$2" "$3"',
+                    "bash",
+                    str(library),
+                    version,
+                    field,
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            artefact = summary
+            for key in path:
+                artefact = artefact[key]
+            artefact["tag"] = tag
+        summary_path.write_text(json.dumps(summary), encoding="utf-8")
+        result = read(version)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [f"RELEASE_FIELD version={version}", "CHECK tags=ok"]
+        for field, path in fields.items():
+            artefact = summary
+            for key in path:
+                artefact = artefact[key]
+            correct = artefact["tag"]
+            artefact["tag"] = "old-tag"
+            summary_path.write_text(json.dumps(summary), encoding="utf-8")
+            result = read(version)
+            assert result.returncode == 1
+            assert result.stdout.splitlines() == [
+                f"RELEASE_FIELD version={version}",
+                "CHECK tags=mismatch",
+            ]
+            assert result.stderr == f"Release tag mismatch: {field}; run build-release again.\n"
+            artefact["tag"] = correct
+
+    summary["invalidReleaseArtefact"] = None
+    summary["admissionProbeArtefacts"] = None
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    optional = read(version)
+    assert optional.returncode == 0, optional.stderr
+    assert optional.stdout.splitlines() == [f"RELEASE_FIELD version={version}", "CHECK tags=ok"]
+
+
 @pytest.mark.parametrize("df_fails", [False, True])
 def test_read_summary_reports_failed_acr_login_and_removes_temporary_directory(
     tmp_path: Path, df_fails: bool
