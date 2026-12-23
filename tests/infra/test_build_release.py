@@ -1424,6 +1424,8 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 ) - 1
                 responses = json.loads(os.environ["AZ_RELEASE_RESPONSES"])
                 response = responses[min(index, len(responses) - 1)]
+                if "local_exit" in response:
+                    raise SystemExit(response["local_exit"])
                 try:
                     old_response = json.loads(response.get("output", ""))
                     message = old_response["value"][0]["message"]
@@ -1962,8 +1964,9 @@ def test_release_read_reports_failed_run_command_without_shape(
 def test_release_read_does_not_retry_signal_terminated_command(
     release_read_environment: dict[str, str], exit_status: int
 ) -> None:
-    result, calls = _run_release_read(release_read_environment, [{"exit": exit_status}])
+    result, calls = _run_release_read(release_read_environment, [{"local_exit": exit_status}])
     assert result.returncode != 0
+    assert result.returncode == exit_status
     assert result.stderr.splitlines() == [
         "The release summary could not be read on the build machine."
     ]

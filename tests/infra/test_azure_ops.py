@@ -19,6 +19,90 @@ LIBRARY = ROOT / "scripts/azure-ops.d/lib.sh"
 GUID = "12345678-9ABC-4def-8123-456789abcdef"
 
 
+def test_progress_wait_stops_on_signal_status(tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; probe() { echo called >>"$CALLS"; return 143; }; '
+            'cp_wait_progress "test" 20 probe',
+        ],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CALLS": str(calls)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 143
+    assert calls.read_text(encoding="utf-8").splitlines() == ["called"]
+
+
+@pytest.mark.parametrize("stage", ["initial-show", "create", "poll-show"])
+def test_managed_vm_run_command_preserves_local_signal(stage: str, tmp_path: Path) -> None:
+    shell = r"""
+source "$CP_LIBRARY"
+az() {
+  case "$1 $2 $3" in
+    "vm run-command show")
+      if [ "$STAGE" = initial-show ] || { [ "$STAGE" = poll-show ] && [ -f "$CREATED" ]; }; then
+        return 143
+      fi
+      echo "ERROR: (ResourceNotFound) absent" >&2
+      return 1
+      ;;
+    "vm run-command create")
+      [ "$STAGE" != create ] || return 143
+      touch "$CREATED"
+      ;;
+  esac
+}
+cp_vm_run_command rg-test vm-test operation "echo hello"
+"""
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(LIBRARY),
+            "AZURE_LOCATION": "eastus",
+            "CP_WAIT_INTERVAL": "0",
+            "STAGE": stage,
+            "CREATED": str(tmp_path / "created"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 143
+
+
+def test_managed_vm_run_command_does_not_propagate_remote_exit() -> None:
+    shell = r"""
+source "$CP_LIBRARY"
+az() {
+  case "$1 $2 $3" in
+    "vm run-command show") echo "ERROR: (ResourceNotFound) absent" >&2; return 1 ;;
+    "vm run-command create") return 0 ;;
+  esac
+}
+cp_vm_run_command_wait() {
+  CP_VM_RUN_COMMAND_RESOURCE='{"properties":{"provisioningState":"Succeeded",
+    "instanceView":{"executionState":"Failed","exitCode":143}}}'
+}
+cp_vm_run_command rg-test vm-test operation "echo hello"
+"""
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "AZURE_LOCATION": "eastus"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 1
+
+
 @pytest.mark.parametrize(
     ("mode", "initial_hash", "old_states", "new_states", "expected", "creates"),
     [

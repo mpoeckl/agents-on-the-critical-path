@@ -793,6 +793,10 @@ cp_wait_progress() {
       rm -rf -- "$directory"
       return 75
     fi
+    if (( status >= 128 )); then
+      rm -rf -- "$directory"
+      return "$status"
+    fi
     error="$(<"$directory/error")"
     now="$(date +%s)"
     if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= 10#$CP_MAX_END_EPOCH )); then
@@ -1075,11 +1079,14 @@ cp_vm_run_command() {
         return 1
         ;;
     esac
-  elif cp_is_not_found "$resource"; then
-    status=0
   else
-    cp_vm_run_command_failure "$resource" "${protected_parameters[@]}"
-    return 1
+    status=$?
+    (( status < 128 )) || return "$status"
+    if ! cp_is_not_found "$resource"; then
+      cp_vm_run_command_failure "$resource" "${protected_parameters[@]}"
+      return 1
+    fi
+    status=0
   fi
 
   if [ "$reuse" = false ]; then
@@ -1095,6 +1102,7 @@ cp_vm_run_command() {
       state=""
     else
       status=$?
+      (( status < 128 )) || return "$status"
       [ "$status" -eq 4 ] || [ "$status" -eq 75 ] ||
         cp_vm_run_command_failure "$response" "${protected_parameters[@]}"
       [ "$status" -eq 4 ] || [ "$status" -eq 75 ] || status=1
@@ -1642,7 +1650,11 @@ cp_release_read() (
       (( remaining > 0 )) || read_status=75
       (( read_status != 75 )) || return 75
       if (( read_status >= 128 )); then
-        attempts=$attempt
+        echo "$problem" >&2
+        if (( attempt > 1 )); then
+          printf 'Release summary read attempts: %s.\n' "$attempt" >&2
+        fi
+        return "$read_status"
       fi
     fi
     if (( attempt >= attempts )) || (( $(cp_remaining) <= pause )); then
