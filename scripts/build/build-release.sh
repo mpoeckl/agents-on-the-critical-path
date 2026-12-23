@@ -22,9 +22,17 @@ export PATH="$tool_dir/bin:$PATH"
 export AZURE_CLIENT_ID="$client_id"
 export HOME="${HOME:-/root}"
 
+release_version_valid() {
+  local value="$1"
+  [[ "$value" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,38}$ ]] || return 1
+  [[ ! "$value" =~ eyJ[A-Za-z0-9_-]{8,} ]] || return 1
+  [[ ! "$value" =~ [0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12} ]] || return 1
+  [[ ! "$value" =~ ([0-9]{1,3}\.){3}[0-9]{1,3} ]]
+}
+
 if [[ ! "$repository_url" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?$ ]] ||
   [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]] ||
-  [[ ! "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] ||
+  ! release_version_valid "$version" ||
   [[ ! "$registry" =~ ^[a-z0-9-]+\.azurecr\.io$ ]] ||
   [[ ! "$key_vault" =~ ^[A-Za-z0-9-]{3,24}$ ]] ||
   [[ ! "$release_key" =~ ^[A-Za-z0-9-]+$ ]] ||

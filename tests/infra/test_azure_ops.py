@@ -222,7 +222,10 @@ cp_vm_run_command_wait
     [
         ("abcdef0-42", 0),
         ("abcdef0-202612231037", 0),
-        ("release_candidate+1", 0),
+        ("release_candidate-1", 0),
+        (".release", 1),
+        ("-release", 1),
+        ("release+1", 1),
         ("1.2.3.4", 1),
         ("a" * 40, 1),
     ],

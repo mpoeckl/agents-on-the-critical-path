@@ -539,7 +539,7 @@ for line in sys.stdin:
 
 cp_release_version_valid() {
   local version="${1:-}" masked
-  [[ "$version" =~ ^[A-Za-z0-9._+-]{1,39}$ ]] || return 1
+  [[ "$version" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,38}$ ]] || return 1
   [[ ! "$version" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
   masked="$(printf '%s' "$version" | cp_mask_text)" || return 1
   [[ "$masked" == "$version" ]]

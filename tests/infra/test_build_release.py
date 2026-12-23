@@ -46,6 +46,65 @@ def _write_executable(path: Path, content: str) -> None:
     path.chmod(0o755)
 
 
+@pytest.mark.parametrize(
+    ("version", "valid"),
+    [
+        ("abcdef0-42", True),
+        ("abcdef0-202612231037", True),
+        ("release_candidate-1", True),
+        ("_" * 39, True),
+        (".release", False),
+        ("-release", False),
+        ("release+1", False),
+        ("1.2.3.4", False),
+        ("x1.2.3.4y", False),
+        ("eyJabcdefgh", False),
+        ("12345678-1234-1234-1234-123456789abc", False),
+        ("a" * 40, False),
+    ],
+)
+def test_guest_release_version_validation_matches_library(
+    tmp_path: Path, version: str, valid: bool
+) -> None:
+    tools = tmp_path / "tools"
+    (tools / "bin").mkdir(parents=True)
+    (tools / "versions.json").touch()
+    marker = tmp_path / "reached-mktemp"
+    _write_executable(tools / "bin" / "mktemp", '#!/bin/sh\n: >"$MARKER"\nexit 1\n')
+    env = os.environ | {"CP_BUILD_TOOLS_DIR": str(tools), "MARKER": str(marker)}
+    library = ROOT / "scripts/azure-ops.d/lib.sh"
+    bash = require_tool("bash")
+    result = subprocess.run(  # noqa: S603
+        [bash, "-c", 'source "$1"; cp_release_version_valid "$2"', "bash", str(library), version],
+        capture_output=True,
+        check=False,
+        env=env,
+    )
+    assert (result.returncode == 0) is valid
+    scripts = [
+        [
+            str(BUILD),
+            "https://example.com/owner/repo.git",
+            COMMIT,
+            version,
+            REGISTRY,
+            "vault-test",
+            "release-key",
+            "platform-key",
+            CLIENT_ID,
+        ],
+        [str(ROOT / "scripts/build/read-summary.sh"), REGISTRY, version, CLIENT_ID, "site"],
+    ]
+    for args in scripts:
+        marker.unlink(missing_ok=True)
+        subprocess.run([bash, *args], capture_output=True, check=False, env=env)  # noqa: S603
+        assert marker.exists() is valid
+
+
+def test_maximum_release_version_and_longest_suffix_fit_oci_tag() -> None:
+    assert len("a" * 39 + "-admission-policy") <= 128
+
+
 @pytest.fixture
 def release_environment(tmp_path: Path) -> dict[str, Any]:
     fake_bin = tmp_path / "fake-bin"

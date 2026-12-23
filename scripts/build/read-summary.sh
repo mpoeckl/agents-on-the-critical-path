@@ -21,8 +21,17 @@ report_failure() {
   printf 'read-summary: line %s failed; free space %s KiB\n' "$1" "${free:-unknown}" >&2
 }
 trap 'report_failure "$LINENO"' ERR
+
+release_version_valid() {
+  local value="$1"
+  [[ "$value" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,38}$ ]] || return 1
+  [[ ! "$value" =~ eyJ[A-Za-z0-9_-]{8,} ]] || return 1
+  [[ ! "$value" =~ [0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12} ]] || return 1
+  [[ ! "$value" =~ ([0-9]{1,3}\.){3}[0-9]{1,3} ]]
+}
+
 [[ "$registry" =~ ^[a-z0-9-]+\.azurecr\.io$ ]] || exit 1
-[[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || exit 1
+release_version_valid "$version" || exit 1
 [[ "$client_id" =~ ^[0-9a-fA-F-]{36}$ ]] || exit 1
 [[ "$kind" == site || "$kind" == images ]] || exit 1
 
