@@ -103,6 +103,26 @@ def test_subshell_cannot_emit_dispatcher_result() -> None:
     assert _result_lines(result.stdout) == ["RESULT command=providers status=ok exit=0"]
 
 
+def test_command_interrupt_directory_is_removed_by_owner(tmp_path: Path) -> None:
+    marker = tmp_path / "path"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; cp_command_start example example; '
+            'printf "%s" "$CP_INTERRUPT_FILE" >"$MARKER"; '
+            "(cp_interrupt_init; cp_interrupt_request)",
+        ],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "MARKER": str(marker)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == 0
+    assert not Path(marker.read_text(encoding="utf-8")).parent.exists()
+
+
 def test_expired_maximum_survives_caller_error(tmp_path: Path) -> None:
     az = tmp_path / "az"
     az.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
@@ -162,7 +182,7 @@ def test_signal_to_dispatcher_stops_running_step(
     if hide_setsid:
         path = tmp_path / "path"
         path.mkdir()
-        for name in ("bash", "date", "dirname", "sleep", "pkill"):
+        for name in ("bash", "date", "dirname", "sleep", "pkill", "mktemp", "rm"):
             executable = shutil.which(name)
             if executable is not None:
                 (path / name).symlink_to(executable)

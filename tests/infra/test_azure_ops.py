@@ -217,6 +217,74 @@ cp_vm_run_command_wait
     assert "did not finish within the execution time limit" not in result.stderr
 
 
+def test_managed_vm_wait_stops_on_shared_interrupt(tmp_path: Path) -> None:
+    interrupt = tmp_path / "interrupt"
+    polling = tmp_path / "polling"
+    calls_after = tmp_path / "calls-after"
+    shell = r"""
+source "$CP_LIBRARY"
+az() {
+  case "$1 $2 $3" in
+    "vm run-command create") touch "$CREATED" ;;
+    "vm run-command show")
+      [ ! -e "$CP_INTERRUPT_FILE" ] || touch "$CALLS_AFTER"
+      [ -e "$CREATED" ] || { echo 'ERROR: (ResourceNotFound) absent' >&2; return 1; }
+      touch "$POLLING"
+      echo '{"properties":{"instanceView":{"executionState":"Running"}}}'
+      ;;
+  esac
+}
+cp_vm_run_command rg-test vm-test operation 'echo hello'
+"""
+    process = subprocess.Popen(
+        ["bash", "-c", shell],
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(LIBRARY),
+            "AZURE_LOCATION": "eastus",
+            "CP_INTERRUPT_FILE": str(interrupt),
+            "CP_WAIT_INTERVAL": "60",
+            "CREATED": str(tmp_path / "created"),
+            "POLLING": str(polling),
+            "CALLS_AFTER": str(calls_after),
+        },
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not polling.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert polling.exists()
+        interrupt.touch()
+        process.wait(timeout=6)
+        assert process.returncode == 75
+        assert not calls_after.exists()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
+def test_sleep_stops_on_shared_interrupt(tmp_path: Path) -> None:
+    interrupt = tmp_path / "interrupt"
+    process = subprocess.Popen(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_sleep 60'],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CP_INTERRUPT_FILE": str(interrupt)},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        time.sleep(0.2)
+        interrupt.touch()
+        process.wait(timeout=6)
+        assert process.returncode == 75
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
 @pytest.mark.parametrize(
     ("version", "expected"),
     [

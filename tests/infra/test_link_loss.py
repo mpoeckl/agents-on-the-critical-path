@@ -2039,11 +2039,13 @@ bounded_call 400 cp_release_images abcdef0-1
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert started.exists()
+        interrupted_at = time.monotonic()
         process.send_signal(signal.SIGTERM)
         try:
-            process.wait(timeout=60)
+            process.wait(timeout=15)
         except subprocess.TimeoutExpired:
             pytest.fail(f"release cleanup timed out: {_calls(fake_az[1])}")
+        assert time.monotonic() - interrupted_at < 15
         assert process.returncode == 143
         calls = _calls(fake_az[1])
         assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 1
@@ -2062,7 +2064,7 @@ def test_interrupted_release_retry_pause_runs_cleanup(
     marker = tmp_path / "pause-started"
     sleep = Path(environment["PATH"].split(os.pathsep)[0]) / "sleep"
     sleep.write_text(
-        '#!/usr/bin/env bash\nif [ "$1" = 30 ]; then : >"$RETRY_PAUSE_MARKER"; fi\n'
+        '#!/usr/bin/env bash\nif [ "$1" = 5 ]; then : >"$RETRY_PAUSE_MARKER"; fi\n'
         'exec /bin/sleep "$@"\n',
         encoding="utf-8",
     )

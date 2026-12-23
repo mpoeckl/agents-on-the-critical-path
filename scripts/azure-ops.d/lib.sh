@@ -4,6 +4,7 @@
 # shellcheck disable=SC2034
 cp_command_start() {
   local command="${1:-command}" resume="${2:-}"
+  cp_interrupt_init || return $?
   CP_SIGN_IN_AT="$(date +%s)"
   export CP_SIGN_IN_AT
   CP_COMMAND_RESULT_COMMAND="${command//[^A-Za-z0-9_.-]/}"
@@ -42,11 +43,36 @@ cp_command_finish() {
     printf ' resume="%s"' "${CP_COMMAND_RESULT_RESUME:-}"
   fi
   printf '\n'
+  cp_interrupt_cleanup
   exit "$exit_code"
+}
+
+cp_interrupt_init() {
+  if [ -z "${CP_INTERRUPT_FILE:-}" ]; then
+    CP_INTERRUPT_DIR="$(mktemp -d)" || return 1
+    CP_INTERRUPT_OWNER="$BASHPID"
+    CP_INTERRUPT_FILE="$CP_INTERRUPT_DIR/interrupted"
+    export CP_INTERRUPT_FILE
+  fi
+}
+
+cp_interrupt_cleanup() {
+  if [ "${CP_INTERRUPT_OWNER:-}" = "$BASHPID" ]; then
+    rm -rf -- "$CP_INTERRUPT_DIR"
+  fi
+}
+
+cp_interrupt_request() {
+  [ -z "${CP_INTERRUPT_FILE:-}" ] || : >"$CP_INTERRUPT_FILE"
+}
+
+cp_interrupted() {
+  [ -n "${CP_INTERRUPT_FILE:-}" ] && [ -f "$CP_INTERRUPT_FILE" ]
 }
 
 cp_command_interrupted() {
   trap - INT TERM
+  cp_interrupt_request
   if [ -n "${CP_COMMAND_CHILD_PID:-}" ]; then
     local child="$CP_COMMAND_CHILD_PID" watchdog
     if [ "${CP_COMMAND_CHILD_GROUP:-false}" = true ]; then
@@ -493,8 +519,16 @@ export -f cp_max_init cp_keep_signed_in
 
 # Sleeps for a poll interval of a long command, renewing the sign-in first when it is due.
 cp_sleep() {
+  local remaining="$1" slice
+  cp_interrupted && return 75
   cp_keep_signed_in
-  sleep "$@"
+  while (( remaining > 0 )); do
+    slice=$remaining
+    (( slice <= 5 )) || slice=5
+    sleep "$slice" || return $?
+    cp_interrupted && return 75
+    remaining=$((remaining - slice))
+  done
 }
 
 cp_wait_transient_error() {
@@ -576,6 +610,10 @@ cp_wait_progress() {
   }
   directory="$(mktemp -d)" || return 1
   while true; do
+    if cp_interrupted; then
+      rm -rf -- "$directory"
+      return 75
+    fi
     now="$(date +%s)"
     if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= 10#$CP_MAX_END_EPOCH )); then
       rm -rf -- "$directory"
@@ -589,6 +627,10 @@ cp_wait_progress() {
     CP_WAIT_ACTIVE=false
     status=0
     "$@" >"$directory/token" 2>"$directory/error" || status=$?
+    if cp_interrupted; then
+      rm -rf -- "$directory"
+      return 75
+    fi
     error="$(<"$directory/error")"
     now="$(date +%s)"
     if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= 10#$CP_MAX_END_EPOCH )); then
@@ -666,7 +708,11 @@ cp_wait_progress() {
       remaining=$((CP_WAIT_LIMIT_END - SECONDS))
       (( delay <= remaining )) || delay=$remaining
     fi
-    cp_sleep "$delay"
+    cp_sleep "$delay" || {
+      status=$?
+      rm -rf -- "$directory"
+      return "$status"
+    }
   done
 }
 
@@ -1334,6 +1380,7 @@ cp_release_read() (
   }
   [[ "$kind" == site || "$kind" == images ]] || return 1
   cp_init || return 1
+  cp_interrupt_init || return $?
   if [ "${CP_DEADLINE:-0}" -eq 0 ]; then
     cp_deadline 20
   fi
@@ -1350,6 +1397,7 @@ cp_release_read() (
         status=1
       fi
     fi
+    cp_interrupt_cleanup
     exit "$status"
   }
   run_bounded() {
@@ -1359,6 +1407,7 @@ cp_release_read() (
     cp_bounded "$@"
   }
   trap cleanup EXIT
+  trap 'cp_interrupt_request; exit 75' TERM INT
 
   outputs="$(run_bounded az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
     --query outputs --output json --only-show-errors 2>/dev/null)" || {
@@ -1429,6 +1478,7 @@ cp_release_read() (
       response=""
       problem="The release summary could not be read on the build machine."
       (( remaining > 0 )) || read_status=75
+      (( read_status != 75 )) || return 75
       if (( read_status >= 128 )); then
         attempts=$attempt
       fi
@@ -1445,7 +1495,7 @@ cp_release_read() (
       return 1
     fi
     attempt=$((attempt + 1))
-    sleep "$pause" || return 1
+    cp_sleep "$pause" || return $?
   done
   printf '%s\n' "$summary"
 )

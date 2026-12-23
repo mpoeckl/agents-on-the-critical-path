@@ -104,7 +104,7 @@ capture_descendants() {
   done
 }
 
-signal_leaves() {
+capture_leaves() {
   local pid="$1" child children stat IFS=$' \t\n'
   children="$(ps -o pid= --ppid "$pid" || true)"
   if [ -z "$children" ]; then
@@ -113,21 +113,21 @@ signal_leaves() {
       set -- $stat
       LEAVES+=("$pid:${20}")
     fi
-    kill -TERM "$pid" 2>/dev/null || true
   else
-    for child in $children; do signal_leaves "$child"; done
+    for child in $children; do capture_leaves "$child"; done
   fi
 }
 
 kill_recorded() {
-  local entry pid started stat IFS=$' \t\n'
+  local signal="$1" entry pid started stat IFS=$' \t\n'
+  shift
   for entry in "$@"; do
     pid="${entry%%:*}"
     started="${entry#*:}"
     if { read -r stat <"/proc/$pid/stat"; } 2>/dev/null; then
       stat="${stat##*) }"
       set -- $stat
-      [ "${20:-}" != "$started" ] || kill -KILL "$pid" 2>/dev/null || true
+      [ "${20:-}" != "$started" ] || kill "-$signal" "$pid" 2>/dev/null || true
     fi
   done
 }
@@ -143,9 +143,12 @@ stop_call() {
   capture_descendants "$NODE_PID"
   if [ "$CALL_RELEASE" = true ]; then
     # Let the release helper unwind and deallocate a machine it started.
-    for child in $(ps -o pid= --ppid "$NODE_PID"); do signal_leaves "$child"; done
+    for child in $(ps -o pid= --ppid "$NODE_PID"); do capture_leaves "$child"; done
+    cp_interrupt_request
+    kill -TERM "$NODE_PID" 2>/dev/null || true
+    kill_recorded TERM "${LEAVES[@]}"
     sleep 1
-    kill_recorded "${LEAVES[@]}"
+    kill_recorded KILL "${LEAVES[@]}"
   else
     for entry in "${DESCENDANTS[@]}"; do
       kill -TERM "${entry%%:*}" 2>/dev/null || true
@@ -170,7 +173,7 @@ stop_call() {
   capture_descendants "$NODE_PID"
   # The job may have exited while descendants still occupy its process group.
   kill -KILL -- "-$NODE_PID" 2>/dev/null || true
-  kill_recorded "${DESCENDANTS[@]}"
+  kill_recorded KILL "${DESCENDANTS[@]}"
   wait "$NODE_PID" 2>/dev/null || true
   NODE_PID=""
   if [ -n "$NODE_OUTPUT_FILE" ]; then rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; fi
@@ -190,6 +193,7 @@ bounded_call() {
   if (( deadline <= SECONDS )); then CALL_ERROR="CLI-124"; return 124; fi
   NODE_OUTPUT_FILE="$(mktemp)" || return 1
   NODE_ERROR_FILE="$(mktemp)" || { rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; return 1; }
+  if [ "$CALL_RELEASE" = true ]; then cp_interrupt_init || return $?; fi
   set -m
   ( CP_AZ_TIMEOUT=$((deadline - SECONDS)); export CP_AZ_TIMEOUT; "$@" ) \
     >"$NODE_OUTPUT_FILE" 2>"$NODE_ERROR_FILE" &
@@ -821,6 +825,7 @@ cleanup() {
   [ -z "$RUN_ID" ] || echo "Run: $RUN_ID"
   if (( original_status >= 128 )); then status=$original_status; fi
   [ -z "$CLEANUP_PARAMETER_DIR" ] || rm -rf -- "$CLEANUP_PARAMETER_DIR"
+  cp_interrupt_cleanup
   exit "$status"
 }
 
