@@ -495,6 +495,20 @@ def test_release_admission_check_requires_new_release_summary(
     )
 
 
+@pytest.mark.parametrize("admission", [None, {}])
+def test_release_admission_check_refuses_empty_admission_summary(
+    tmp_path: Path, admission: dict[str, object] | None
+) -> None:
+    environment, state_path = _command_environment(tmp_path, missing_probes=True)
+    summary = json.loads(environment["AZ_SUMMARY"])
+    summary["admissionProbeArtefacts"] = admission
+    environment["AZ_SUMMARY"] = json.dumps(summary)
+    result = _run_command(environment, "r1a2b3c")
+    assert result.returncode == 1
+    assert "The release has no admission probe copies; build a new release." in result.stdout
+    assert not state_path.exists()
+
+
 def test_release_admission_check_rejects_invalid_state_version(tmp_path: Path) -> None:
     environment, _ = _command_environment(tmp_path)
     environment["AZ_VERSION"] = "1.2.3.4"

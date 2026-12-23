@@ -747,6 +747,56 @@ sys.stdout.buffer.write(pem)
 ' "$@"
 }
 
+cp_release_summary_from_markers() {
+  local kind="${1:-}" registry="${2:-}" platform_repository="${3:-}" release_repository="${4:-}"
+  local parsed version platform_key release_key invalid_tag image_tag policy_tag
+  [[ "$kind" == site || "$kind" == images ]] || return 2
+  [[ "$registry" =~ ^[a-z0-9-]+\.azurecr\.io$ ]] || return 1
+  parsed="$(jq -Rn '
+    reduce inputs as $line ({};
+      ($line | index("=")) as $i |
+      if $i == null or has($line[:$i]) then error("invalid markers")
+      else .[$line[:$i]] = $line[($i + 1):] end)
+  ')" || return 1
+  version="$(jq -er '.["RELEASE_FIELD.version"]' <<<"$parsed")" || return 1
+  cp_release_version_valid "$version" || return 1
+  platform_key="$(jq -er '.["PUBLIC_KEY_SPKI.platform"]' <<<"$parsed" |
+    cp_release_public_key_pem platform)" || return 1
+  release_key="$(jq -er '.["PUBLIC_KEY_SPKI.release"]' <<<"$parsed" |
+    cp_release_public_key_pem release)" || return 1
+  invalid_tag="$(cp_release_artefact_tag "$version" invalid)" || return 1
+  image_tag="$(cp_release_artefact_tag "$version" admission-image)" || return 1
+  policy_tag="$(cp_release_artefact_tag "$version" admission-policy)" || return 1
+  jq -cn --argjson markers "$parsed" --arg kind "$kind" --arg version "$version" \
+    --arg registry "$registry" --arg platformRepository "$platform_repository" \
+    --arg releaseRepository "$release_repository" --arg platformKey "$platform_key" \
+    --arg releaseKey "$release_key" --arg invalidTag "$invalid_tag" \
+    --arg imageTag "$image_tag" --arg policyTag "$policy_tag" '
+      def artefact($key; $tag):
+        if $markers["RELEASE_DIGEST." + $key] == null then null
+        else {tag: $tag, digest: $markers["RELEASE_DIGEST." + $key]} end;
+      if $kind == "images" then
+        {version: $version, images: (
+          reduce ($markers | keys[] | select(startswith("RELEASE_DIGEST.image."))) as $name
+            ({}; ($name | ltrimstr("RELEASE_DIGEST.image.")) as $key |
+              .[$key] = ($registry + "/" + $markers["RELEASE_FIELD.image." + $key + ".path"] +
+                "@" + $markers[$name])))}
+      else
+        (artefact("admission-image"; $imageTag)) as $image |
+        (artefact("admission-policy"; $policyTag)) as $policy |
+        {version: $version, platformRepository: $platformRepository,
+         releaseRepository: $releaseRepository,
+         platformArtefact: artefact("platform"; $version),
+         releaseArtefact: artefact("release"; $version),
+         invalidReleaseArtefact: artefact("invalid-release"; $invalidTag),
+         admissionProbeArtefacts:
+           (if $image == null and $policy == null then null
+            else ({} + (if $image == null then {} else {image: $image} end)
+                     + (if $policy == null then {} else {policy: $policy} end)) end),
+         platformPublicKey: ($platformKey + "\n"), releasePublicKey: ($releaseKey + "\n")}
+      end'
+}
+
 cp_wait_error_message() {
   printf '%s\n' "$1" | awk '
     /^[[:space:]]*ERROR([[:space:]:]|$)/ { print; found = 1; exit }

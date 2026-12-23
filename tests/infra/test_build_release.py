@@ -1769,6 +1769,87 @@ def test_release_marker_parser_rejects_unknown_kind() -> None:
     assert result.stderr == "Invalid release marker kind.\n"
 
 
+@pytest.mark.parametrize("kind", ["site", "images"])
+def test_release_summary_from_markers_matches_legacy(
+    release_environment: dict[str, Any], kind: str
+) -> None:
+    built = _run_build(release_environment)
+    assert built.returncode == 0, built.stderr + built.stdout
+    environment = release_environment["env"].copy()
+    environment["FAKE_SUMMARY"] = str(release_environment["capture"] / "summary.json")
+    platform = f"oci://{REGISTRY}/releases/platform"
+    release = f"oci://{REGISTRY}/releases/local-zone"
+    command = [
+        require_tool("bash"),
+        str(ROOT / "scripts/build/read-summary.sh"),
+        REGISTRY,
+        VERSION,
+        CLIENT_ID,
+        kind,
+    ]
+    legacy = subprocess.run(  # noqa: S603
+        command, env=environment, capture_output=True, text=True, check=True, timeout=30
+    )
+    markers = subprocess.run(  # noqa: S603
+        [*command, "markers", platform, release],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    parsed = _parse_release_markers(markers.stdout, kind)
+    assert parsed.returncode == 0, parsed.stderr
+    rebuilt = subprocess.run(  # noqa: S603
+        [
+            require_tool("bash"),
+            "-c",
+            'source "$1"; cp_release_summary_from_markers "$2" "$3" "$4" "$5"',
+            "summary",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            kind,
+            REGISTRY,
+            platform,
+            release,
+        ],
+        input=parsed.stdout,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    assert json.loads(rebuilt.stdout) == json.loads(legacy.stdout)
+
+
+@pytest.mark.parametrize("names", [(), ("image",), ("policy",), ("image", "policy")])
+def test_release_summary_from_markers_optional_admission(names: tuple[str, ...]) -> None:
+    digest = "sha256:" + "a" * 64
+    lines = _site_marker_lines()
+    lines.extend(f"RELEASE_DIGEST admission-{name}={digest}" for name in names)
+    parsed = _parse_release_markers("\n".join(lines) + "\n")
+    assert parsed.returncode == 0, parsed.stderr
+    result = subprocess.run(  # noqa: S603
+        [
+            require_tool("bash"),
+            "-c",
+            'source "$1"; cp_release_summary_from_markers site "$2" platform release',
+            "summary",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            REGISTRY,
+        ],
+        input=parsed.stdout,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    admission = json.loads(result.stdout)["admissionProbeArtefacts"]
+    expected = {name: {"tag": f"{VERSION}-admission-{name}", "digest": digest} for name in names}
+    assert admission == (expected or None)
+
+
 def _release_public_key_pem(name: str, value: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603
         [
