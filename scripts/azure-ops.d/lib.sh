@@ -537,6 +537,20 @@ for line in sys.stdin:
 '
 }
 
+cp_release_version_valid() {
+  local version="${1:-}" masked
+  [[ "$version" =~ ^[A-Za-z0-9._+-]{1,39}$ ]] || return 1
+  [[ ! "$version" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  masked="$(printf '%s' "$version" | cp_mask_text)" || return 1
+  [[ "$masked" == "$version" ]]
+}
+
+cp_release_version_check() {
+  cp_release_version_valid "${1:-}" && return 0
+  printf 'Invalid release version.\n' >&2
+  return 3
+}
+
 cp_wait_error_message() {
   printf '%s\n' "$1" | awk '
     /^[[:space:]]*ERROR([[:space:]:]|$)/ { print; found = 1; exit }
@@ -1314,10 +1328,7 @@ cp_release_read() (
   set -euo pipefail
   local version="${1:-}" kind="${2:-}" outputs registry client_id machine state response summary
   local started_machine=false status
-  [[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || {
-    echo "Invalid release version." >&2
-    return 1
-  }
+  cp_release_version_check "$version" || return $?
   [[ "$kind" == site || "$kind" == images ]] || return 1
   cp_init || return 1
   if [ "${CP_DEADLINE:-0}" -eq 0 ]; then

@@ -124,16 +124,13 @@ read_release_version() {
   output="$(run_node_script \
     "set -euo pipefail; k3s kubectl -n release-check get configmap release-marker -o 'jsonpath={.data.version}'")" ||
     return 1
-  [[ "$output" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || return 1
+  cp_release_version_check "$output" || return $?
   printf '%s\n' "$output"
 }
 
 check_cloud_images() {
   local version expected unit revision current
-  version="$(read_release_version)" || {
-    echo "The site's release marker is unavailable."
-    return 1
-  }
+  version="$(read_release_version)" || return $?
   expected="$(cp_release_images "$version")" || {
     echo "The site's release image manifest is unavailable."
     return 1

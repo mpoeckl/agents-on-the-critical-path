@@ -100,19 +100,13 @@ NODE
     printf 'Reading the release marker on the site node failed (%s).\n' "${BASH_REMATCH[1]}" >&2
     return 1
   fi
-  [[ "$output" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || {
-    printf 'The release marker has an unexpected value (%s characters).\n' "${#output}" >&2
-    return 1
-  }
+  cp_release_version_check "$output" || return $?
   printf '%s\n' "$output"
 }
 
 check_cloud_images() {
   local version expected unit revision current
-  version="$(read_release_version)" || {
-    echo "The site's release marker is unavailable."
-    return 1
-  }
+  version="$(read_release_version)" || return $?
   expected="$(cp_release_images "$version")" || {
     echo "The site's release image manifest is unavailable."
     return 1

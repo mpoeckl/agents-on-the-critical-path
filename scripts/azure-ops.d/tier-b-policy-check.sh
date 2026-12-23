@@ -220,7 +220,8 @@ main() {
   fi
   release="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
     --query parameters.release.value -o json --only-show-errors 2>/dev/null)" || return 1
-  version="$(jq -er '.releaseArtefact.tag | strings | select(test("^[0-9a-f]{7,40}-[0-9]+$"))' <<<"$release")" || return 1
+  version="$(jq -er '.releaseArtefact.tag | strings | select(length > 0)' <<<"$release")" || return 1
+  cp_release_version_check "$version" || return $?
   registry="$(cp_stack_output cp-platform "$RG_PLATFORM" registryLoginServer 2>/dev/null |
     jq -er 'strings | select(test("^[a-z0-9-]+\\.azurecr\\.io$"))')" || return 1
   images="$(cp_release_read "$version" images 2>/dev/null)" || {

@@ -176,10 +176,11 @@ main() {
     echo "The site release state could not be read."
     return 1
   }
-  marker="$(jq -er '.marker | strings | select(test("^[0-9a-f]{7,40}-[0-9]+$"))' <<<"$SIGNATURE_PROBE")" || {
+  marker="$(jq -er '.marker | strings | select(length > 0)' <<<"$SIGNATURE_PROBE")" || {
     echo "The site release marker is unavailable."
     return 1
   }
+  cp_release_version_check "$marker" || return $?
   summary="$(cp_release_read "$marker" site)" || {
     echo "The release summary could not be read."
     return 1

@@ -117,9 +117,8 @@ main() {
     *) echo "Unknown site profile."; return 1 ;;
   esac
   local requested_mode="${CP_IDENTITY_MODE:-workload-identity}"
-  if [ -n "$version" ] && [[ ! "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]]; then
-    echo "Invalid release version; expected a commit hash and build number."
-    return 1
+  if [ -n "$version" ]; then
+    cp_release_version_check "$version" || return $?
   fi
   cp_init || return 1
   CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"

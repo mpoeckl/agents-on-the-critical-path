@@ -217,6 +217,88 @@ cp_vm_run_command_wait
     assert "did not finish within the execution time limit" not in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("abcdef0-42", 0),
+        ("abcdef0-202612231037", 0),
+        ("release_candidate+1", 0),
+        ("1.2.3.4", 1),
+        ("a" * 40, 1),
+    ],
+)
+def test_release_version_validator(version: str, expected: int) -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_release_version_valid "$VERSION"'],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "VERSION": version},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "site-up r123456 1.2.3.4",
+        "tier-a-run 1.2.3.4",
+        "tier-b-site-up r123456 1.2.3.4",
+        "cloud-zone-up 1.2.3.4",
+        "cancel-check 1.2.3.4",
+    ],
+)
+def test_invalid_release_version_fails_preflight_before_azure(tmp_path: Path, command: str) -> None:
+    az_log = tmp_path / "az.log"
+    fake_az = tmp_path / "az"
+    fake_az.write_text(
+        '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >>"$AZ_LOG"\n',
+        encoding="utf-8",
+    )
+    fake_az.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(DISPATCHER), f"/azure {command}"],
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "AZ_LOG": str(az_log),
+            "AZURE_RESOURCE_GROUP": "rg-test",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert "Invalid release version." in result.stdout + result.stderr
+    assert not az_log.exists()
+
+
+def test_release_read_rejects_invalid_version_before_azure(tmp_path: Path) -> None:
+    az_log = tmp_path / "az.log"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; cp_release_read 1.2.3.4 site',
+        ],
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(LIBRARY),
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "AZ_LOG": str(az_log),
+            "AZURE_RESOURCE_GROUP": "rg-test",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 3
+    assert result.stderr == "Invalid release version.\n"
+    assert not az_log.exists()
+
+
 def test_masking_preserves_whitespace_around_guid_and_ip() -> None:
     result = subprocess.run(
         ["bash", "-c", 'source "$CP_LIBRARY"; cp_mask_text'],

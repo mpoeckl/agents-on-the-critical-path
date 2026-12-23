@@ -188,10 +188,7 @@ main() {
     echo "Invalid run ID; expected r followed by six lower-case hexadecimal characters."
     return 1
   }
-  [[ "$2" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || {
-    echo "Invalid release version; expected a commit hash and build number."
-    return 1
-  }
+  cp_release_version_check "$2" || return $?
   cp_init || return 1
   cp_deadline 110 || return 1
   tier_b_site_install_extensions || return 1
