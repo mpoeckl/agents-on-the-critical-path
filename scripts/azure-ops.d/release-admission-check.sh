@@ -212,7 +212,7 @@ main() {
   ADMISSION_PROBE_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/tier-a/release_admission_check.sh"
   SITE_PARAMETERS="$(mktemp)"
 
-  local state configured summary image_tag policy_tag
+  local state configured summary image_tag policy_tag response marker_line
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
   [ "$state" = succeeded ] || {
     echo "The site stack must have succeeded."
@@ -233,31 +233,25 @@ main() {
     return 1
   }
   site_prepare "$1" || return 1
-  admission_probe || {
-    echo "The site release state could not be read."
-    return 1
-  }
-  ADMISSION_MARKER="$(jq -er '.marker | strings | select(length > 0)' \
-    <<<"$ADMISSION_PROBE")" || {
+  response="$(cp_vm_run_command "$RG_SITE" "$(site_node_name)" release-admission-version \
+    'set -euo pipefail; version="$(k3s kubectl -n release-check get configmap release-marker -o "jsonpath={.data.version}")"; printf "RELEASE_FIELD version=%s\n" "$version"')" || {
     echo "The site release marker is unavailable."
     return 1
   }
+  marker_line="$(jq -er '.value | select(type == "array" and length == 1) | .[0] |
+    select(.code == "ProvisioningState/succeeded") | .message | strings |
+    capture("\\A(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[^\\n]+)\\n\\n\\[stderr\\]\\n\\s*\\z") | .out' \
+    <<<"$response")" || {
+    echo "The site release marker is unavailable."
+    return 1
+  }
+  [[ "$marker_line" == "RELEASE_FIELD version="* ]] || {
+    echo "The site release marker is unavailable."
+    return 1
+  }
+  ADMISSION_MARKER="${marker_line#RELEASE_FIELD version=}"
   cp_release_version_valid "$ADMISSION_MARKER" || {
     echo "The site release marker is unavailable."
-    return 1
-  }
-  ADMISSION_APPLIED="$(jq -er '.applied | strings | select(length > 0)' \
-    <<<"$ADMISSION_PROBE")" || {
-    echo "The release configuration has no applied revision."
-    return 1
-  }
-  ADMISSION_POLICY_GENERATION="$(jq -er '.policyGeneration | numbers | select(. > 0)' \
-    <<<"$ADMISSION_PROBE")" || {
-    echo "The admission policy state is unavailable."
-    return 1
-  }
-  jq -e '.policyAction == "Deny"' <<<"$ADMISSION_PROBE" >/dev/null || {
-    echo "The admission policy is not enforcing."
     return 1
   }
   summary="$(cp_release_read "$ADMISSION_MARKER" site)" || {
@@ -282,6 +276,24 @@ main() {
     else
       echo "The release summary does not match the deployed release."
     fi
+    return 1
+  }
+  admission_probe || {
+    echo "The site release state could not be read."
+    return 1
+  }
+  ADMISSION_APPLIED="$(jq -er '.applied | strings | select(length > 0)' \
+    <<<"$ADMISSION_PROBE")" || {
+    echo "The release configuration has no applied revision."
+    return 1
+  }
+  ADMISSION_POLICY_GENERATION="$(jq -er '.policyGeneration | numbers | select(. > 0)' \
+    <<<"$ADMISSION_PROBE")" || {
+    echo "The admission policy state is unavailable."
+    return 1
+  }
+  jq -e '.policyAction == "Deny"' <<<"$ADMISSION_PROBE" >/dev/null || {
+    echo "The admission policy is not enforcing."
     return 1
   }
   jq -e --arg marker "$ADMISSION_MARKER" '

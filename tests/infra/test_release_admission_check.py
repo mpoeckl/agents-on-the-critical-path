@@ -221,6 +221,8 @@ def _command_environment(
             args = sys.argv[1:]
             state_path = Path(os.environ["AZ_STATE"])
             state = json.loads(state_path.read_text()) if state_path.exists() else {"updates": []}
+            command_path = Path(os.environ["AZ_COMMAND_STATE"])
+            commands = json.loads(command_path.read_text()) if command_path.exists() else {}
             with Path(os.environ["AZ_LOG"]).open("a", encoding="utf-8") as log:
                 log.write(json.dumps(args) + "\\n")
             outputs = {
@@ -290,7 +292,7 @@ def _command_environment(
                             item["complianceState"] = "Non-compliant"
                 print(json.dumps(configs))
             elif args[:3] == ["vm", "run-command", "show"]:
-                command = state.get("run_command")
+                command = commands.get(args[args.index("--run-command-name") + 1])
                 if command is None:
                     print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
                     raise SystemExit(1)
@@ -303,7 +305,9 @@ def _command_environment(
                 }))
             elif args[:3] == ["vm", "run-command", "create"]:
                 run_name = args[args.index("--run-command-name") + 1]
-                if run_name == "cp-release-admission-probe":
+                if run_name == "cp-release-admission-version":
+                    stdout = "RELEASE_FIELD version=" + os.environ["AZ_VERSION"]
+                elif run_name == "cp-release-admission-probe":
                     overrides = state["updates"][-1] if state["updates"] else {}
                     tag = overrides.get("release-check", {}).get("tag")
                     mode = os.environ.get("AZ_FAILURE_MODE", "")
@@ -337,14 +341,14 @@ def _command_environment(
                     stdout = json.dumps(payload, separators=(",", ":"))
                 else:
                     stdout = json.dumps(json.loads(os.environ["AZ_SUMMARY"]), separators=(",", ":"))
-                state["run_command"] = {
+                commands[run_name] = {
                     "hash": args[args.index("--tags") + 1].split("=", 1)[1],
                     "output": stdout,
                 }
-                state_path.write_text(json.dumps(state))
+                command_path.write_text(json.dumps(commands))
             elif args[:3] == ["vm", "run-command", "delete"]:
-                state.pop("run_command", None)
-                state_path.write_text(json.dumps(state))
+                commands.pop(args[args.index("--run-command-name") + 1], None)
+                command_path.write_text(json.dumps(commands))
             elif args[:3] == ["stack", "group", "create"]:
                 parameter_arg = next(arg for arg in args if arg.startswith("@"))
                 parameters = json.loads(Path(parameter_arg[1:]).read_text())
@@ -380,6 +384,7 @@ def _command_environment(
         "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
         "CP_WAIT_INTERVAL": "0",
         "AZ_STATE": str(state_path),
+        "AZ_COMMAND_STATE": str(tmp_path / "run-commands.json"),
         "AZ_LOG": str(log_path),
         "AZ_CONFIGS": json.dumps(configurations),
         "AZ_SUMMARY": json.dumps(summary),
@@ -477,6 +482,11 @@ def test_release_admission_check_requires_new_release_summary(
     assert result.returncode == 1
     assert "build a new release" in result.stdout
     assert not state_path.exists()
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    assert not any(
+        call[:3] == ["vm", "run-command", "create"] and "cp-release-admission-probe" in call
+        for call in calls
+    )
 
 
 def test_release_admission_check_rejects_invalid_state_version(tmp_path: Path) -> None:
