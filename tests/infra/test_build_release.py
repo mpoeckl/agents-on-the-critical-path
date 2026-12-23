@@ -1681,6 +1681,39 @@ def test_build_release_command_rejects_invalid_version_before_azure(
     assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
 
 
+def test_build_release_resume_preserves_derived_version(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    environment.pop("CP_RELEASE_NUMBER")
+    environment["CP_MAX_MINUTES"] = "0"
+    fake_bin = Path(environment["PATH"].split(os.pathsep)[0])
+    real_date = require_tool("date")
+    _write_executable(
+        fake_bin / "date",
+        f'#!/bin/sh\nif [ "$1" = -u ]; then echo 202612231234; else exec "{real_date}" "$@"; fi\n',
+    )
+    bash = require_tool("bash")
+    dispatcher = ROOT / "scripts/azure-ops.sh"
+    result = subprocess.run(  # noqa: S603
+        [bash, str(dispatcher), "/azure build-release"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        timeout=30,
+    )
+    version = "0123456-202612231234"
+    assert result.returncode == 75, result.stdout + result.stderr
+    assert f'resume="CP_RELEASE_NUMBER={version} build-release"' in result.stdout
+    environment.pop("CP_MAX_MINUTES")
+    environment["CP_RELEASE_NUMBER"] = version
+    environment["AZ_RECEIPT_VERSION"] = version
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Version: {version}" in result.stdout
+
+
 def test_build_release_command_starts_and_deallocates_only_deallocated_machine(
     build_command_environment: dict[str, str],
 ) -> None:

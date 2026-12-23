@@ -638,6 +638,15 @@ PY
 
   *)
     if [[ "$op" =~ ^[a-z][a-z0-9-]{1,30}$ ]] && [ -f "$script_dir/azure-ops.d/$op.sh" ]; then
+      if [ "$op" = build-release ] && [ "${#words[@]}" -eq 2 ]; then
+        if [ -z "${CP_RELEASE_NUMBER+x}" ] && [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+          CP_RELEASE_NUMBER="${GITHUB_SHA:0:7}-$(date -u +%Y%m%d%H%M)"
+          export CP_RELEASE_NUMBER
+        fi
+        if [ -n "${CP_RELEASE_NUMBER:-}" ] && cp_release_version_valid "$CP_RELEASE_NUMBER"; then
+          CP_COMMAND_RESULT_RESUME="CP_RELEASE_NUMBER=$CP_RELEASE_NUMBER build-release"
+        fi
+      fi
       if command -v setsid >/dev/null 2>&1; then
         CP_COMMAND_CHILD_GROUP=true
         (trap - EXIT INT TERM; exec setsid bash "$script_dir/azure-ops.d/$op.sh" "${words[@]:2}") <&0 &
