@@ -337,7 +337,7 @@ check_cloud_images() {
     return $?
   version="$NODE_OUTPUT"
   checkpoint "release version"
-  cp_release_version_check "$version" || return $?
+  cp_release_version_valid "$version" || return 1
   checkpoint "release images"
   CALL_RELEASE=true
   bounded_call 1200 cp_release_images "$version" || return $?

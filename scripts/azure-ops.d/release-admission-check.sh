@@ -242,7 +242,10 @@ main() {
     echo "The site release marker is unavailable."
     return 1
   }
-  cp_release_version_check "$ADMISSION_MARKER" || return $?
+  cp_release_version_valid "$ADMISSION_MARKER" || {
+    echo "The site release marker is unavailable."
+    return 1
+  }
   ADMISSION_APPLIED="$(jq -er '.applied | strings | select(length > 0)' \
     <<<"$ADMISSION_PROBE")" || {
     echo "The release configuration has no applied revision."

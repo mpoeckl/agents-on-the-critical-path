@@ -479,6 +479,15 @@ def test_release_admission_check_requires_new_release_summary(
     assert not state_path.exists()
 
 
+def test_release_admission_check_rejects_invalid_state_version(tmp_path: Path) -> None:
+    environment, _ = _command_environment(tmp_path)
+    environment["AZ_VERSION"] = "1.2.3.4"
+    result = _run_command(environment, "r1a2b3c")
+    assert result.returncode == 1
+    assert "The site release marker is unavailable." in result.stdout
+    assert "Invalid release version." not in result.stdout + result.stderr
+
+
 def test_release_admission_check_rejects_wrong_arguments_before_azure(
     tmp_path: Path,
 ) -> None:

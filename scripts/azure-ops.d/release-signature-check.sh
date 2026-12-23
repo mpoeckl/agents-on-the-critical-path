@@ -180,7 +180,10 @@ main() {
     echo "The site release marker is unavailable."
     return 1
   }
-  cp_release_version_check "$marker" || return $?
+  cp_release_version_valid "$marker" || {
+    echo "The site release marker is unavailable."
+    return 1
+  }
   summary="$(cp_release_read "$marker" site)" || {
     echo "The release summary could not be read."
     return 1

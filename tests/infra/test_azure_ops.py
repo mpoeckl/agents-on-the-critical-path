@@ -294,7 +294,7 @@ def test_release_read_rejects_invalid_version_before_azure(tmp_path: Path) -> No
         check=False,
         timeout=30,
     )
-    assert result.returncode == 3
+    assert result.returncode == 1
     assert result.stderr == "Invalid release version.\n"
     assert not az_log.exists()
 

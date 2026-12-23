@@ -1328,7 +1328,10 @@ cp_release_read() (
   set -euo pipefail
   local version="${1:-}" kind="${2:-}" outputs registry client_id machine state response summary
   local started_machine=false status
-  cp_release_version_check "$version" || return $?
+  cp_release_version_valid "$version" || {
+    echo "Invalid release version." >&2
+    return 1
+  }
   [[ "$kind" == site || "$kind" == images ]] || return 1
   cp_init || return 1
   if [ "${CP_DEADLINE:-0}" -eq 0 ]; then
