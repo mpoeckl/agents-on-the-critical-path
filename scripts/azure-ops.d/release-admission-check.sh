@@ -234,7 +234,7 @@ main() {
   }
   site_prepare "$1" || return 1
   response="$(cp_vm_run_command "$RG_SITE" "$(site_node_name)" release-admission-version \
-    'set -euo pipefail; version="$(k3s kubectl -n release-check get configmap release-marker -o "jsonpath={.data.version}")"; printf "RELEASE_FIELD version=%s\n" "$version"')" || {
+    $'#!/usr/bin/env bash\n''set -euo pipefail; version="$(k3s kubectl -n release-check get configmap release-marker -o "jsonpath={.data.version}")"; printf "RELEASE_FIELD version=%s\n" "$version"')" || {
     echo "The site release marker is unavailable."
     return 1
   }

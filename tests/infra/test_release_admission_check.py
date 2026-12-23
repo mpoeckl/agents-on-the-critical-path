@@ -483,6 +483,12 @@ def test_release_admission_check_requires_new_release_summary(
     assert "build a new release" in result.stdout
     assert not state_path.exists()
     calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    version_create = next(
+        call
+        for call in calls
+        if call[:3] == ["vm", "run-command", "create"] and "cp-release-admission-version" in call
+    )
+    assert version_create[version_create.index("--script") + 1].startswith("#!/usr/bin/env bash\n")
     assert not any(
         call[:3] == ["vm", "run-command", "create"] and "cp-release-admission-probe" in call
         for call in calls
