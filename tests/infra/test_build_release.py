@@ -1348,7 +1348,7 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
         "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
         "CP_WAIT_INTERVAL": "0",
         "GITHUB_SHA": COMMIT,
-        "GITHUB_RUN_NUMBER": "42",
+        "CP_RELEASE_NUMBER": VERSION,
         "GITHUB_SERVER_URL": "https://github.com",
         "GITHUB_REPOSITORY": "mpoeckl/agents-on-the-critical-path",
     }
@@ -1640,6 +1640,45 @@ def test_release_read_reports_non_json_or_missing_status_shape(
         shape,
     ]
     assert _count_calls(calls, ["vm", "run-command", "create"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"), [("release_1", "release_1"), (None, "0123456-202612231234")]
+)
+def test_build_release_command_version_sources(
+    build_command_environment: dict[str, str], configured: str | None, expected: str
+) -> None:
+    environment = build_command_environment
+    fake_bin = Path(environment["PATH"].split(os.pathsep)[0])
+    real_date = require_tool("date")
+    _write_executable(
+        fake_bin / "date",
+        f'#!/bin/sh\nif [ "$1" = -u ]; then echo 202612231234; else exec "{real_date}" "$@"; fi\n',
+    )
+    if configured is None:
+        environment.pop("CP_RELEASE_NUMBER")
+    else:
+        environment["CP_RELEASE_NUMBER"] = configured
+    environment["AZ_RECEIPT_VERSION"] = expected
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Version: {expected}" in result.stdout
+    calls = [
+        json.loads(line)
+        for line in Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(f"arg3={expected}" in call for call in calls)
+
+
+@pytest.mark.parametrize("version", ["", ".bad", "-bad", "bad+value", "1.2.3.4", "a" * 40])
+def test_build_release_command_rejects_invalid_version_before_azure(
+    build_command_environment: dict[str, str], version: str
+) -> None:
+    build_command_environment["CP_RELEASE_NUMBER"] = version
+    result = _run_build_command(build_command_environment)
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert "Invalid release version." in result.stdout + result.stderr
+    assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
 
 
 def test_build_release_command_starts_and_deallocates_only_deallocated_machine(

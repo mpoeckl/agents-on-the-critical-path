@@ -75,19 +75,23 @@ main() {
   cp_init
   cp_deadline 85
 
-  local commit="${GITHUB_SHA:-}" run_number="${GITHUB_RUN_NUMBER:-}"
+  local commit="${GITHUB_SHA:-}"
   local server="${GITHUB_SERVER_URL:-}" repository="${GITHUB_REPOSITORY:-}"
   local outputs registry key_vault release_key platform_key client_id state
   local repository_url version tools_response build_response guest summary rows line
   local marker_count=0 marker_repository marker_digest digests='{}'
   local commit_marker_count=0 commit_marker
-  [[ "$commit" =~ ^[0-9a-f]{40}$ && "$run_number" =~ ^[0-9]+$ && "$run_number" != 0 ]] ||
-    cp_fail "GitHub commit or run number is invalid."
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || cp_fail "GitHub commit is invalid."
+  if [ "${CP_RELEASE_NUMBER+x}" ]; then
+    version="$CP_RELEASE_NUMBER"
+  else
+    version="${commit:0:7}-$(date -u +%Y%m%d%H%M)"
+  fi
+  cp_release_version_check "$version" || return $?
   [[ "$server" =~ ^https://[A-Za-z0-9.-]+$ &&
     "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
     cp_fail "GitHub repository settings are invalid."
   repository_url="$server/$repository.git"
-  version="${commit:0:7}-$run_number"
 
   outputs="$(run_bounded az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
     --query outputs --output json --only-show-errors 2>/dev/null)" ||
