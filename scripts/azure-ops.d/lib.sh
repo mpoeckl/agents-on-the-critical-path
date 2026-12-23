@@ -617,10 +617,15 @@ cp_release_version_check() {
 }
 
 cp_release_parse_markers() {
+  if [ "$#" -ne 1 ] || [[ "$1" != site && "$1" != images ]]; then
+    echo "Invalid release marker kind." >&2
+    return 2
+  fi
   python3 -c '
 import re
 import sys
 
+read_kind = sys.argv[1]
 field = r"[A-Za-z0-9._:+-]{1,39}"
 digest = r"sha256:[0-9a-f]{64}"
 patterns = {
@@ -638,35 +643,69 @@ unsafe = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|"
     r"([0-9]{1,3}\.){3}[0-9]{1,3}"
 )
+def fail(reason):
+    print(f"Invalid release markers: {reason}.", file=sys.stderr)
+    sys.exit(1)
+
 try:
     for line in sys.stdin:
         line = line.removesuffix("\n")
         kind, separator, content = line.partition(" ")
-        match = patterns[kind].fullmatch(content) if separator and kind in patterns else None
+        if not separator or kind not in patterns:
+            fail("unexpected line type")
+        key = content.partition("=")[0]
+        safe_key = (
+            re.fullmatch(r"[A-Za-z0-9._:+-]{1,39}", key)
+            and not unsafe.search(key)
+        )
+        label = f"{kind} {key}" if safe_key else kind
+        match = patterns[kind].fullmatch(content)
         if match is None:
-            raise ValueError()
+            fail(f"malformed {label}")
         key, value = content.split("=", 1)
         name = f"{kind}.{key}"
-        if name in seen or (kind == "CHECK" and value != "ok"):
-            raise ValueError()
+        if name in seen:
+            fail(f"duplicate {label}")
+        if kind == "CHECK" and value != "ok":
+            fail(f"mismatch {label}")
         if kind == "RELEASE_FIELD":
             if unsafe.search(content):
-                raise ValueError()
+                fail(f"malformed {label}")
             if key == "version" and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,38}", value):
-                raise ValueError()
+                fail(f"malformed {label}")
         if key.startswith("image.") and (
             unsafe.search(key) or re.search(r"[A-Za-z0-9+/=_-]{40,}", line.split("sha256:")[0])
         ):
-            raise ValueError()
+            fail(f"malformed {label}")
+        if read_kind == "site" and (key.startswith("image.") or name == "CHECK.images"):
+            fail(f"unexpected {label}")
         seen.add(name)
         items.append(f"{name}={value}")
-    if "RELEASE_FIELD.version" not in seen:
-        raise ValueError()
-except (UnicodeError, ValueError):
-    print("Invalid release markers.", file=sys.stderr)
-    sys.exit(1)
+except UnicodeError:
+    fail("invalid encoding")
+required = [
+    "RELEASE_FIELD.version", "CHECK.tags", "CHECK.repositories",
+    "RELEASE_DIGEST.platform", "RELEASE_DIGEST.release",
+    "PUBLIC_KEY_SPKI.platform", "PUBLIC_KEY_SPKI.release",
+]
+if read_kind == "images":
+    required.append("CHECK.images")
+for name in required:
+    if name not in seen:
+        fail(f"missing {name.replace(chr(46), chr(32), 1)}")
+if read_kind == "images":
+    digests = {name[len("RELEASE_DIGEST.image."):] for name in seen
+               if name.startswith("RELEASE_DIGEST.image.")}
+    paths = {name[len("RELEASE_FIELD.image."):-len(".path")] for name in seen
+             if name.startswith("RELEASE_FIELD.image.") and name.endswith(".path")}
+    for key in sorted(digests - paths):
+        fail(f"missing RELEASE_FIELD image.{key}.path")
+    for key in sorted(paths - digests):
+        fail(f"missing RELEASE_DIGEST image.{key}")
+    if not digests:
+        fail("missing RELEASE_DIGEST image")
 print("\n".join(items))
-'
+' "$1"
 }
 
 cp_release_public_key_pem() {

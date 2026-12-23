@@ -1632,14 +1632,15 @@ def _count_calls(calls: list[list[str]], prefix: list[str]) -> int:
     return sum(call[: len(prefix)] == prefix for call in calls)
 
 
-def _parse_release_markers(markers: str) -> subprocess.CompletedProcess[str]:
+def _parse_release_markers(markers: str, kind: str = "site") -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603
         [
             require_tool("bash"),
             "-c",
-            'source "$1"; cp_release_parse_markers',
+            'source "$1"; cp_release_parse_markers "$2"',
             "parse",
             str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            kind,
         ],
         input=markers,
         capture_output=True,
@@ -1648,47 +1649,122 @@ def _parse_release_markers(markers: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_release_marker_parser_accepts_complete_output() -> None:
+def _site_marker_lines() -> list[str]:
     key = "".join(PUBLIC_KEY.splitlines()[1:-1])
     digest = "sha256:" + "a" * 64
-    lines = [
+    return [
         f"RELEASE_FIELD version={VERSION}",
         "CHECK tags=ok",
         "CHECK repositories=ok",
-        "CHECK images=ok",
         f"PUBLIC_KEY_SPKI platform={key}",
         f"PUBLIC_KEY_SPKI release={key}",
         f"RELEASE_DIGEST platform={digest}",
         f"RELEASE_DIGEST release={digest}",
     ]
+
+
+@pytest.mark.parametrize("kind", ["site", "images"])
+def test_release_marker_parser_accepts_complete_output(kind: str) -> None:
+    lines = _site_marker_lines()
+    digest = "sha256:" + "a" * 64
+    if kind == "images":
+        lines.append("CHECK images=ok")
     for index in range(12):
-        lines += [
-            f"RELEASE_FIELD image.unit-{index}.path=unit-{index}",
-            f"RELEASE_DIGEST image.unit-{index}={digest}",
-        ]
-    result = _parse_release_markers("\n".join(lines) + "\n")
+        if kind == "images":
+            lines += [
+                f"RELEASE_FIELD image.unit-{index}.path=unit-{index}",
+                f"RELEASE_DIGEST image.unit-{index}={digest}",
+            ]
+    result = _parse_release_markers("\n".join(lines) + "\n", kind)
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     assert result.stdout.splitlines() == [line.replace(" ", ".", 1) for line in lines]
 
 
 @pytest.mark.parametrize(
-    "markers",
+    ("markers", "error"),
     [
-        "RELEASE_FIELD version=v1\nUNKNOWN secret-value\n",
-        "RELEASE_FIELD version=v1\nRELEASE_FIELD version=v1\n",
-        "CHECK tags=ok\n",
-        "RELEASE_FIELD version=v1\nCHECK tags=mismatch\n",
-        "RELEASE_FIELD version=v1\nRELEASE_DIGEST platform=sha256:abc\n",
-        "RELEASE_FIELD version=1.2.3.4\n",
-        "RELEASE_FIELD version=v1\nPUBLIC_KEY_SPKI other=" + "a" * 100 + "\n",
+        ("UNKNOWN secret-value\n", "unexpected line type"),
+        ("RELEASE_FIELD version=v1\nRELEASE_FIELD version=v1\n", "duplicate RELEASE_FIELD version"),
+        ("CHECK tags=mismatch\n", "mismatch CHECK tags"),
+        ("RELEASE_DIGEST platform=sha256:abc\n", "malformed RELEASE_DIGEST platform"),
+        ("RELEASE_FIELD version=1.2.3.4\n", "malformed RELEASE_FIELD version"),
+        ("PUBLIC_KEY_SPKI other=" + "a" * 100 + "\n", "malformed PUBLIC_KEY_SPKI other"),
     ],
 )
-def test_release_marker_parser_refuses_invalid_output(markers: str) -> None:
+def test_release_marker_parser_refuses_invalid_output(markers: str, error: str) -> None:
     result = _parse_release_markers(markers)
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr == "Invalid release markers.\n"
+    assert result.stderr == f"Invalid release markers: {error}.\n"
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "RELEASE_FIELD version",
+        "CHECK tags",
+        "CHECK repositories",
+        "RELEASE_DIGEST platform",
+        "RELEASE_DIGEST release",
+        "PUBLIC_KEY_SPKI platform",
+        "PUBLIC_KEY_SPKI release",
+        "CHECK images",
+    ],
+)
+def test_release_marker_parser_requires_each_marker(missing: str) -> None:
+    lines = _site_marker_lines() + [
+        "CHECK images=ok",
+        "RELEASE_FIELD image.unit.path=unit",
+        "RELEASE_DIGEST image.unit=sha256:" + "a" * 64,
+    ]
+    lines = [line for line in lines if not line.startswith(missing + "=")]
+    result = _parse_release_markers("\n".join(lines) + "\n", "images")
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == f"Invalid release markers: missing {missing}.\n"
+
+
+@pytest.mark.parametrize(
+    ("extra", "kind", "error"),
+    [
+        ("", "images", "missing CHECK images"),
+        ("CHECK images=ok\n", "images", "missing RELEASE_DIGEST image"),
+        (
+            "CHECK images=ok\nRELEASE_DIGEST image.unit=sha256:" + "a" * 64 + "\n",
+            "images",
+            "missing RELEASE_FIELD image.unit.path",
+        ),
+        (
+            "CHECK images=ok\nRELEASE_FIELD image.unit.path=unit\n",
+            "images",
+            "missing RELEASE_DIGEST image.unit",
+        ),
+        (
+            "RELEASE_FIELD image.unit.path=unit\n",
+            "site",
+            "unexpected RELEASE_FIELD image.unit.path",
+        ),
+        (
+            "RELEASE_DIGEST image.unit=sha256:" + "a" * 64 + "\n",
+            "site",
+            "unexpected RELEASE_DIGEST image.unit",
+        ),
+        ("CHECK images=ok\n", "site", "unexpected CHECK images"),
+    ],
+)
+def test_release_marker_parser_enforces_image_pairs(extra: str, kind: str, error: str) -> None:
+    result = _parse_release_markers("\n".join(_site_marker_lines()) + "\n" + extra, kind)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == f"Invalid release markers: {error}.\n"
+
+
+def test_release_marker_parser_rejects_unknown_kind() -> None:
+    result = _parse_release_markers("\n".join(_site_marker_lines()), "unknown")
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == "Invalid release marker kind.\n"
 
 
 def _release_public_key_pem(name: str, value: str) -> subprocess.CompletedProcess[str]:
