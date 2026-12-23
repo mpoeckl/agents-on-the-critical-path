@@ -669,6 +669,45 @@ print("\n".join(items))
 '
 }
 
+cp_release_public_key_pem() {
+  python3 -c '
+import base64
+import binascii
+import hashlib
+import re
+import subprocess
+import sys
+
+name = sys.argv[1] if len(sys.argv) == 2 else ""
+label = name if name in ("platform", "release") else "unknown"
+try:
+    if label == "unknown":
+        raise ValueError()
+    value = sys.stdin.read().removesuffix("\n")
+    if not re.fullmatch(r"[A-Za-z0-9+/]{40,1400}={0,2}", value):
+        raise ValueError()
+    der = base64.b64decode(value, validate=True)
+    if base64.b64encode(der).decode("ascii") != value:
+        raise ValueError()
+    def openssl(*options):
+        return subprocess.run(
+            ["openssl", "pkey", "-pubin", "-inform", "DER", *options],
+            input=der, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+        ).stdout
+    details = openssl("-text", "-noout")
+    if not re.search(rb"(?m)^ASN1 OID: prime256v1$", details):
+        raise ValueError()
+    if openssl("-pubout", "-outform", "DER") != der:
+        raise ValueError()
+    pem = openssl("-pubout")
+except (binascii.Error, OSError, UnicodeError, ValueError, subprocess.SubprocessError):
+    print(f"Invalid release public key: {label}.", file=sys.stderr)
+    sys.exit(1)
+print(f"{label} sha256:{hashlib.sha256(der).hexdigest()}", file=sys.stderr)
+sys.stdout.buffer.write(pem)
+' "$@"
+}
+
 cp_wait_error_message() {
   printf '%s\n' "$1" | awk '
     /^[[:space:]]*ERROR([[:space:]:]|$)/ { print; found = 1; exit }

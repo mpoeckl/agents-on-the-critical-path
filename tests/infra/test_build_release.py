@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -1688,6 +1689,70 @@ def test_release_marker_parser_refuses_invalid_output(markers: str) -> None:
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr == "Invalid release markers.\n"
+
+
+def _release_public_key_pem(name: str, value: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        [
+            require_tool("bash"),
+            "-c",
+            'source "$1"; cp_release_public_key_pem "$2"',
+            "public-key",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            name,
+        ],
+        input=value + "\n",
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+
+def test_release_public_key_pem_accepts_p256_and_logs_fingerprint() -> None:
+    value = "".join(PUBLIC_KEY.splitlines()[1:-1])
+    result = _release_public_key_pem("platform", value)
+    assert result.returncode == 0
+    assert result.stdout == PUBLIC_KEY
+    assert (
+        result.stderr == f"platform sha256:{hashlib.sha256(base64.b64decode(value)).hexdigest()}\n"
+    )
+    assert value not in result.stderr
+
+
+@pytest.mark.parametrize("kind", ["truncated", "random", "invalid-base64", "wrong-curve"])
+def test_release_public_key_pem_refuses_invalid_keys(kind: str) -> None:
+    value = "".join(PUBLIC_KEY.splitlines()[1:-1])
+    if kind == "truncated":
+        value = base64.b64encode(base64.b64decode(value)[:-4]).decode()
+    elif kind == "random":
+        value = base64.b64encode(b"not a public key" * 6).decode()
+    elif kind == "invalid-base64":
+        value = value[:-1] + "!"
+    else:
+        key = subprocess.run(  # noqa: S603
+            [
+                require_tool("openssl"),
+                "genpkey",
+                "-algorithm",
+                "EC",
+                "-pkeyopt",
+                "ec_paramgen_curve:secp384r1",
+            ],
+            capture_output=True,
+            check=True,
+        ).stdout
+        der = subprocess.run(  # noqa: S603
+            [require_tool("openssl"), "pkey", "-pubout", "-outform", "DER"],
+            input=key,
+            capture_output=True,
+            check=True,
+        ).stdout
+        value = base64.b64encode(der).decode()
+    result = _release_public_key_pem("release", value)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == "Invalid release public key: release.\n"
+    assert value not in result.stderr
 
 
 def test_release_read_retries_invalid_then_prints_summary_and_cleans_up(
