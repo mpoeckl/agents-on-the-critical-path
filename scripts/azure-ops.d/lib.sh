@@ -519,7 +519,14 @@ export -f cp_max_init cp_keep_signed_in
 
 # Sleeps for a poll interval of a long command, renewing the sign-in first when it is due.
 cp_sleep() {
-  local remaining="$1" slice
+  local remaining="${1:-}" slice
+  [[ "$remaining" =~ ^[0-9]+$ ]] || {
+    echo "Invalid sleep interval." >&2
+    return 2
+  }
+  remaining="${remaining#"${remaining%%[!0]*}"}"
+  remaining="${remaining:-0}"
+  [ "$remaining" != 0 ] || return 0
   cp_interrupted && return 75
   cp_keep_signed_in
   while (( remaining > 0 )); do

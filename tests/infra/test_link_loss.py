@@ -2060,6 +2060,44 @@ bounded_call 400 cp_release_images abcdef0-1
             process.wait(timeout=30)
 
 
+def test_release_timeout_does_not_interrupt_following_node_call(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    environment, log = fake_az
+    environment.update(
+        AZ_RELEASE_TEST="true",
+        RELEASE_STARTED=str(tmp_path / "release-started"),
+        CP_INTERRUPT_FILE=str(tmp_path / "command-interrupt"),
+        AZ_RUN_OUTPUT='{"ok":true}',
+    )
+    result = _function(
+        environment,
+        """
+cp_init
+CP_RUN_ID=r123abc
+CP_DEADLINE=$((SECONDS + 600))
+FLOW_DEADLINE=$((SECONDS + 500))
+CALL_RELEASE=true
+status=0
+bounded_call 2 cp_release_images abcdef0-1 || status=$?
+[ "$status" -eq 124 ]
+[ ! -e "$CP_INTERRUPT_FILE" ]
+[ -z "$CALL_INTERRUPT_DIR" ]
+unset AZ_RELEASE_TEST
+rm -f -- "$AZ_RUN_COMMAND_STATE"
+node_script 'echo cleanup' >/dev/null
+test "$NODE_OUTPUT" = '{"ok":true}'
+test ! -e "$CP_INTERRUPT_FILE"
+""",
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = _calls(log)
+    assert sum(call[:2] == ["vm", "deallocate"] for call in calls) == 1
+    assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 2
+    assert not (tmp_path / "command-interrupt").exists()
+
+
 def test_interrupted_release_retry_pause_runs_cleanup(
     fake_az: tuple[dict[str, str], Path], tmp_path: Path
 ) -> None:

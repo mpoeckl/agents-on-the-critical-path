@@ -35,6 +35,7 @@ NODE_OUTPUT=""
 CALL_OUTPUT=""
 CALL_RELEASE=false
 CALL_TIER_A=false
+CALL_INTERRUPT_DIR=""
 PROBE_OUTPUT=""
 FLOW_DEADLINE=0
 CLEANUP_MODE=false
@@ -152,13 +153,14 @@ stop_call() {
   if [ -z "$NODE_PID" ]; then
     if [ -n "$NODE_OUTPUT_FILE" ]; then rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; fi
     if [ -n "$NODE_ERROR_FILE" ]; then rm -f -- "$NODE_ERROR_FILE"; NODE_ERROR_FILE=""; fi
+    if [ -n "$CALL_INTERRUPT_DIR" ]; then rm -rf -- "$CALL_INTERRUPT_DIR"; CALL_INTERRUPT_DIR=""; fi
     return 0
   fi
   capture_descendants "$NODE_PID"
   if [ "$CALL_RELEASE" = true ]; then
     # Let the release helper unwind and deallocate a machine it started.
     for child in $(ps -o pid= --ppid "$NODE_PID"); do capture_leaves "$child"; done
-    cp_interrupt_request
+    CP_INTERRUPT_FILE="$CALL_INTERRUPT_DIR/interrupted" cp_interrupt_request
     kill -TERM "$NODE_PID" 2>/dev/null || true
     kill_recorded TERM "${LEAVES[@]}"
     sleep 1
@@ -194,6 +196,7 @@ stop_call() {
   NODE_PID=""
   if [ -n "$NODE_OUTPUT_FILE" ]; then rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; fi
   if [ -n "$NODE_ERROR_FILE" ]; then rm -f -- "$NODE_ERROR_FILE"; NODE_ERROR_FILE=""; fi
+  if [ -n "$CALL_INTERRUPT_DIR" ]; then rm -rf -- "$CALL_INTERRUPT_DIR"; CALL_INTERRUPT_DIR=""; fi
   CALL_RELEASE=false
   CALL_TIER_A=false
 }
@@ -209,9 +212,20 @@ bounded_call() {
   if (( deadline <= SECONDS )); then CALL_ERROR="CLI-124"; return 124; fi
   NODE_OUTPUT_FILE="$(mktemp)" || return 1
   NODE_ERROR_FILE="$(mktemp)" || { rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; return 1; }
-  if [ "$CALL_RELEASE" = true ]; then cp_interrupt_init || return $?; fi
+  if [ "$CALL_RELEASE" = true ]; then
+    CALL_INTERRUPT_DIR="$(mktemp -d)" || {
+      rm -f -- "$NODE_OUTPUT_FILE" "$NODE_ERROR_FILE"
+      NODE_OUTPUT_FILE=""
+      NODE_ERROR_FILE=""
+      return 1
+    }
+  fi
   set -m
-  ( CP_AZ_TIMEOUT=$((deadline - SECONDS)); export CP_AZ_TIMEOUT; "$@" ) \
+  ( CP_AZ_TIMEOUT=$((deadline - SECONDS)); export CP_AZ_TIMEOUT
+    if [ "$CALL_RELEASE" = true ]; then
+      CP_INTERRUPT_FILE="$CALL_INTERRUPT_DIR/interrupted"; export CP_INTERRUPT_FILE
+    fi
+    "$@" ) \
     >"$NODE_OUTPUT_FILE" 2>"$NODE_ERROR_FILE" &
   pid=$!
   NODE_PID=$pid
@@ -237,6 +251,7 @@ bounded_call() {
     return 124
   fi
   NODE_PID=""
+  if [ -n "$CALL_INTERRUPT_DIR" ]; then rm -rf -- "$CALL_INTERRUPT_DIR"; CALL_INTERRUPT_DIR=""; fi
   CALL_RELEASE=false
   CALL_TIER_A=false
   response="$(cat "$NODE_OUTPUT_FILE"; printf '.')"

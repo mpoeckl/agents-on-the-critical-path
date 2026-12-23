@@ -286,6 +286,36 @@ def test_sleep_stops_on_shared_interrupt(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("interval", "interrupted", "expected", "error"),
+    [
+        ("0", False, 0, ""),
+        ("0", True, 0, ""),
+        ("1", True, 75, ""),
+        ("0.1", False, 2, "Invalid sleep interval.\n"),
+        ("-1", False, 2, "Invalid sleep interval.\n"),
+        ("abc", False, 2, "Invalid sleep interval.\n"),
+    ],
+)
+def test_sleep_interval_validation(
+    tmp_path: Path, interval: str, interrupted: bool, expected: int, error: str
+) -> None:
+    marker = tmp_path / "interrupt"
+    if interrupted:
+        marker.touch()
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; sleep() { exit 99; }; cp_sleep "$INTERVAL"'],
+        env=os.environ
+        | {"CP_LIBRARY": str(LIBRARY), "CP_INTERRUPT_FILE": str(marker), "INTERVAL": interval},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == expected
+    assert result.stderr == error
+
+
+@pytest.mark.parametrize(
     ("version", "expected"),
     [
         ("abcdef0-42", 0),
