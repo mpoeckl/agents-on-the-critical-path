@@ -509,6 +509,7 @@ cp_mask_text() {
 import re
 import sys
 
+sys.stdin.reconfigure(newline="")
 long_value = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
 token = re.compile(r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*")
 guid = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -531,6 +532,7 @@ for line in sys.stdin:
     line = guid.sub("<id>", line)
     line = email.sub("<email>", line)
     line = ip.sub("<ip>", line)
+    line = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", line)
     sys.stdout.write(line)
 '
 }
@@ -540,7 +542,7 @@ cp_wait_error_message() {
     /^[[:space:]]*ERROR([[:space:]:]|$)/ { print; found = 1; exit }
     !first && /[^[:space:]]/ { first = $0 }
     END { if (!found && first) print first }
-  ' | cp_mask_text | cut -c1-240
+  ' | cp_mask_text | tr '\t' ' ' | cut -c1-240
 }
 
 # A probe prints its progress token and returns 0 when complete or 1 while pending.

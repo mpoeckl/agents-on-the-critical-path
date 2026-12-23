@@ -221,13 +221,13 @@ def test_masking_preserves_whitespace_around_guid_and_ip() -> None:
     result = subprocess.run(
         ["bash", "-c", 'source "$CP_LIBRARY"; cp_mask_text'],
         env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
-        input=f"boot\t{GUID}\t10.40.0.4\n\n",
+        input=f"boot\t{GUID}\t10.40.0.4\x1b[31m\r\x00\x7f\n\n",
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == 0
-    assert result.stdout == "boot\t<id>\t<ip>\n\n"
+    assert result.stdout == "boot\t<id>\t<ip> [31m   \n\n"
 
 
 def test_masking_preserves_only_a_whole_lowercase_oci_digest() -> None:
