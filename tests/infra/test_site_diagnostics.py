@@ -268,9 +268,10 @@ def test_disconnected_diagnostics_runs_only_the_read_only_boot_report(
     assert "| 1 | registry-https | timeout |" in result.stdout
     calls = Path(env["AZ_LOG"]).read_text(encoding="utf-8").splitlines()
     probes = [line for line in calls if line.startswith("vm run-command")]
-    assert len(probes) == 1 and "_site-node-boot.sh" in probes[0]
-    assert "--async-execution true" in probes[0]
-    assert "--script " in probes[0]
+    assert [line.split()[2] for line in probes] == ["show", "create", "show"]
+    assert all("--run-command-name cp-site-node-boot" in line for line in probes)
+    assert "--async-execution true" in probes[1]
+    assert "--script " in probes[1]
     assert not any(line.startswith(("stack group create", "stack group delete")) for line in calls)
 
 
