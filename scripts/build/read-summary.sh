@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
+if [ "$#" -ne 4 ] && [ "$#" -ne 7 ]; then
   exit 1
 fi
 
@@ -10,6 +10,8 @@ version="$2"
 client_id="$3"
 kind="$4"
 mode="${5:-json}"
+platform_repository="${6:-}"
+release_repository="${7:-}"
 tool_dir="${CP_BUILD_TOOLS_DIR:-/var/lib/critical-path-build}"
 export PATH="$tool_dir/bin:$PATH"
 export HOME="${HOME:-/root}"
@@ -47,6 +49,11 @@ release_version_valid "$version" || exit 1
 [[ "$client_id" =~ ^[0-9a-fA-F-]{36}$ ]] || exit 1
 [[ "$kind" == site || "$kind" == images ]] || exit 1
 [[ "$mode" == json || "$mode" == markers ]] || exit 1
+if [ "$mode" = markers ]; then
+  [ "$#" -eq 7 ] && [ -n "$platform_repository" ] && [ -n "$release_repository" ] || exit 1
+else
+  [ "$#" -eq 4 ] || exit 1
+fi
 
 directory="$(mktemp -d "$tool_dir/summary.XXXXXX")"
 trap 'rm -rf -- "$directory"' EXIT
@@ -83,10 +90,11 @@ fi
 printf '%s' "$token" | oras login "$registry" \
   --username 00000000-0000-0000-0000-000000000000 --password-stdin >/dev/null 2>&1
 oras pull "$registry/releases/summary:$version" --output "$directory" >/dev/null 2>&1
-jq -ec --arg version "$version" --arg registry "$registry" '
+jq -ec --arg version "$version" --arg registry "$registry" --arg mode "$mode" '
   select(type == "object" and .version == $version and
-    .platformRepository == ("oci://" + $registry + "/releases/platform") and
-    .releaseRepository == ("oci://" + $registry + "/releases/local-zone") and
+    ($mode == "markers" or (
+      .platformRepository == ("oci://" + $registry + "/releases/platform") and
+      .releaseRepository == ("oci://" + $registry + "/releases/local-zone"))) and
     (.platformArtefact | type == "object" and
       (.tag | type == "string" and length > 0) and
       (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))) and
@@ -119,6 +127,44 @@ if [ "$mode" = markers ]; then
     fi
   done
   echo "CHECK tags=ok"
+  if ! jq -e --arg platform "$platform_repository" --arg release "$release_repository" '
+    .platformRepository == $platform and .releaseRepository == $release
+  ' "$directory/summary.json" >/dev/null; then
+    echo "CHECK repositories=mismatch"
+    exit 1
+  fi
+  echo "CHECK repositories=ok"
+  if [ "$kind" = images ]; then
+    if ! jq -e --arg registry "$registry" '
+      def safe:
+        type == "string" and test("^[A-Za-z0-9._:+-]{1,39}$") and
+        (test("eyJ[A-Za-z0-9_-]{8,}") | not) and
+        (test("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}") | not) and
+        (test("([0-9]{1,3}\\.){3}[0-9]{1,3}") | not);
+      .images | type == "object" and length > 0 and all(to_entries[];
+        .key as $key | .value as $value |
+        ($key | safe) and
+        ($value | type == "string" and startswith($registry + "/")) and
+        ((try ($value | ltrimstr($registry + "/") |
+          capture("^(?<path>[A-Za-z0-9._:+-]{1,39})@(?<digest>sha256:[0-9a-f]{64})$") |
+          (.path | safe) and
+          (("RELEASE_DIGEST image." + $key + "=sha256") |
+            test("[A-Za-z0-9+/=_-]{40,}") | not) and
+          (("RELEASE_FIELD image." + $key + ".path=" + .path) |
+            test("[A-Za-z0-9+/=_-]{40,}") | not)
+        ) catch false) // false))
+    ' "$directory/summary.json" >/dev/null; then
+      echo "CHECK images=mismatch"
+      exit 1
+    fi
+    jq -r --arg registry "$registry" '
+      .images | to_entries[] | .key as $key |
+      (.value | ltrimstr($registry + "/") | split("@")) as $parts |
+      "RELEASE_DIGEST image.\($key)=\($parts[1])",
+      "RELEASE_FIELD image.\($key).path=\($parts[0])"
+    ' "$directory/summary.json"
+    echo "CHECK images=ok"
+  fi
   exit 0
 fi
 if [ "$kind" = site ]; then

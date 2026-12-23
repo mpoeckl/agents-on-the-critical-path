@@ -1133,6 +1133,8 @@ def test_read_summary_tag_markers_match_library_and_reject_old_tags(
                 CLIENT_ID,
                 "site",
                 "markers",
+                f"oci://{REGISTRY}/releases/platform",
+                f"oci://{REGISTRY}/releases/local-zone",
             ],
             capture_output=True,
             text=True,
@@ -1166,7 +1168,11 @@ def test_read_summary_tag_markers_match_library_and_reject_old_tags(
         summary_path.write_text(json.dumps(summary), encoding="utf-8")
         result = read(version)
         assert result.returncode == 0, result.stderr
-        assert result.stdout.splitlines() == [f"RELEASE_FIELD version={version}", "CHECK tags=ok"]
+        assert result.stdout.splitlines() == [
+            f"RELEASE_FIELD version={version}",
+            "CHECK tags=ok",
+            "CHECK repositories=ok",
+        ]
         for field, path in fields.items():
             artefact = summary
             for key in path:
@@ -1188,7 +1194,92 @@ def test_read_summary_tag_markers_match_library_and_reject_old_tags(
     summary_path.write_text(json.dumps(summary), encoding="utf-8")
     optional = read(version)
     assert optional.returncode == 0, optional.stderr
-    assert optional.stdout.splitlines() == [f"RELEASE_FIELD version={version}", "CHECK tags=ok"]
+    assert optional.stdout.splitlines() == [
+        f"RELEASE_FIELD version={version}",
+        "CHECK tags=ok",
+        "CHECK repositories=ok",
+    ]
+
+
+def test_read_summary_repository_and_image_markers(
+    release_environment: dict[str, Any],
+) -> None:
+    built = _run_build(release_environment)
+    assert built.returncode == 0, built.stderr + built.stdout
+    summary_path = release_environment["capture"] / "summary.json"
+    original = json.loads(summary_path.read_text(encoding="utf-8"))
+    environment = release_environment["env"].copy() | {"FAKE_SUMMARY": str(summary_path)}
+    bash = require_tool("bash")
+    platform = f"oci://{REGISTRY}/releases/platform"
+    release = f"oci://{REGISTRY}/releases/local-zone"
+
+    def read(
+        summary: dict[str, Any], expected_release: str = release
+    ) -> subprocess.CompletedProcess[str]:
+        summary_path.write_text(json.dumps(summary), encoding="utf-8")
+        return subprocess.run(  # noqa: S603
+            [
+                bash,
+                str(ROOT / "scripts/build/read-summary.sh"),
+                REGISTRY,
+                VERSION,
+                CLIENT_ID,
+                "images",
+                "markers",
+                platform,
+                expected_release,
+            ],
+            capture_output=True,
+            text=True,
+            env=environment,
+            check=False,
+            timeout=30,
+        )
+
+    result = read(original)
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[:3] == [
+        f"RELEASE_FIELD version={VERSION}",
+        "CHECK tags=ok",
+        "CHECK repositories=ok",
+    ]
+    assert lines[-1] == "CHECK images=ok"
+    for key, reference in original["images"].items():
+        path, digest = reference.removeprefix(f"{REGISTRY}/").split("@")
+        assert f"RELEASE_DIGEST image.{key}={digest}" in lines
+        assert f"RELEASE_FIELD image.{key}.path={path}" in lines
+    masked = subprocess.run(  # noqa: S603
+        [bash, "-c", 'source "$1"; cp_mask_text', "bash", str(ROOT / "scripts/azure-ops.d/lib.sh")],
+        input=result.stdout,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert masked.stdout == result.stdout
+
+    mismatch = read(original, "oci://elsewhere/release")
+    assert mismatch.returncode == 1
+    assert mismatch.stdout.splitlines()[-1] == "CHECK repositories=mismatch"
+    mismatch = read(original | {"platformRepository": "oci://elsewhere/platform"})
+    assert mismatch.returncode == 1
+    assert mismatch.stdout.splitlines()[-1] == "CHECK repositories=mismatch"
+    for images in (
+        {},
+        {"x" * 40: f"{REGISTRY}/valid@sha256:" + "a" * 64},
+        {"x" * 39: f"{REGISTRY}/valid@sha256:" + "a" * 64},
+        {"valid": f"{REGISTRY}/" + "x" * 40 + "@sha256:" + "a" * 64},
+        {"valid": f"{REGISTRY}/" + "x" * 39 + "@sha256:" + "a" * 64},
+        {"valid": f"{REGISTRY}/1.2.3.4@sha256:" + "a" * 64},
+        {"eyJabcdefgh": f"{REGISTRY}/valid@sha256:" + "a" * 64},
+        {"valid": "other.azurecr.io/valid@sha256:" + "a" * 64},
+        {"valid": f"{REGISTRY}/valid@sha256:invalid"},
+    ):
+        changed = original | {"images": images}
+        mismatch = read(changed)
+        assert mismatch.returncode == 1
+        assert mismatch.stdout.splitlines()[-1] == "CHECK images=mismatch"
+        assert "RELEASE_DIGEST" not in mismatch.stdout
 
 
 @pytest.mark.parametrize("df_fails", [False, True])
