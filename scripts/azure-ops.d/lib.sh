@@ -531,7 +531,6 @@ for line in sys.stdin:
     line = guid.sub("<id>", line)
     line = email.sub("<email>", line)
     line = ip.sub("<ip>", line)
-    line = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", " ", line)
     sys.stdout.write(line)
 '
 }
