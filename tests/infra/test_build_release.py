@@ -1631,6 +1631,65 @@ def _count_calls(calls: list[list[str]], prefix: list[str]) -> int:
     return sum(call[: len(prefix)] == prefix for call in calls)
 
 
+def _parse_release_markers(markers: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        [
+            require_tool("bash"),
+            "-c",
+            'source "$1"; cp_release_parse_markers',
+            "parse",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+        ],
+        input=markers,
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+
+def test_release_marker_parser_accepts_complete_output() -> None:
+    key = "".join(PUBLIC_KEY.splitlines()[1:-1])
+    digest = "sha256:" + "a" * 64
+    lines = [
+        f"RELEASE_FIELD version={VERSION}",
+        "CHECK tags=ok",
+        "CHECK repositories=ok",
+        "CHECK images=ok",
+        f"PUBLIC_KEY_SPKI platform={key}",
+        f"PUBLIC_KEY_SPKI release={key}",
+        f"RELEASE_DIGEST platform={digest}",
+        f"RELEASE_DIGEST release={digest}",
+    ]
+    for index in range(12):
+        lines += [
+            f"RELEASE_FIELD image.unit-{index}.path=unit-{index}",
+            f"RELEASE_DIGEST image.unit-{index}={digest}",
+        ]
+    result = _parse_release_markers("\n".join(lines) + "\n")
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert result.stdout.splitlines() == [line.replace(" ", ".", 1) for line in lines]
+
+
+@pytest.mark.parametrize(
+    "markers",
+    [
+        "RELEASE_FIELD version=v1\nUNKNOWN secret-value\n",
+        "RELEASE_FIELD version=v1\nRELEASE_FIELD version=v1\n",
+        "CHECK tags=ok\n",
+        "RELEASE_FIELD version=v1\nCHECK tags=mismatch\n",
+        "RELEASE_FIELD version=v1\nRELEASE_DIGEST platform=sha256:abc\n",
+        "RELEASE_FIELD version=1.2.3.4\n",
+        "RELEASE_FIELD version=v1\nPUBLIC_KEY_SPKI other=" + "a" * 100 + "\n",
+    ],
+)
+def test_release_marker_parser_refuses_invalid_output(markers: str) -> None:
+    result = _parse_release_markers(markers)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == "Invalid release markers.\n"
+
+
 def test_release_read_retries_invalid_then_prints_summary_and_cleans_up(
     release_read_environment: dict[str, str],
 ) -> None:

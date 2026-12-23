@@ -616,6 +616,59 @@ cp_release_version_check() {
   return 3
 }
 
+cp_release_parse_markers() {
+  python3 -c '
+import re
+import sys
+
+field = r"[A-Za-z0-9._:+-]{1,39}"
+digest = r"sha256:[0-9a-f]{64}"
+patterns = {
+    "RELEASE_FIELD": re.compile(rf"(version|image\.({field})\.path)=({field})"),
+    "RELEASE_DIGEST": re.compile(
+        rf"(platform|release|invalid-release|admission-image|admission-policy|image\.{field})=({digest})"
+    ),
+    "PUBLIC_KEY_SPKI": re.compile(r"(platform|release)=([A-Za-z0-9+/]{40,1400}={0,2})"),
+    "CHECK": re.compile(r"(tags|repositories|images)=(ok|mismatch)"),
+}
+items = []
+seen = set()
+unsafe = re.compile(
+    r"eyJ[A-Za-z0-9_-]{8,}|"
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|"
+    r"([0-9]{1,3}\.){3}[0-9]{1,3}"
+)
+try:
+    for line in sys.stdin:
+        line = line.removesuffix("\n")
+        kind, separator, content = line.partition(" ")
+        match = patterns[kind].fullmatch(content) if separator and kind in patterns else None
+        if match is None:
+            raise ValueError()
+        key, value = content.split("=", 1)
+        name = f"{kind}.{key}"
+        if name in seen or (kind == "CHECK" and value != "ok"):
+            raise ValueError()
+        if kind == "RELEASE_FIELD":
+            if unsafe.search(content):
+                raise ValueError()
+            if key == "version" and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,38}", value):
+                raise ValueError()
+        if key.startswith("image.") and (
+            unsafe.search(key) or re.search(r"[A-Za-z0-9+/=_-]{40,}", line.split("sha256:")[0])
+        ):
+            raise ValueError()
+        seen.add(name)
+        items.append(f"{name}={value}")
+    if "RELEASE_FIELD.version" not in seen:
+        raise ValueError()
+except (UnicodeError, ValueError):
+    print("Invalid release markers.", file=sys.stderr)
+    sys.exit(1)
+print("\n".join(items))
+'
+}
+
 cp_wait_error_message() {
   printf '%s\n' "$1" | awk '
     /^[[:space:]]*ERROR([[:space:]:]|$)/ { print; found = 1; exit }
