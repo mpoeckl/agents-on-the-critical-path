@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -23,7 +24,8 @@ REGISTRY = "crcp1234567890123456789.azurecr.io"
 CLIENT_ID = "11111111-2222-3333-4444-555555555555"
 PUBLIC_KEY = (
     "-----BEGIN PUBLIC KEY-----\n"
-    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE" + "A" * 87 + "==\n"
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2cmiU3mz6Tx5v2yUMqHmZk2G/hKR\n"
+    "F3LruOwsAIgo8x+EwPmBsxEF9zVWcERVweEqf6yRXrTMVkTkqo9Q4NiMcg==\n"
     "-----END PUBLIC KEY-----\n"
 )
 UNITS = {
@@ -1168,7 +1170,7 @@ def test_read_summary_tag_markers_match_library_and_reject_old_tags(
         summary_path.write_text(json.dumps(summary), encoding="utf-8")
         result = read(version)
         assert result.returncode == 0, result.stderr
-        assert result.stdout.splitlines() == [
+        assert result.stdout.splitlines()[:3] == [
             f"RELEASE_FIELD version={version}",
             "CHECK tags=ok",
             "CHECK repositories=ok",
@@ -1194,7 +1196,7 @@ def test_read_summary_tag_markers_match_library_and_reject_old_tags(
     summary_path.write_text(json.dumps(summary), encoding="utf-8")
     optional = read(version)
     assert optional.returncode == 0, optional.stderr
-    assert optional.stdout.splitlines() == [
+    assert optional.stdout.splitlines()[:3] == [
         f"RELEASE_FIELD version={version}",
         "CHECK tags=ok",
         "CHECK repositories=ok",
@@ -1208,6 +1210,7 @@ def test_read_summary_repository_and_image_markers(
     assert built.returncode == 0, built.stderr + built.stdout
     summary_path = release_environment["capture"] / "summary.json"
     original = json.loads(summary_path.read_text(encoding="utf-8"))
+    original["images"]["extra-service"] = f"{REGISTRY}/extra-service@sha256:" + "f" * 64
     environment = release_environment["env"].copy() | {"FAKE_SUMMARY": str(summary_path)}
     bash = require_tool("bash")
     platform = f"oci://{REGISTRY}/releases/platform"
@@ -1244,7 +1247,22 @@ def test_read_summary_repository_and_image_markers(
         "CHECK tags=ok",
         "CHECK repositories=ok",
     ]
-    assert lines[-1] == "CHECK images=ok"
+    assert "CHECK images=ok" in lines
+    assert len(result.stdout.encode("utf-8")) < 4096
+    openssl = require_tool("openssl")
+    for name in ("platform", "release"):
+        matching = [line for line in lines if line.startswith(f"PUBLIC_KEY_SPKI {name}=")]
+        assert len(matching) == 1
+        validated = subprocess.run(  # noqa: S603
+            [openssl, "pkey", "-pubin", "-inform", "DER", "-noout"],
+            input=base64.b64decode(matching[0].split("=", 1)[1], validate=True),
+            capture_output=True,
+            check=False,
+        )
+        assert validated.returncode == 0
+    assert len(original["images"]) == 12
+    for field in ("platform", "release", "invalid-release", "admission-image", "admission-policy"):
+        assert len([line for line in lines if line.startswith(f"RELEASE_DIGEST {field}=")]) == 1
     for key, reference in original["images"].items():
         path, digest = reference.removeprefix(f"{REGISTRY}/").split("@")
         assert f"RELEASE_DIGEST image.{key}={digest}" in lines
@@ -1264,6 +1282,14 @@ def test_read_summary_repository_and_image_markers(
     mismatch = read(original | {"platformRepository": "oci://elsewhere/platform"})
     assert mismatch.returncode == 1
     assert mismatch.stdout.splitlines()[-1] == "CHECK repositories=mismatch"
+    invalid_key = read(original | {"platformPublicKey": "-----BEGIN PUBLIC KEY-----\ninvalid!!"})
+    assert invalid_key.returncode == 1
+    assert invalid_key.stderr == "Invalid release public key.\n"
+    invalid_digest = json.loads(json.dumps(original))
+    invalid_digest["admissionProbeArtefacts"]["image"]["digest"] = "sha256:invalid"
+    mismatch = read(invalid_digest)
+    assert mismatch.returncode == 1
+    assert mismatch.stderr == "Invalid release artefact digest.\n"
     for images in (
         {},
         {"x" * 40: f"{REGISTRY}/valid@sha256:" + "a" * 64},

@@ -440,6 +440,29 @@ def test_masking_preserves_only_a_whole_lowercase_oci_digest() -> None:
     ]
 
 
+def test_masking_exempts_only_whole_public_key_markers() -> None:
+    key = "A" * 64
+    lines = [
+        f"PUBLIC_KEY_SPKI platform={key}",
+        f"PUBLIC_KEY_SPKI release={key}",
+        key,
+        f"PUBLIC_KEY_SPKI other={key}",
+        f"PUBLIC_KEY_SPKI platform={key} token",
+        f"prefix PUBLIC_KEY_SPKI platform={key}",
+    ]
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_mask_text'],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        input="\n".join(lines) + "\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout.splitlines()[:2] == lines[:2]
+    assert all(key not in line and "<redacted>" in line for line in result.stdout.splitlines()[2:])
+
+
 def test_cp_sanitise_streams_each_line_before_producer_finishes() -> None:
     process = subprocess.Popen(
         [

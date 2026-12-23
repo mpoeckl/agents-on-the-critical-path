@@ -165,6 +165,59 @@ if [ "$mode" = markers ]; then
     ' "$directory/summary.json"
     echo "CHECK images=ok"
   fi
+  if ! jq -e '
+    def valid_digest: type == "string" and test("^sha256:[0-9a-f]{64}$");
+    ((.admissionProbeArtefacts.image == null) or
+      (.admissionProbeArtefacts.image.digest | valid_digest)) and
+    ((.admissionProbeArtefacts.policy == null) or
+      (.admissionProbeArtefacts.policy.digest | valid_digest))
+  ' "$directory/summary.json" >/dev/null; then
+    echo "Invalid release artefact digest." >&2
+    exit 1
+  fi
+  if ! keys="$(python3 - "$directory/summary.json" <<'PY'
+import base64
+import binascii
+import json
+import re
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as source:
+        summary = json.load(source)
+    lines = []
+    for name in ("platform", "release"):
+        key = summary[name + "PublicKey"]
+        match = re.fullmatch(
+            r"-----BEGIN PUBLIC KEY-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END PUBLIC KEY-----\s*",
+            key,
+        )
+        if match is None:
+            raise ValueError()
+        data = base64.b64decode("".join(match.group(1).split()), validate=True)
+        encoded = base64.b64encode(data).decode("ascii")
+        if not re.fullmatch(r"[A-Za-z0-9+/]{40,1400}={0,2}", encoded):
+            raise ValueError()
+        lines.append(f"PUBLIC_KEY_SPKI {name}={encoded}")
+except (OSError, ValueError, TypeError, KeyError, binascii.Error):
+    sys.exit(1)
+print("\n".join(lines))
+PY
+  )"; then
+    echo "Invalid release public key." >&2
+    exit 1
+  fi
+  jq -r '
+    "RELEASE_DIGEST platform=\(.platformArtefact.digest)",
+    "RELEASE_DIGEST release=\(.releaseArtefact.digest)",
+    (if .invalidReleaseArtefact != null then
+      "RELEASE_DIGEST invalid-release=\(.invalidReleaseArtefact.digest)" else empty end),
+    (if .admissionProbeArtefacts.image != null then
+      "RELEASE_DIGEST admission-image=\(.admissionProbeArtefacts.image.digest)" else empty end),
+    (if .admissionProbeArtefacts.policy != null then
+      "RELEASE_DIGEST admission-policy=\(.admissionProbeArtefacts.policy.digest)" else empty end)
+  ' "$directory/summary.json"
+  printf '%s\n' "$keys"
   exit 0
 fi
 if [ "$kind" = site ]; then

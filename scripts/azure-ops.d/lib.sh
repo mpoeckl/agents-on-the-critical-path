@@ -569,6 +569,9 @@ email = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 ip = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}")
 
 for line in sys.stdin:
+    if re.fullmatch(r"PUBLIC_KEY_SPKI (platform|release)=[A-Za-z0-9+/]{40,1400}={0,2}\n?", line):
+        sys.stdout.write(line)
+        continue
     def mask_long(match):
         start, end = match.span()
         prefix_start = start - len("sha256:")
