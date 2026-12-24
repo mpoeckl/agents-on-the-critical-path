@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 4 ] && [ "$#" -ne 7 ]; then
+if [ "$#" -ne 6 ]; then
   exit 1
 fi
 
@@ -9,9 +9,8 @@ registry="$1"
 version="$2"
 client_id="$3"
 kind="$4"
-mode="${5:-json}"
-platform_repository="${6:-}"
-release_repository="${7:-}"
+platform_repository="$5"
+release_repository="$6"
 tool_dir="${CP_BUILD_TOOLS_DIR:-/var/lib/critical-path-build}"
 export PATH="$tool_dir/bin:$PATH"
 export HOME="${HOME:-/root}"
@@ -48,12 +47,7 @@ release_artefact_tag() {
 release_version_valid "$version" || exit 1
 [[ "$client_id" =~ ^[0-9a-fA-F-]{36}$ ]] || exit 1
 [[ "$kind" == site || "$kind" == images ]] || exit 1
-[[ "$mode" == json || "$mode" == markers ]] || exit 1
-if [ "$mode" = markers ]; then
-  [ "$#" -eq 7 ] && [ -n "$platform_repository" ] && [ -n "$release_repository" ] || exit 1
-else
-  [ "$#" -eq 4 ] || exit 1
-fi
+[ -n "$platform_repository" ] && [ -n "$release_repository" ] || exit 1
 
 directory="$(mktemp -d "$tool_dir/summary.XXXXXX")"
 trap 'rm -rf -- "$directory"' EXIT
@@ -90,11 +84,8 @@ fi
 printf '%s' "$token" | oras login "$registry" \
   --username 00000000-0000-0000-0000-000000000000 --password-stdin >/dev/null 2>&1
 oras pull "$registry/releases/summary:$version" --output "$directory" >/dev/null 2>&1
-jq -ec --arg version "$version" --arg registry "$registry" --arg mode "$mode" '
+jq -ec --arg version "$version" '
   select(type == "object" and .version == $version and
-    ($mode == "markers" or (
-      .platformRepository == ("oci://" + $registry + "/releases/platform") and
-      .releaseRepository == ("oci://" + $registry + "/releases/local-zone"))) and
     (.platformArtefact | type == "object" and
       (.tag | type == "string" and length > 0) and
       (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))) and
@@ -108,7 +99,6 @@ jq -ec --arg version "$version" --arg registry "$registry" --arg mode "$mode" '
     (.platformPublicKey | type == "string" and startswith("-----BEGIN PUBLIC KEY-----")) and
     (.releasePublicKey | type == "string" and startswith("-----BEGIN PUBLIC KEY-----")))
 ' "$directory/summary.json" >/dev/null
-if [ "$mode" = markers ]; then
   printf 'RELEASE_FIELD version=%s\n' "$version"
   for field in platform release invalid admission-image admission-policy; do
     expected="$(release_artefact_tag "$version" "$field")"
@@ -219,16 +209,3 @@ PY
   ' "$directory/summary.json"
   printf '%s\n' "$keys"
   exit 0
-fi
-if [ "$kind" = site ]; then
-  jq -c '{version,platformRepository,releaseRepository,platformArtefact,
-    releaseArtefact,invalidReleaseArtefact,admissionProbeArtefacts,
-    platformPublicKey,releasePublicKey}' "$directory/summary.json"
-else
-  jq -ec --arg registry "$registry" '
-    select(.images | type == "object" and
-      all(.[]; type == "string" and
-        test("^" + $registry + "/[a-z0-9-]+@sha256:[0-9a-f]{64}$")))
-    | {version,images}
-  ' "$directory/summary.json"
-fi

@@ -96,7 +96,15 @@ def test_guest_release_version_validation_matches_library(
             "platform-key",
             CLIENT_ID,
         ],
-        [str(ROOT / "scripts/build/read-summary.sh"), REGISTRY, version, CLIENT_ID, "site"],
+        [
+            str(ROOT / "scripts/build/read-summary.sh"),
+            REGISTRY,
+            version,
+            CLIENT_ID,
+            "site",
+            f"oci://{REGISTRY}/releases/platform",
+            f"oci://{REGISTRY}/releases/local-zone",
+        ],
     ]
     for args in scripts:
         marker.unlink(missing_ok=True)
@@ -1052,6 +1060,8 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
             VERSION,
             CLIENT_ID,
             "site",
+            f"oci://{REGISTRY}/releases/platform",
+            f"oci://{REGISTRY}/releases/local-zone",
         ],
         capture_output=True,
         text=True,
@@ -1060,18 +1070,16 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    site = json.loads(result.stdout)
-    assert set(site) == {
-        "version",
-        "platformRepository",
-        "releaseRepository",
-        "platformArtefact",
-        "releaseArtefact",
-        "invalidReleaseArtefact",
-        "admissionProbeArtefacts",
-        "platformPublicKey",
-        "releasePublicKey",
-    }
+    site = result.stdout.splitlines()
+    assert site[:3] == [
+        f"RELEASE_FIELD version={VERSION}",
+        "CHECK tags=ok",
+        "CHECK repositories=ok",
+    ]
+    assert "CHECK images=ok" not in site
+    assert not any(
+        line.startswith(("RELEASE_DIGEST image.", "RELEASE_FIELD image.")) for line in site
+    )
     image_result = subprocess.run(  # noqa: S603
         [
             bash,  # noqa: S607
@@ -1080,6 +1088,8 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
             VERSION,
             CLIENT_ID,
             "images",
+            f"oci://{REGISTRY}/releases/platform",
+            f"oci://{REGISTRY}/releases/local-zone",
         ],
         capture_output=True,
         text=True,
@@ -1088,9 +1098,15 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
         timeout=30,
     )
     assert image_result.returncode == 0, image_result.stderr
-    images = json.loads(image_result.stdout)
-    assert set(images) == {"version", "images"}
-    assert all(reference.startswith(f"{REGISTRY}/") for reference in images["images"].values())
+    images = image_result.stdout.splitlines()
+    assert images[:3] == [
+        f"RELEASE_FIELD version={VERSION}",
+        "CHECK tags=ok",
+        "CHECK repositories=ok",
+    ]
+    assert "CHECK images=ok" in images
+    assert any(line.startswith("RELEASE_DIGEST image.") for line in images)
+    assert any(line.startswith("RELEASE_FIELD image.") for line in images)
     assert len(result.stdout.encode()) < 3500
     assert len(image_result.stdout.encode()) < 3500
     login_calls = [
@@ -1135,7 +1151,6 @@ def test_read_summary_tag_markers_match_library_and_reject_old_tags(
                 version,
                 CLIENT_ID,
                 "site",
-                "markers",
                 f"oci://{REGISTRY}/releases/platform",
                 f"oci://{REGISTRY}/releases/local-zone",
             ],
@@ -1229,7 +1244,6 @@ def test_read_summary_repository_and_image_markers(
                 VERSION,
                 CLIENT_ID,
                 "images",
-                "markers",
                 platform,
                 expected_release,
             ],
@@ -1333,7 +1347,16 @@ def test_read_summary_reports_failed_acr_login_and_removes_temporary_directory(
     bash = shutil.which("bash")
     assert bash is not None
     result = subprocess.run(  # noqa: S603
-        [bash, str(ROOT / "scripts/build/read-summary.sh"), REGISTRY, VERSION, CLIENT_ID, "site"],
+        [
+            bash,
+            str(ROOT / "scripts/build/read-summary.sh"),
+            REGISTRY,
+            VERSION,
+            CLIENT_ID,
+            "site",
+            f"oci://{REGISTRY}/releases/platform",
+            f"oci://{REGISTRY}/releases/local-zone",
+        ],
         capture_output=True,
         text=True,
         env=environment,
@@ -1817,7 +1840,7 @@ def test_release_marker_parser_rejects_unknown_kind() -> None:
 
 
 @pytest.mark.parametrize("kind", ["site", "images"])
-def test_release_summary_from_markers_matches_legacy(
+def test_release_summary_from_markers_matches_build_receipt(
     release_environment: dict[str, Any], kind: str
 ) -> None:
     built = _run_build(release_environment)
@@ -1833,12 +1856,11 @@ def test_release_summary_from_markers_matches_legacy(
         VERSION,
         CLIENT_ID,
         kind,
+        platform,
+        release,
     ]
-    legacy = subprocess.run(  # noqa: S603
-        command, env=environment, capture_output=True, text=True, check=True, timeout=30
-    )
     markers = subprocess.run(  # noqa: S603
-        [*command, "markers", platform, release],
+        command,
         env=environment,
         capture_output=True,
         text=True,
@@ -1866,7 +1888,26 @@ def test_release_summary_from_markers_matches_legacy(
         timeout=30,
     )
     assert rebuilt.returncode == 0, rebuilt.stderr
-    assert json.loads(rebuilt.stdout) == json.loads(legacy.stdout)
+    source_summary = json.loads(Path(environment["FAKE_SUMMARY"]).read_text(encoding="utf-8"))
+    expected = (
+        {
+            key: source_summary[key]
+            for key in (
+                "version",
+                "platformRepository",
+                "releaseRepository",
+                "platformArtefact",
+                "releaseArtefact",
+                "invalidReleaseArtefact",
+                "admissionProbeArtefacts",
+                "platformPublicKey",
+                "releasePublicKey",
+            )
+        }
+        if kind == "site"
+        else {"version": source_summary["version"], "images": source_summary["images"]}
+    )
+    assert json.loads(rebuilt.stdout) == expected
 
 
 @pytest.mark.parametrize("names", [(), ("image",), ("policy",), ("image", "policy")])

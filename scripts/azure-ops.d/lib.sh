@@ -1728,7 +1728,7 @@ cp_release_read() (
         "$RG_PLATFORM" "$machine" "release-summary-$kind" \
         "@$root/scripts/build/read-summary.sh" \
         --parameters "arg1=$registry" "arg2=$version" "arg3=$client_id" "arg4=$kind" \
-        "arg5=markers" "arg6=$platform_repository" "arg7=$release_repository")"; then
+        "arg5=$platform_repository" "arg6=$release_repository")"; then
       marker_output="$(jq -er '
         .value | select(type == "array" and length == 1) | .[0] |
         select(.code == "ProvisioningState/succeeded") | .message | strings |
