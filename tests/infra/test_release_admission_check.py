@@ -14,6 +14,10 @@ PROBE = ROOT / "scripts/tier-a/release_admission_check.sh"
 COMMAND = ROOT / "scripts/azure-ops.d/release-admission-check.sh"
 VERSION = "0123456-42"
 DIGEST = "sha256:" + "a" * 64
+PUBLIC_KEY_SPKI = (
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2cmiU3mz6Tx5v2yUMqHmZk2G/hKR"
+    "F3LruOwsAIgo8x+EwPmBsxEF9zVWcERVweEqf6yRXrTMVkTkqo9Q4NiMcg=="
+)
 BASH = shutil.which("bash") or "/bin/bash"
 
 
@@ -172,7 +176,10 @@ def _command_environment(
     log_path = tmp_path / "azure.jsonl"
     summary = {
         "version": VERSION,
+        "platformRepository": "oci://registry.azurecr.io/releases/platform",
         "releaseRepository": "oci://registry.azurecr.io/releases/local-zone",
+        "platformArtefact": {"tag": VERSION, "digest": DIGEST},
+        "releaseArtefact": {"tag": VERSION, "digest": DIGEST},
         "admissionProbeArtefacts": None
         if missing_probes
         else {
@@ -340,7 +347,27 @@ def _command_environment(
                             payload.update(ready="False", reason="forbidden")
                     stdout = json.dumps(payload, separators=(",", ":"))
                 else:
-                    stdout = json.dumps(json.loads(os.environ["AZ_SUMMARY"]), separators=(",", ":"))
+                    summary = json.loads(os.environ["AZ_SUMMARY"])
+                    markers = [
+                        "RELEASE_FIELD version=" + summary["version"],
+                        "CHECK tags=ok",
+                        "CHECK repositories=ok",
+                        "RELEASE_DIGEST platform=" + summary["platformArtefact"]["digest"],
+                        "RELEASE_DIGEST release=" + summary["releaseArtefact"]["digest"],
+                    ]
+                    probes = summary.get("admissionProbeArtefacts")
+                    if probes:
+                        for name in ("image", "policy"):
+                            if probes.get(name) is not None:
+                                markers.append(
+                                    "RELEASE_DIGEST admission-" + name + "="
+                                    + probes[name]["digest"]
+                                )
+                    markers.extend([
+                        "PUBLIC_KEY_SPKI platform=" + os.environ["AZ_PUBLIC_KEY_SPKI"],
+                        "PUBLIC_KEY_SPKI release=" + os.environ["AZ_PUBLIC_KEY_SPKI"],
+                    ])
+                    stdout = "\\n".join(markers)
                 commands[run_name] = {
                     "hash": args[args.index("--tags") + 1].split("=", 1)[1],
                     "output": stdout,
@@ -388,6 +415,7 @@ def _command_environment(
         "AZ_LOG": str(log_path),
         "AZ_CONFIGS": json.dumps(configurations),
         "AZ_SUMMARY": json.dumps(summary),
+        "AZ_PUBLIC_KEY_SPKI": PUBLIC_KEY_SPKI,
         "AZ_VERSION": VERSION,
         "AZ_FAILURE_MODE": failure_mode,
         "AZ_NEVER_RECOVERS": "1" if never_recovers else "0",

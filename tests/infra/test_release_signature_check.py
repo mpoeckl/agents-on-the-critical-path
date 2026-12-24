@@ -12,6 +12,10 @@ PROBE = ROOT / "scripts/tier-a/release_signature_check.sh"
 COMMAND = ROOT / "scripts/azure-ops.d/release-signature-check.sh"
 VERSION = "0123456-42"
 DIGEST = "sha256:" + "a" * 64
+PUBLIC_KEY_SPKI = (
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2cmiU3mz6Tx5v2yUMqHmZk2G/hKR"
+    "F3LruOwsAIgo8x+EwPmBsxEF9zVWcERVweEqf6yRXrTMVkTkqo9Q4NiMcg=="
+)
 BASH = shutil.which("bash") or "/bin/bash"
 
 
@@ -177,7 +181,9 @@ def _command_environment(
     log_path = tmp_path / "azure.jsonl"
     summary = {
         "version": VERSION,
+        "platformRepository": "oci://registry.azurecr.io/releases/platform",
         "releaseRepository": "oci://registry.azurecr.io/releases/local-zone",
+        "platformArtefact": {"tag": VERSION, "digest": DIGEST},
         "releaseArtefact": {"tag": VERSION, "digest": DIGEST},
         "invalidReleaseArtefact": None
         if missing_copy
@@ -334,7 +340,24 @@ elif args[:3] == ["vm", "run-command", "create"]:
         }}
         stdout = json.dumps(payload, separators=(",", ":"))
     else:
-        stdout = json.dumps(json.loads(os.environ["AZ_SUMMARY"]), separators=(",", ":"))
+        summary = json.loads(os.environ["AZ_SUMMARY"])
+        markers = [
+            "RELEASE_FIELD version=" + summary["version"],
+            "CHECK tags=ok",
+            "CHECK repositories=ok",
+            "RELEASE_DIGEST platform=" + summary["platformArtefact"]["digest"],
+            "RELEASE_DIGEST release=" + summary["releaseArtefact"]["digest"],
+        ]
+        if summary.get("invalidReleaseArtefact") is not None:
+            markers.append(
+                "RELEASE_DIGEST invalid-release="
+                + summary["invalidReleaseArtefact"]["digest"]
+            )
+        markers.extend([
+            "PUBLIC_KEY_SPKI platform=" + os.environ["AZ_PUBLIC_KEY_SPKI"],
+            "PUBLIC_KEY_SPKI release=" + os.environ["AZ_PUBLIC_KEY_SPKI"],
+        ])
+        stdout = "\\n".join(markers)
     state["run_command"] = {{
         "hash": args[args.index("--tags") + 1].split("=", 1)[1],
         "output": stdout,
@@ -384,6 +407,7 @@ else:
         "AZ_LOG": str(log_path),
         "AZ_CONFIGS": json.dumps(configurations),
         "AZ_SUMMARY": json.dumps(summary),
+        "AZ_PUBLIC_KEY_SPKI": PUBLIC_KEY_SPKI,
         "CP_FIRST_BOOT_RENDERER": str(renderer),
     }
     return environment, state_path
