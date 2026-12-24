@@ -227,6 +227,7 @@ from pathlib import Path
 
 args = sys.argv[1:]
 state_file = Path(os.environ["AZ_STATE"])
+command_file = state_file.with_name("run-command.json")
 if state_file.exists():
     state = json.loads(state_file.read_text())
 else:
@@ -300,10 +301,10 @@ elif args[:3] == ["k8s-configuration", "flux", "list"]:
                 item["complianceState"] = "Non-compliant"
     print(json.dumps(configs))
 elif args[:3] == ["vm", "run-command", "show"]:
-    command = state.get("run_command")
-    if command is None:
+    if not command_file.exists():
         print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
         raise SystemExit(1)
+    command = json.loads(command_file.read_text())
     print(json.dumps({{
         "tags": {{"cp-script-hash": command["hash"]}},
         "properties": {{"provisioningState": "Succeeded", "instanceView": {{
@@ -358,14 +359,13 @@ elif args[:3] == ["vm", "run-command", "create"]:
             "PUBLIC_KEY_SPKI release=" + os.environ["AZ_PUBLIC_KEY_SPKI"],
         ])
         stdout = "\\n".join(markers)
-    state["run_command"] = {{
+    command = {{
         "hash": args[args.index("--tags") + 1].split("=", 1)[1],
         "output": stdout,
     }}
-    state_file.write_text(json.dumps(state))
+    command_file.write_text(json.dumps(command))
 elif args[:3] == ["vm", "run-command", "delete"]:
-    state.pop("run_command", None)
-    state_file.write_text(json.dumps(state))
+    command_file.unlink(missing_ok=True)
 elif args[:3] == ["stack", "group", "create"]:
     parameter_arg = next(arg for arg in args if arg.startswith("@"))
     parameters = json.loads(Path(parameter_arg[1:]).read_text())
