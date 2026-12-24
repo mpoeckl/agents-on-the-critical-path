@@ -639,9 +639,10 @@ PY
   *)
     if [[ "$op" =~ ^[a-z][a-z0-9-]{1,30}$ ]] && [ -f "$script_dir/azure-ops.d/$op.sh" ]; then
       if [ "$op" = build-release ] && [ "${#words[@]}" -eq 2 ]; then
-        if CP_RELEASE_NUMBER="$(cp_release_default_version "$script_dir/..")"; then
+        cp_release_source "$script_dir/.." || exit $?
+        if CP_RELEASE_NUMBER="$(cp_release_default_version)"; then
           export CP_RELEASE_NUMBER
-          CP_COMMAND_RESULT_RESUME="CP_RELEASE_NUMBER=$CP_RELEASE_NUMBER build-release"
+          CP_COMMAND_RESULT_RESUME="CP_RELEASE_NUMBER=$CP_RELEASE_NUMBER CP_SOURCE_COMMIT=$CP_SOURCE_COMMIT CP_SOURCE_REPOSITORY=$CP_SOURCE_REPOSITORY build-release"
         else
           exit $?
         fi

@@ -1389,18 +1389,26 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
             #!/usr/bin/env python3
             import os
             import sys
+            from pathlib import Path
 
             args = sys.argv[1:]
             if args[:1] == ["-C"]:
                 args = args[2:]
+            if args[:1] == ["ls-remote"] and os.environ.get("FAKE_GIT_LOG"):
+                log = Path(os.environ["FAKE_GIT_LOG"])
+                count = int(log.read_text()) + 1 if log.exists() else 1
+                log.write_text(str(count))
+                if count <= int(os.environ.get("FAKE_GIT_TRANSIENT", "0")):
+                    print("connection reset by peer", file=sys.stderr)
+                    raise SystemExit(1)
             if os.environ.get("FAKE_GIT_FAILURE") == " ".join(args):
                 raise SystemExit(128)
             if args == ["rev-parse", "HEAD"]:
                 print(os.environ["FAKE_SOURCE_COMMIT"])
             elif args == ["remote", "get-url", "origin"]:
                 print(os.environ.get("FAKE_SOURCE_REPOSITORY",
-                                     "git@github.com:mpoeckl/agents-on-the-critical-path.git"))
-            elif args == ["status", "--porcelain", "--untracked-files=normal"]:
+                                     "git@example.org:team/project.git"))
+            elif args == ["status", "--porcelain", "--untracked-files=no"]:
                 print(os.environ.get("FAKE_SOURCE_CHANGES", ""), end="")
             elif args[:1] == ["ls-remote"]:
                 print(os.environ.get("FAKE_REMOTE_COMMIT", os.environ["FAKE_SOURCE_COMMIT"])
@@ -2384,6 +2392,7 @@ def test_build_release_command_rejects_invalid_version_before_azure(
         ("FAKE_SOURCE_CHANGES", " M tracked.txt\n", "Source tree is not clean."),
         ("FAKE_REMOTE_COMMIT", "a" * 40, "Source commit is not available on the remote."),
         ("CP_SOURCE_REPOSITORY", "file:///tmp/source", "Invalid source repository."),
+        ("CP_SOURCE_REPOSITORY", "team/project", "Invalid source repository."),
         ("CP_SOURCE_COMMIT", "not-a-commit", "Invalid source commit."),
     ],
 )
@@ -2431,6 +2440,49 @@ def test_build_release_git_lookup_failure_is_preflight(
     assert result.returncode == 3
     assert message in result.stdout + result.stderr
     assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
+def test_build_release_dispatcher_rejects_invalid_version(
+    build_command_environment: dict[str, str],
+) -> None:
+    build_command_environment["CP_RELEASE_NUMBER"] = ".invalid"
+    result = subprocess.run(  # noqa: S603
+        [require_tool("bash"), str(ROOT / "scripts/azure-ops.sh"), "/azure build-release"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=build_command_environment,
+        timeout=30,
+    )
+    assert result.returncode == 3
+    assert [line for line in result.stdout.splitlines() if line.startswith("RESULT ")] == [
+        "RESULT command=build-release status=preflight exit=3"
+    ]
+    assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
+def test_build_release_remote_read_failure(
+    build_command_environment: dict[str, str],
+) -> None:
+    build_command_environment["FAKE_GIT_FAILURE"] = "ls-remote https://example.org/team/project.git"
+    result = _run_build_command(build_command_environment)
+    assert result.returncode == 1
+    assert "The source remote could not be read." in result.stdout
+    assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
+def test_build_release_retries_transient_remote_failure(
+    build_command_environment: dict[str, str], tmp_path: Path
+) -> None:
+    environment = build_command_environment
+    environment["FAKE_GIT_LOG"] = str(tmp_path / "git-count")
+    environment["FAKE_GIT_TRANSIENT"] = "1"
+    _write_executable(
+        Path(environment["PATH"].split(os.pathsep)[0]) / "sleep", "#!/bin/sh\nexit 0\n"
+    )
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert Path(environment["FAKE_GIT_LOG"]).read_text() == "2"
 
 
 def test_build_release_source_preflight_with_git_repository(
@@ -2530,6 +2582,10 @@ def test_build_release_source_preflight_with_git_repository(
     assert result.returncode == 3
     assert "Source tree is not clean." in result.stdout
     assert not Path(environment["AZ_COMMAND_LOG"]).exists()
+    subprocess.run([git, "-C", str(checkout), "update-ref", "HEAD", later], check=True)  # noqa: S603
+    environment["CP_SOURCE_COMMIT"] = commit
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_build_release_resume_preserves_derived_version(
@@ -2556,9 +2612,17 @@ def test_build_release_resume_preserves_derived_version(
     )
     version = "0123456-202612231234"
     assert result.returncode == 75, result.stdout + result.stderr
-    assert f'resume="CP_RELEASE_NUMBER={version} build-release"' in result.stdout
+    repository = "https://example.org/team/project.git"
+    assert (
+        f'resume="CP_RELEASE_NUMBER={version} CP_SOURCE_COMMIT={COMMIT} '
+        f'CP_SOURCE_REPOSITORY={repository} build-release"'
+    ) in result.stdout
     environment.pop("CP_MAX_MINUTES")
     environment["CP_RELEASE_NUMBER"] = version
+    environment["CP_SOURCE_COMMIT"] = COMMIT
+    environment["CP_SOURCE_REPOSITORY"] = repository
+    environment["FAKE_SOURCE_COMMIT"] = "b" * 40
+    environment["FAKE_REMOTE_COMMIT"] = COMMIT
     environment["AZ_RECEIPT_VERSION"] = version
     result = _run_build_command(environment)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -2617,7 +2681,7 @@ def test_build_release_command_passes_parameters_and_prints_tables_without_ident
     )
     parameters = build_call[build_call.index("--parameters") + 1 :]
     assert parameters == [
-        "arg1=https://github.com/mpoeckl/agents-on-the-critical-path.git",
+        "arg1=https://example.org/team/project.git",
         f"arg2={COMMIT}",
         f"arg3={VERSION}",
         f"arg4={REGISTRY}",

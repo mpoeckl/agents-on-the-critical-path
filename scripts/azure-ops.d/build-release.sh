@@ -75,46 +75,46 @@ main() {
   cp_init
   cp_deadline 85
 
-  local commit repository
+  local commit
   local outputs registry key_vault release_key platform_key client_id state
   local repository_url version tools_response build_response guest summary rows line
   local marker_count=0 marker_repository marker_digest digests='{}'
   local commit_marker_count=0 commit_marker
-  version="$(cp_release_default_version "$root")" || return $?
-  commit="${CP_SOURCE_COMMIT:-$(git -C "$root" rev-parse HEAD 2>/dev/null || true)}"
-  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || {
+  cp_release_source "$root" || return $?
+  version="$(cp_release_default_version)" || return $?
+  commit="$CP_SOURCE_COMMIT"
+  repository_url="$CP_SOURCE_REPOSITORY"
+  local changes head refs remote_commit remote_ref remote_match=false error_file attempt
+  head="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || {
     echo "Invalid source commit." >&2
     return 3
   }
-  repository="${CP_SOURCE_REPOSITORY:-$(git -C "$root" remote get-url origin 2>/dev/null || true)}"
-  if [[ "$repository" =~ ^git@([A-Za-z0-9.-]+):([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
-    repository="https://${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
-  elif [[ "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-    repository="https://github.com/$repository"
-  fi
-  [[ "$repository" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || {
-    echo "Invalid source repository." >&2
-    return 3
-  }
-  repository_url="$repository"
-  [[ "$repository_url" == *.git ]] || repository_url="$repository_url.git"
-  local changes line refs remote_commit remote_ref remote_match=false
-  changes="$(git -C "$root" status --porcelain --untracked-files=normal 2>/dev/null)" || {
-    echo "Source tree is not clean." >&2
-    return 3
-  }
-  while IFS= read -r line; do
-    [[ -z "$line" || "$line" == "?? result.md" ]] || {
+  if [ "$commit" = "$head" ]; then
+    changes="$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null)" &&
+      [ -z "$changes" ] || {
       echo "Source tree is not clean." >&2
       return 3
     }
-  done <<<"$changes"
-  (( $(cp_remaining) > 0 )) || return 75
-  if ! refs="$(GIT_TERMINAL_PROMPT=0 run_bounded git ls-remote "$repository_url" 2>/dev/null)"; then
-    (( $(cp_remaining) > 0 )) || return 75
-    echo "Source commit is not available on the remote." >&2
-    return 3
   fi
+  (( $(cp_remaining) > 0 )) || return 75
+  error_file="$(mktemp)" || return 1
+  for attempt in 1 2 3 4; do
+    if refs="$(GIT_TERMINAL_PROMPT=0 run_bounded git ls-remote "$repository_url" 2>"$error_file")"; then
+      break
+    fi
+    if (( $(cp_remaining) <= 0 )); then rm -f "$error_file"; return 75; fi
+    if (( attempt == 4 )) || ! cp_wait_transient_error "$(<"$error_file")"; then
+      rm -f "$error_file"
+      echo "The source remote could not be read." >&2
+      return 1
+    fi
+    cp_az_retry_delay "$attempt" || {
+      rm -f "$error_file"
+      (( $(cp_remaining) > 0 )) && return 1 || return 75
+    }
+  done
+  rm -f "$error_file"
   while read -r remote_commit remote_ref; do
     [[ "$remote_commit" =~ ^[0-9a-f]{40}$ ]] || continue
     if [ "$remote_commit" = "$commit" ] ||
@@ -124,7 +124,7 @@ main() {
     fi
   done <<<"$refs"
   if [ "$remote_match" != true ]; then
-    echo "Source commit is not available on the remote." >&2
+    echo "Source commit is not available on the remote. Push it, or fetch the remote and run the command again." >&2
     return 3
   fi
 

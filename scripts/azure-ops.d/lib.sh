@@ -616,17 +616,37 @@ cp_release_version_check() {
   return 3
 }
 
+cp_release_source() {
+  local root="$1" commit repository
+  commit="${CP_SOURCE_COMMIT:-$(git -C "$root" rev-parse HEAD 2>/dev/null || true)}"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || {
+    echo "Invalid source commit." >&2
+    return 3
+  }
+  repository="${CP_SOURCE_REPOSITORY:-$(git -C "$root" remote get-url origin 2>/dev/null || true)}"
+  if [[ "$repository" =~ ^git@([A-Za-z0-9.-]+):([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
+    repository="https://${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+  fi
+  [[ "$repository" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || {
+    echo "Invalid source repository." >&2
+    return 3
+  }
+  [[ "$repository" == *.git ]] || repository="$repository.git"
+  CP_SOURCE_COMMIT="$commit"
+  CP_SOURCE_REPOSITORY="$repository"
+  export CP_SOURCE_COMMIT CP_SOURCE_REPOSITORY
+}
+
 cp_release_default_version() {
-  local root="$1" commit version
+  local version
   if [ "${CP_RELEASE_NUMBER+x}" ]; then
     version="$CP_RELEASE_NUMBER"
   else
-    commit="${CP_SOURCE_COMMIT:-$(git -C "$root" rev-parse HEAD 2>/dev/null || true)}"
-    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || {
+    [[ "${CP_SOURCE_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] || {
       echo "Invalid source commit." >&2
       return 3
     }
-    version="${commit:0:7}-$(date -u +%Y%m%d%H%M)"
+    version="${CP_SOURCE_COMMIT:0:7}-$(date -u +%Y%m%d%H%M)"
   fi
   cp_release_version_check "$version" || return $?
   printf '%s\n' "$version"
