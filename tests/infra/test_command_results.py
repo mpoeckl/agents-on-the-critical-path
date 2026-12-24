@@ -60,6 +60,52 @@ def test_command_stop_grace_rejects_invalid_override(tmp_path: Path) -> None:
     assert not called.exists()
 
 
+def test_site_profile_validator_accepts_fixed_profiles() -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$CP_SITE_LIBRARY"; '
+            "site_profile_valid lean && site_profile_valid gpu && site_profile_valid fidelity",
+        ],
+        env=os.environ | {"CP_SITE_LIBRARY": str(ROOT / "scripts/azure-ops.d/_site.sh")},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == 0
+    assert not result.stdout
+    assert not result.stderr
+
+
+def test_dispatcher_rejects_multiple_cloud_zone_arguments(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text('#!/bin/sh\ntouch "$AZ_CALLED"\n', encoding="utf-8")
+    az.chmod(0o755)
+    called = tmp_path / "called"
+    result = subprocess.run(
+        [
+            "bash",
+            str(ROOT / "scripts/azure-ops.sh"),
+            "/azure cloud-zone-up release_candidate-1 extra",
+        ],
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "AZ_CALLED": str(called),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == 2
+    assert "Usage: cloud-zone-up [<release version>]" in result.stderr
+    assert _result_lines(result.stdout) == ["RESULT command=cloud-zone-up status=usage exit=2"]
+    assert not called.exists()
+
+
 def test_dispatcher_rejects_invalid_tier_a_run_id(tmp_path: Path) -> None:
     az = tmp_path / "az"
     az.write_text('#!/bin/sh\ntouch "$AZ_CALLED"\n', encoding="utf-8")

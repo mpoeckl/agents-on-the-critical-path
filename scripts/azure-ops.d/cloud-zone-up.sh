@@ -7,8 +7,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/_partner.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/_provisioning.sh"
 
 if [ "$#" -gt 1 ]; then
-  echo "Invalid release version. Use cloud-zone-up [<release version>]." >&2
-  exit 1
+  echo "Usage: cloud-zone-up [<release version>]" >&2
+  exit 2
 fi
 if [ "$#" -eq 1 ]; then
   cp_release_version_check "$1" || exit $?

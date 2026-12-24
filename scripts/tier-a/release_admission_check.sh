@@ -18,7 +18,8 @@ if [ "$1" = remove ]; then
   exit 0
 fi
 umask 077
-mkdir -p -m 700 "$state_dir"
+mkdir -p "$state_dir"
+chmod 700 "$state_dir"
 
 source_json="$(k3s kubectl get ocirepository release-release-check -n release-check -o json 2>/dev/null || printf '{}')"
 kustomization_json="$(k3s kubectl get kustomization release-release-check-workload -n release-check -o json 2>/dev/null || printf '{}')"

@@ -11,6 +11,13 @@ SITE_CUSTOM_DATA=""
 SITE_CREDENTIALS=""
 CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
 
+site_profile_valid() {
+  case "${1:-}" in
+    lean|gpu|fidelity) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 site_json_value() {
   jq -er 'if type == "string" then select(length > 0) else tostring end' <<<"$1"
 }
@@ -263,10 +270,8 @@ site_prepare() {
   local run="$1"
   CP_RUN_ID="$run"
   CP_SITE_PROFILE="${CP_SITE_PROFILE:-${SITE_WHATIF_PROFILE:-lean}}"
-  case "$CP_SITE_PROFILE" in
-    lean|gpu|fidelity) ;;
-    *) echo "Site profile must be lean, gpu or fidelity."; return 1 ;;
-  esac
+  site_profile_valid "$CP_SITE_PROFILE" ||
+    { echo "Site profile must be lean, gpu or fidelity."; return 1; }
   CP_CREATED_AT="${CP_CREATED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
   CP_IDENTITY_MODE="${CP_IDENTITY_MODE:-workload-identity}"
   case "$CP_IDENTITY_MODE" in

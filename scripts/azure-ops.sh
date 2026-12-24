@@ -648,15 +648,21 @@ PY
         cp_release_source "$script_dir/.." || exit $?
         if CP_RELEASE_NUMBER="$(cp_release_default_version)"; then
           export CP_RELEASE_NUMBER
+        # Exported for the result line resume command.
+        # shellcheck disable=SC2034
           CP_COMMAND_RESULT_RESUME="CP_RELEASE_NUMBER=$CP_RELEASE_NUMBER CP_SOURCE_COMMIT=$CP_SOURCE_COMMIT CP_SOURCE_REPOSITORY=$CP_SOURCE_REPOSITORY build-release"
         else
           exit $?
         fi
       fi
       if command -v setsid >/dev/null 2>&1; then
+        # Read by cp_command_interrupted after the child is started.
+        # shellcheck disable=SC2034
         CP_COMMAND_CHILD_GROUP=true
         (trap - EXIT INT TERM; exec setsid bash "$script_dir/azure-ops.d/$op.sh" "${words[@]:2}") <&0 &
       else
+        # Read by cp_command_interrupted after the child is started.
+        # shellcheck disable=SC2034
         CP_COMMAND_CHILD_GROUP=false
         (trap - EXIT INT TERM; exec bash "$script_dir/azure-ops.d/$op.sh" "${words[@]:2}") <&0 &
       fi

@@ -2109,6 +2109,8 @@ tier_b_site_wait_image() {
       if [ -n "$max_size" ] &&
         awk -v value="$size" -v maximum="$max_size" 'BEGIN { exit !(value > maximum) }'; then
         last_at="$SECONDS"
+        # Consumed by the shared Tier B progress waiter.
+        # shellcheck disable=SC2034
         TIER_B_SITE_PROGRESS_OBSERVED=true
       fi
       if [ -z "$max_size" ] ||

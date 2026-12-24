@@ -18,7 +18,8 @@ if [ "$1" = remove ]; then
   exit 0
 fi
 umask 077
-mkdir -p -m 700 "$state_dir"
+mkdir -p "$state_dir"
+chmod 700 "$state_dir"
 
 # Azure Arc creates OCIRepository release-release-check and Kustomization
 # release-release-check-workload for this configuration.

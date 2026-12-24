@@ -84,7 +84,7 @@ main() {
   version="$(cp_release_default_version)" || return $?
   commit="$CP_SOURCE_COMMIT"
   repository_url="$CP_SOURCE_REPOSITORY"
-  local changes head refs remote_commit remote_ref remote_match=false error_file attempt
+  local changes head refs remote_commit _remote_ref remote_match=false error_file attempt
   head="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
   if [ "$commit" = "$head" ]; then
     changes="$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null)" &&
@@ -111,7 +111,7 @@ main() {
     }
   done
   rm -f "$error_file"
-  while read -r remote_commit remote_ref; do
+  while read -r remote_commit _remote_ref; do
     [[ "$remote_commit" =~ ^[0-9a-f]{40}$ ]] || continue
     if [ "$remote_commit" = "$commit" ] ||
       git -C "$root" merge-base --is-ancestor "$commit" "$remote_commit" 2>/dev/null; then

@@ -8,7 +8,7 @@ cp_command_start() {
   CP_SIGN_IN_AT="$(date +%s)"
   export CP_SIGN_IN_AT
   CP_COMMAND_RESULT_COMMAND="${command//[^A-Za-z0-9_.-]/}"
-  [ -n "$CP_COMMAND_RESULT_COMMAND" ] || CP_COMMAND_RESULT_COMMAND=command
+  [ -n "$CP_COMMAND_RESULT_COMMAND" ] || CP_COMMAND_RESULT_COMMAND="command"
   CP_COMMAND_RESULT_RESUME="${resume//$'\n'/ }"
   CP_COMMAND_RESULT_RESUME="${CP_COMMAND_RESULT_RESUME//\\/\\\\}"
   CP_COMMAND_RESULT_RESUME="${CP_COMMAND_RESULT_RESUME//\"/\\\"}"
@@ -639,6 +639,7 @@ for line in sys.stdin:
             return match.group()
         return "<redacted>"
 
+    line = re.sub(r"(?i)\b(secret|password|token|sig|authorization)\b", "<redacted>", line)
     line = token.sub("<token>", line)
     line = long_value.sub(mask_long, line)
     line = guid.sub("<id>", line)
@@ -1453,7 +1454,7 @@ cp_stack_deployment_marker() {
 
 cp_stack_up() {
   [ "$#" -ge 5 ] || { echo "cp_stack_up requires a name, group, template, parameters file and deny mode."; return 1; }
-  local name="$1" resource_group="$2" template="$3" parameters="$4" deny_mode="$5"
+  local name="$1" resource_group="$2" template="$3" parameter_file="$4" deny_mode="$5"
   shift 5
   cp_keep_signed_in
   local generation layer marker status
@@ -1494,7 +1495,7 @@ cp_stack_up() {
   fi
   [ -z "${CP_CREATED_AT:-}" ] || tags+=("createdAt=$CP_CREATED_AT")
   args=(stack group create --name "$name" --resource-group "$resource_group"
-    --template-file "$template" --parameters "@$parameters"
+    --template-file "$template" --parameters "@$parameter_file"
     --action-on-unmanage deleteAll --deny-settings-mode "$deny_mode")
   if [ "${#excluded[@]}" -gt 0 ]; then
     # The CLI takes the excluded actions as one value separated by spaces.

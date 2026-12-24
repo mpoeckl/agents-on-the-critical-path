@@ -59,6 +59,8 @@ cp_provisioning_execution_progress() {
   status="$(jq -er '.properties.status | strings' <<<"$response")" || return 1
   printf '%s\n' "$(jq -r '[.properties.status // "unknown",
     .properties.startTime // "", .properties.endTime // ""] | @tsv' <<<"$response")"
+  # CP_WAIT_ACTIVE is consumed by cp_wait_progress.
+  # shellcheck disable=SC2034
   case "${status,,}" in
     succeeded|failed|stopped|canceled|cancelled) return 0 ;;
     running|processing) CP_WAIT_ACTIVE=true ;;

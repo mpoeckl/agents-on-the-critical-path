@@ -112,10 +112,7 @@ main() {
     profile="$version"
     version=""
   fi
-  case "$profile" in
-    lean|gpu|fidelity) ;;
-    *) echo "Unknown site profile."; return 1 ;;
-  esac
+  site_profile_valid "$profile" || { echo "Unknown site profile."; return 1; }
   local requested_mode="${CP_IDENTITY_MODE:-workload-identity}"
   if [ -n "$version" ]; then
     cp_release_version_check "$version" || return $?
@@ -282,9 +279,6 @@ main() {
 }
 
 if [ "$#" -ge 2 ] && [ -n "$2" ]; then
-  case "$2" in
-    lean|gpu|fidelity) ;;
-    *) cp_release_version_check "$2" || exit $? ;;
-  esac
+  site_profile_valid "$2" || cp_release_version_check "$2" || exit $?
 fi
 main "$@" 2>&1 | cp_sanitise
