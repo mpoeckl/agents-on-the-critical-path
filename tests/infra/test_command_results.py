@@ -36,10 +36,19 @@ def test_command_stop_grace(command: str, override: str, expected: str) -> None:
     assert result.stdout.strip() == expected
 
 
-def test_command_stop_grace_rejects_invalid_override() -> None:
+def test_command_stop_grace_rejects_invalid_override(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text('#!/bin/sh\ntouch "$AZ_CALLED"\n', encoding="utf-8")
+    az.chmod(0o755)
+    called = tmp_path / "called"
     result = subprocess.run(
-        ["bash", "-c", 'source "$CP_LIBRARY"; cp_command_start tier-a-run tier-a-run'],
-        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CP_STOP_GRACE_SECONDS": "1.5"},
+        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure tier-a-run 0123456-42"],
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "AZ_CALLED": str(called),
+            "CP_STOP_GRACE_SECONDS": "1.5",
+        },
         capture_output=True,
         text=True,
         check=False,
@@ -47,6 +56,8 @@ def test_command_stop_grace_rejects_invalid_override() -> None:
     )
     assert result.returncode == 2
     assert "Invalid CP_STOP_GRACE_SECONDS." in result.stderr
+    assert _result_lines(result.stdout) == ["RESULT command=tier-a-run status=usage exit=2"]
+    assert not called.exists()
 
 
 @pytest.mark.parametrize(

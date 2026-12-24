@@ -4,7 +4,6 @@
 # shellcheck disable=SC2034
 cp_command_start() {
   local command="${1:-command}" resume="${2:-}"
-  CP_COMMAND_STOP_GRACE="$(cp_command_stop_grace "$command")" || return $?
   cp_interrupt_init || return $?
   CP_SIGN_IN_AT="$(date +%s)"
   export CP_SIGN_IN_AT
@@ -17,6 +16,7 @@ cp_command_start() {
   CP_COMMAND_RESULT_EMITTED=false
   trap 'cp_command_finish "$?"' EXIT
   trap 'cp_command_interrupted' INT TERM
+  CP_COMMAND_STOP_GRACE="$(cp_command_stop_grace "$command")" || return $?
   if [ "${CP_WAIT_INTERVAL+x}" = x ]; then
     [[ "$CP_WAIT_INTERVAL" =~ ^[0-9]+$ ]] || {
       echo "Invalid CP_WAIT_INTERVAL." >&2
