@@ -159,6 +159,23 @@ cp_new_run_id() {
   printf 'r%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
 }
 
+cp_new_id() {
+  local prefix="${1:-}" random value
+  [[ "$prefix" =~ ^[a-z]{2,8}$ ]] || return 2
+  random="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')" || random=""
+  [[ "$random" =~ ^[0-9a-f]{32}$ ]] || random=""
+  value="$(python3 -c '
+import os
+import sys
+
+alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+number = int(sys.argv[1], 16) if sys.argv[1] else int.from_bytes(os.urandom(16), "big")
+print("".join(alphabet[(number >> shift) & 31] for shift in range(125, -1, -5)))
+' "$random")" || return 1
+  [[ "$value" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || return 1
+  printf '%s-%s\n' "$prefix" "$value"
+}
+
 # Accepts raw Azure CLI errors and the sanitised retry wrapper output.
 cp_is_not_found() {
   grep -Eiq 'NotFound|not[[:space:]]+found|could[[:space:]]+not[[:space:]]+be[[:space:]]+found|(status( code)?|http(/[0-9]+(\.[0-9]+)?)?( error)?|error|response)[^0-9]{0,20}404([^0-9]|$)|\(404\)' <<<"$1"

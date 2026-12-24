@@ -12,11 +12,43 @@ import time
 from pathlib import Path
 
 import pytest
+from critical_path.core.ids import IdPrefix, is_generated_id
 
 ROOT = Path(__file__).resolve().parents[2]
 DISPATCHER = ROOT / "scripts/azure-ops.sh"
 LIBRARY = ROOT / "scripts/azure-ops.d/lib.sh"
 GUID = "12345678-9ABC-4def-8123-456789abcdef"
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_new_id_matches_framework_format(fallback: bool) -> None:
+    shell = 'source "$CP_LIBRARY"; '
+    if fallback:
+        shell += "od() { return 1; }; "
+    shell += "cp_new_id cor"
+    result = subprocess.run(
+        ["bash", "-o", "pipefail", "-c", shell],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    assert is_generated_id(result.stdout.strip(), IdPrefix.CORRELATION)
+
+
+@pytest.mark.parametrize("prefix", ["", "a", "UPPER", "ninechars", "a-"])
+def test_new_id_rejects_invalid_prefix(prefix: str) -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_new_id "$1"', "test", prefix],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
 
 
 def test_progress_wait_stops_on_signal_status(tmp_path: Path) -> None:
