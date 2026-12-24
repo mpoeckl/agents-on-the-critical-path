@@ -60,6 +60,30 @@ def test_command_stop_grace_rejects_invalid_override(tmp_path: Path) -> None:
     assert not called.exists()
 
 
+def test_dispatcher_rejects_invalid_tier_a_run_id(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text('#!/bin/sh\ntouch "$AZ_CALLED"\n', encoding="utf-8")
+    az.chmod(0o755)
+    called = tmp_path / "called"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure tier-a-run 0123456-42"],
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "AZ_CALLED": str(called),
+            "CP_RUN_ID": "bad",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == 3
+    assert "Invalid run ID." in result.stdout
+    assert _result_lines(result.stdout) == ["RESULT command=tier-a-run status=preflight exit=3"]
+    assert not called.exists()
+
+
 @pytest.mark.parametrize(
     ("command", "ignore_term", "override", "minimum"),
     [("tier-a-run", False, "1", 0), ("tier-a-run", True, "1", 0.8), ("other", True, "", 1.8)],
@@ -82,7 +106,12 @@ def test_dispatcher_honours_stop_grace(
     process = subprocess.Popen(
         ["bash", str(scripts / "azure-ops.sh"), f"/azure {command} 0123456-42"],
         env=os.environ
-        | {"READY_FILE": str(ready), "HANDLED": str(handled), "CP_STOP_GRACE_SECONDS": override},
+        | {
+            "READY_FILE": str(ready),
+            "HANDLED": str(handled),
+            "CP_STOP_GRACE_SECONDS": override,
+            "CP_RUN_ID": "r123abc",
+        },
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -98,8 +127,11 @@ def test_dispatcher_honours_stop_grace(
         os.kill(process.pid, signal.SIGTERM)
         stdout, stderr = process.communicate(timeout=6)
         assert process.returncode == 75, stderr
+        resume = f"{command} 0123456-42"
+        if command == "tier-a-run":
+            resume = f"CP_RUN_ID=r123abc {resume}"
         assert _result_lines(stdout) == [
-            f'RESULT command={command} status=incomplete exit=75 resume="{command} 0123456-42"'
+            f'RESULT command={command} status=incomplete exit=75 resume="{resume}"'
         ]
         assert handled.exists() is not ignore_term
         assert time.monotonic() - start >= minimum

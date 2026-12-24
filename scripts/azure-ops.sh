@@ -635,6 +635,15 @@ PY
 
   *)
     if [[ "$op" =~ ^[a-z][a-z0-9-]{1,30}$ ]] && [ -f "$script_dir/azure-ops.d/$op.sh" ]; then
+      if [ "$op" = tier-a-run ]; then
+        if [ "${CP_RUN_ID+x}" = x ]; then
+          cp_run_id_ok "$CP_RUN_ID" || { echo "Invalid run ID."; exit 3; }
+        else
+          CP_RUN_ID="$(cp_new_run_id)"
+        fi
+        export CP_RUN_ID
+        CP_COMMAND_RESULT_RESUME="CP_RUN_ID=$CP_RUN_ID ${words[*]:1}"
+      fi
       if [ "$op" = build-release ] && [ "${#words[@]}" -eq 2 ]; then
         cp_release_source "$script_dir/.." || exit $?
         if CP_RELEASE_NUMBER="$(cp_release_default_version)"; then

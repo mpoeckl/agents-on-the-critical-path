@@ -178,6 +178,24 @@ echo "result $1 11111111-2222-3333-4444-555555555555"
     assert_private(result)
 
 
+def test_tier_a_run_reuses_supplied_run(
+    commands: tuple[dict[str, str], Path],
+) -> None:
+    env, state = commands
+    fake = Path(env["CP_COMMAND_DIR"])
+    (fake / "site-up.sh").write_text(
+        'mkdir -p "$STATE/sites/$1"\necho "$1" >> "$STATE/deployments"\n'
+    )
+    for step in ("tier-a-test", "site-down"):
+        (fake / f"{step}.sh").write_text('echo "$1" >> "$STATE/steps"\n')
+    for _ in range(2):
+        result = run("tier-a-run", env | {"CP_RUN_ID": "r123abc"})
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert (state / "deployments").read_text().splitlines() == ["r123abc", "r123abc"]
+    assert [path.name for path in (state / "sites").iterdir()] == ["r123abc"]
+    assert (state / "steps").read_text().splitlines() == ["r123abc"] * 4
+
+
 @pytest.mark.parametrize(("deployment_seconds", "test_limit"), [(0, 1800), (4200, 900)])
 def test_tier_a_run_budgets_keep_the_removal_reserve(
     commands: tuple[dict[str, str], Path], deployment_seconds: int, test_limit: int

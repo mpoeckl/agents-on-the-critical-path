@@ -55,7 +55,11 @@ main() {
   }
   cp_release_version_check "$1" || return $?
   cp_deadline 110
-  CP_RUN_ID="$(cp_new_run_id)"
+  if [ "${CP_RUN_ID+x}" = x ]; then
+    cp_run_id_ok "$CP_RUN_ID" || { echo "Invalid run ID."; return 3; }
+  else
+    CP_RUN_ID="$(cp_new_run_id)"
+  fi
   export CP_RUN_ID
   CP_COMMAND_DIR="${CP_COMMAND_DIR:-$command_dir}"
   declare -gA results=([site-up]=skipped [tier-a-test]=skipped [site-down]=skipped)
