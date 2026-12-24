@@ -634,6 +634,7 @@ def test_release_read_does_not_replay_unsafe_bounded_calls(
             {"out": outputs},
             {"out": "PowerState/deallocated"},
             {},
+            {"status": 1, "err": "ERROR: (ResourceNotFound) run command absent"},
             {"status": 1, "err": "ERROR: 429 secret"},
             {"status": 1, "err": "ERROR: 429 secret"},
         ],
@@ -641,8 +642,13 @@ def test_release_read_does_not_replay_unsafe_bounded_calls(
         "cp_release_read abcdef0-1 site",
     )
     assert result.returncode == 1
-    assert count == 5
+    assert count == 6
     assert "secret" not in result.stdout + result.stderr
+    calls = [
+        json.loads(line)
+        for line in Path(azure[0]["AZ_CALLS"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 1
 
 
 def test_not_found_probes_normalise_404_code(azure: tuple[dict[str, str], Path]) -> None:
