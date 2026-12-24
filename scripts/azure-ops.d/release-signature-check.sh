@@ -8,20 +8,24 @@ SIGNATURE_OVERRIDE_STARTED=false
 SIGNATURE_STEPS=$'release applied\tNot run\ninvalid copy refused\tNot run\nmarker unchanged\tNot run\nconfiguration restored\tNot run'
 SIGNATURE_RELEASE_JSON=""
 SIGNATURE_PROBE=""
+SIGNATURE_PROBE_ID=""
 
 signature_probe() {
-  local response message
+  local response message applied
   response="$(cp_vm_run_command "$RG_SITE" "$(site_node_name)" release-signature-probe \
-    "@$SIGNATURE_PROBE_SCRIPT")" || return $?
+    "@$SIGNATURE_PROBE_SCRIPT" --parameters action=check "probe=$SIGNATURE_PROBE_ID")" || return $?
   message="$(jq -er '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
-    capture("\\A(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[^\\n]+)\\n\\n\\[stderr\\]\\n\\s*\\z") | .out
+    capture("\\A(?:Enable succeeded: ?\\n)?\\[stdout\\]\\nCHECK applied=(?<applied>unchanged|changed|missing)\\n(?<out>[^\\n]+)\\n\\n\\[stderr\\]\\n\\s*\\z") |
+    .out
   ' <<<"$response")" || return 1
+  applied="$(jq -er '.value[0].message | capture("\\[stdout\\]\\nCHECK applied=(?<applied>unchanged|changed|missing)\\n").applied' <<<"$response")" || return 1
+  message="$(jq -c --arg applied "$applied" '. + {applied: $applied}' <<<"$message")" || return 1
   jq -ce '
     select(type == "object" and
       (.marker == null or (.marker | type == "string")) and
-      (.applied == null or (.applied | type == "string")) and
+      (.applied == "unchanged" or .applied == "changed" or .applied == "missing") and
       (.ready == null or (.ready | type == "string")) and
       (.reason == null or (.reason | type == "string")) and
       (.verified == null or (.verified | type == "string")) and
@@ -120,6 +124,11 @@ signature_on_exit() {
       status=1
     fi
   fi
+  if [ -n "$SIGNATURE_PROBE_ID" ]; then
+    cp_vm_run_command "$RG_SITE" "$(site_node_name)" release-signature-probe-remove \
+      "@$SIGNATURE_PROBE_SCRIPT" --parameters action=remove "probe=$SIGNATURE_PROBE_ID" \
+      >/dev/null || true
+  fi
   rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}"
   printf '%s' "$SIGNATURE_STEPS" | cp_table "Step" "Result"
   exit "$status"
@@ -151,7 +160,7 @@ main() {
   SIGNATURE_PROBE_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/tier-a/release_signature_check.sh"
   SITE_PARAMETERS="$(mktemp)"
 
-  local state configured marker summary invalid_tag applied
+  local state configured marker summary invalid_tag
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
   [ "$state" = succeeded ] || {
     echo "The site stack must have succeeded."
@@ -172,6 +181,7 @@ main() {
     return 1
   }
   site_prepare "$1" || return 1
+  SIGNATURE_PROBE_ID="$(cp_new_id prb)" || return 1
   signature_probe || {
     echo "The site release state could not be read."
     return 1
@@ -207,8 +217,7 @@ main() {
     echo "The deployed release is not ready or verified."
     return 1
   }
-  applied="$(jq -r '.applied // empty' <<<"$SIGNATURE_PROBE")"
-  [ -n "$applied" ] || {
+  jq -e '.applied == "unchanged"' <<<"$SIGNATURE_PROBE" >/dev/null || {
     echo "The release configuration has no applied revision."
     return 1
   }
@@ -230,8 +239,8 @@ main() {
     signature_step "marker unchanged" "Failed"
     return 1
   fi
-  if jq -e --arg marker "$marker" --arg applied "$applied" \
-    '.marker == $marker and .applied == $applied' <<<"$SIGNATURE_PROBE" >/dev/null; then
+  if jq -e --arg marker "$marker" \
+    '.marker == $marker and .applied == "unchanged"' <<<"$SIGNATURE_PROBE" >/dev/null; then
     signature_step "marker unchanged" "Unchanged"
   else
     signature_step "marker unchanged" "Failed"

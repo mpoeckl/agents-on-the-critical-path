@@ -17,11 +17,21 @@ PUBLIC_KEY_SPKI = (
     "F3LruOwsAIgo8x+EwPmBsxEF9zVWcERVweEqf6yRXrTMVkTkqo9Q4NiMcg=="
 )
 BASH = shutil.which("bash") or "/bin/bash"
+PROBE_ID = "prb-0123456789ABCDEFGHJKMNPQRS"
 
 
 def _executable(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
     path.chmod(0o755)
+
+
+def _probe_path(tmp_path: Path) -> Path:
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        PROBE.read_text(encoding="utf-8").replace("/var/lib/cp-e2e", str(tmp_path / "state")),
+        encoding="utf-8",
+    )
+    return probe
 
 
 def test_release_signature_probe_prints_only_selected_status_fields(tmp_path: Path) -> None:
@@ -59,7 +69,7 @@ def test_release_signature_probe_prints_only_selected_status_fields(tmp_path: Pa
     )
     environment = os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
     result = subprocess.run(  # noqa: S603
-        [BASH, str(PROBE)],
+        [BASH, str(_probe_path(tmp_path)), "check", PROBE_ID],
         check=True,
         capture_output=True,
         text=True,
@@ -68,10 +78,10 @@ def test_release_signature_probe_prints_only_selected_status_fields(tmp_path: Pa
     )
     assert result.stderr == ""
     assert result.stdout == (
-        '{"marker":"0123456-42","applied":"sha256:applied",'
+        'CHECK applied=unchanged\n{"marker":"0123456-42",'
         '"ready":"False","reason":"VerificationFailed","verified":"False","failure":"other"}\n'
     )
-    assert len(result.stdout.splitlines()) == 1
+    assert len(result.stdout.splitlines()) == 2
     assert "jq" not in PROBE.read_text(encoding="utf-8")
 
 
@@ -83,21 +93,71 @@ def test_release_signature_probe_uses_null_for_missing_status_values(tmp_path: P
         "#!/usr/bin/env bash\nprintf '{}\\n'\n",
     )
     result = subprocess.run(  # noqa: S603
-        [BASH, str(PROBE)],
+        [BASH, str(_probe_path(tmp_path)), "check", PROBE_ID],
         check=True,
         capture_output=True,
         text=True,
         env=os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"},
         timeout=10,
     )
-    assert json.loads(result.stdout) == {
+    assert result.stdout.splitlines()[0] == "CHECK applied=missing"
+    assert json.loads(result.stdout.splitlines()[1]) == {
         "marker": None,
-        "applied": None,
         "ready": None,
         "reason": None,
         "verified": None,
         "failure": None,
     }
+
+
+def test_release_signature_probe_compares_and_removes_revision(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _executable(
+        fake_bin / "k3s",
+        "#!/usr/bin/env bash\n"
+        'if [ "$3" = kustomization ]; then printf \'%s\\n\' "$KUSTOMIZATION"; '
+        "else printf '{}\\n'; fi\n",
+    )
+    probe = _probe_path(tmp_path)
+    environment = os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
+
+    def run(action: str, revision: str) -> subprocess.CompletedProcess[str]:
+        environment["KUSTOMIZATION"] = json.dumps(
+            {"status": {"lastAppliedRevision": revision}} if revision else {}
+        )
+        return subprocess.run(  # noqa: S603
+            [BASH, str(probe), action, PROBE_ID],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=environment,
+            timeout=10,
+        )
+
+    revision = "sha256:" + "a" * 64
+    first = run("check", revision)
+    state = tmp_path / "state" / f"{PROBE_ID}.revision"
+    assert first.stdout.startswith("CHECK applied=unchanged\n")
+    assert revision not in first.stdout
+    assert state.read_text() == revision
+    assert state.stat().st_mode & 0o777 == 0o600
+    assert state.parent.stat().st_mode & 0o777 == 0o700
+    assert run("check", "sha256:" + "b" * 64).stdout.startswith("CHECK applied=changed\n")
+    assert run("check", "").stdout.startswith("CHECK applied=missing\n")
+    run("remove", "")
+    assert not state.exists()
+
+    invalid = subprocess.run(  # noqa: S603
+        [BASH, str(probe), "check", "../invalid"],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=10,
+        check=False,
+    )
+    assert invalid.returncode == 2
+    assert json.loads(invalid.stdout) == {"outcome": "arguments"}
 
 
 def _probe_failure(tmp_path: Path, message: str) -> str | None:
@@ -126,7 +186,7 @@ def _probe_failure(tmp_path: Path, message: str) -> str | None:
     environment = os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
     environment["SOURCE"] = json.dumps(source)
     result = subprocess.run(  # noqa: S603
-        [BASH, str(PROBE)],
+        [BASH, str(_probe_path(tmp_path)), "check", PROBE_ID],
         check=True,
         capture_output=True,
         text=True,
@@ -134,7 +194,7 @@ def _probe_failure(tmp_path: Path, message: str) -> str | None:
         timeout=10,
     )
     assert message not in result.stdout
-    return json.loads(result.stdout)["failure"]
+    return json.loads(result.stdout.splitlines()[1])["failure"]
 
 
 def test_release_signature_probe_classifies_a_missing_signature(tmp_path: Path) -> None:
@@ -327,7 +387,6 @@ elif args[:3] == ["vm", "run-command", "create"]:
         )
         payload = {{
             "marker": marker,
-            "applied": "sha256:applied",
             "ready": "False" if not_ready else "True",
             "reason": (
                 "VerificationFailed"
@@ -339,7 +398,9 @@ elif args[:3] == ["vm", "run-command", "create"]:
             "verified": "False" if invalid_phase else "True",
             "failure": "no-matching-signatures" if invalid_phase else None,
         }}
-        stdout = json.dumps(payload, separators=(",", ":"))
+        stdout = "CHECK applied=unchanged\\n" + json.dumps(payload, separators=(",", ":"))
+    elif run_name == "cp-release-signature-probe-remove":
+        stdout = '{{"outcome":"removed"}}'
     else:
         summary = json.loads(os.environ["AZ_SUMMARY"])
         markers = [
@@ -435,6 +496,23 @@ def test_release_signature_check_overrides_then_restores_configuration(
         {"release-check": {"tag": f"{VERSION}-invalid"}},
         {},
     ]
+    _assert_probe_removed(environment)
+
+
+def _assert_probe_removed(environment: dict[str, str]) -> None:
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    calls = [
+        call
+        for call in calls
+        if call[:3] == ["vm", "run-command", "create"]
+        and call[call.index("--run-command-name") + 1]
+        in {"cp-release-signature-probe", "cp-release-signature-probe-remove"}
+    ]
+    checks = [call for call in calls if "action=check" in call]
+    removes = [call for call in calls if "action=remove" in call]
+    assert checks and len(removes) == 1
+    ids = {arg for call in calls for arg in call if arg.startswith("probe=")}
+    assert len(ids) == 1
 
 
 def test_release_signature_check_reports_flux_state_when_recovery_times_out(
@@ -478,6 +556,7 @@ def test_release_signature_check_fails_if_invalid_marker_is_applied_and_restores
         {"release-check": {"tag": f"{VERSION}-invalid"}},
         {},
     ]
+    _assert_probe_removed(environment)
 
 
 def test_release_signature_check_refuses_stack_and_legacy_release(
