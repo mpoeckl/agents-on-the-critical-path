@@ -2541,6 +2541,25 @@ def test_build_release_source_preflight_with_git_repository(
         FAKE_GIT_REMOTE=str(remote),
         AZ_RECEIPT_COMMIT=commit,
     )
+    environment.pop("CP_RELEASE_NUMBER")
+    environment["CP_MAX_MINUTES"] = "0"
+    interrupted = subprocess.run(  # noqa: S603
+        [require_tool("bash"), str(ROOT / "scripts/azure-ops.sh"), "/azure build-release"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        timeout=30,
+    )
+    assert interrupted.returncode == 75
+    resume = re.search(
+        r'resume="CP_RELEASE_NUMBER=([A-Za-z0-9._-]+) CP_SOURCE_COMMIT=([0-9a-f]{40}) '
+        r'CP_SOURCE_REPOSITORY=(https://example\.org/team/project\.git) build-release"',
+        interrupted.stdout,
+    )
+    assert resume is not None
+    environment.pop("CP_MAX_MINUTES")
+    environment["CP_RELEASE_NUMBER"] = VERSION
     result = _run_build_command(environment)
     assert result.returncode == 0, result.stdout + result.stderr
     calls = Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8")
@@ -2583,9 +2602,13 @@ def test_build_release_source_preflight_with_git_repository(
     assert "Source tree is not clean." in result.stdout
     assert not Path(environment["AZ_COMMAND_LOG"]).exists()
     subprocess.run([git, "-C", str(checkout), "update-ref", "HEAD", later], check=True)  # noqa: S603
-    environment["CP_SOURCE_COMMIT"] = commit
+    environment["CP_RELEASE_NUMBER"] = resume.group(1)
+    environment["CP_SOURCE_COMMIT"] = resume.group(2)
+    environment["CP_SOURCE_REPOSITORY"] = resume.group(3)
+    environment["AZ_RECEIPT_VERSION"] = resume.group(1)
     result = _run_build_command(environment)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Version: {resume.group(1)}" in result.stdout
 
 
 def test_build_release_resume_preserves_derived_version(
