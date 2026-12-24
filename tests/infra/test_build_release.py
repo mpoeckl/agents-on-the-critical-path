@@ -2136,6 +2136,38 @@ def test_release_read_does_not_retry_interrupted_wait(
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
 
 
+def test_release_read_reports_attempts_on_helper_incomplete(
+    release_read_environment: dict[str, str],
+) -> None:
+    result = subprocess.run(  # noqa: S603
+        [
+            require_tool("bash"),
+            "-c",
+            "source scripts/azure-ops.d/lib.sh; "
+            'cp_vm_run_command() { echo called >>"$SLEEP_LOG"; '
+            '[ "$(wc -l <"$SLEEP_LOG")" -ne 2 ] || return 75; return 1; }; '
+            'cp_release_read "$1" site',
+            "release-read",
+            VERSION,
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=release_read_environment,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode == 75
+    assert result.stderr.splitlines() == [
+        "The release summary could not be read on the build machine.",
+        "Release summary read attempts: 2.",
+    ]
+    assert Path(release_read_environment["SLEEP_LOG"]).read_text(encoding="utf-8").splitlines() == [
+        "called",
+        "called",
+    ]
+
+
 def test_release_read_reports_attempts_when_later_read_is_interrupted(
     release_read_environment: dict[str, str],
 ) -> None:

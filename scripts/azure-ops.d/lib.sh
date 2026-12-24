@@ -1707,7 +1707,13 @@ cp_release_read() (
       response=""
       problem="The release summary could not be read on the build machine."
       (( remaining > 0 )) || read_status=75
-      (( read_status != 75 )) || return 75
+      if (( read_status == 75 )); then
+        if (( attempt > 1 )); then
+          echo "$problem" >&2
+          printf 'Release summary read attempts: %s.\n' "$attempt" >&2
+        fi
+        return 75
+      fi
       if (( read_status >= 128 )); then
         echo "$problem" >&2
         if (( attempt > 1 )); then
