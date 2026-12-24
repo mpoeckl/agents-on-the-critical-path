@@ -410,7 +410,7 @@ def test_dispatcher_stops_tier_a_step(
 ) -> None:
     env, state = commands
     fake = Path(env["CP_COMMAND_DIR"])
-    handler = "''" if ignore_term else "'touch \"$STATE/handled\"; exit 0'"
+    handler = "''" if ignore_term else "': > \"$STATE/handled\"; exit 0'"
     (fake / "site-up.sh").write_text(
         f"trap {handler} TERM\n"
         'echo $$ > "$STATE/step-pid"\ntouch "$STATE/ready"\n'
