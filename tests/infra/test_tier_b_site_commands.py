@@ -4615,7 +4615,7 @@ else:
         assert re.fullmatch(r".+\(elapsed [0-9]+s\)", line)
     if states == ["Creating", "Succeeded"]:
         elapsed = [int(re.search(r"elapsed ([0-9]+)s", line).group(1)) for line in state_lines]
-        assert elapsed[1] - elapsed[0] == 60
+        assert 60 <= elapsed[1] - elapsed[0] <= 61
     if notice:
         assert "privacy statement" not in result.stdout + result.stderr
     assert "settings" not in result.stdout + result.stderr

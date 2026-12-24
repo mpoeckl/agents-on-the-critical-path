@@ -41,6 +41,9 @@ finish() {
     (sleep "$step_grace"; kill -KILL -- "-$child" 2>/dev/null || kill -KILL "$child" 2>/dev/null || true) >/dev/null 2>&1 &
     watchdog=$!
     wait "$child" 2>/dev/null || true
+    while kill -0 -- "-$child" 2>/dev/null && kill -0 "$watchdog" 2>/dev/null; do
+      sleep 0.1
+    done
     kill "$watchdog" 2>/dev/null || true
     wait "$watchdog" 2>/dev/null || true
     results["$active_step"]=failed

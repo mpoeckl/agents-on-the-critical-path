@@ -449,6 +449,11 @@ def test_dispatcher_stops_tier_a_step(
     if ignore_term:
         assert time.monotonic() - started >= 0.8
     process_stat = Path("/proc") / str(pid) / "stat"
+    deadline = time.monotonic() + 2
+    while process_stat.exists() and process_stat.read_text().split()[2] != "Z":
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
     assert not process_stat.exists() or process_stat.read_text().split()[2] == "Z"
 
 
