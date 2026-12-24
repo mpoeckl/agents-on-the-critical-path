@@ -2231,7 +2231,7 @@ def test_release_read_reports_non_json_or_missing_status_shape(
     release_read_environment: dict[str, str], response: str, shape: str
 ) -> None:
     release_read_environment["CP_RELEASE_READ_ATTEMPTS"] = "1"
-    result, calls = _run_release_read(release_read_environment, [{"output": response}])
+    result, calls = _run_release_read(release_read_environment, [{"show_output": response}])
     assert result.returncode != 0
     assert result.stdout == ""
     assert result.stderr.splitlines() == [

@@ -856,6 +856,10 @@ cp_wait_progress() {
       rm -rf -- "$directory"
       return "$status"
     fi
+    if [[ "${CP_WAIT_PRESERVE_STATUS:-}" == "$status" ]]; then
+      rm -rf -- "$directory"
+      return "$status"
+    fi
     error="$(<"$directory/error")"
     now="$(date +%s)"
     if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= 10#$CP_MAX_END_EPOCH )); then
@@ -950,6 +954,15 @@ cp_vm_run_command_read() {
 cp_vm_run_command_probe() {
   local state provisioning
   CP_VM_RUN_COMMAND_RESOURCE="$(cp_vm_run_command_read)" || return $?
+  if ! jq -e 'type == "object" and (.properties | type == "object")' \
+    <<<"$CP_VM_RUN_COMMAND_RESOURCE" >/dev/null 2>&1; then
+    if jq -e 'true' <<<"$CP_VM_RUN_COMMAND_RESOURCE" >/dev/null 2>&1; then
+      CP_VM_RUN_COMMAND_PROBE_ERROR="The run command response holds no status."
+    else
+      CP_VM_RUN_COMMAND_PROBE_ERROR="The run command response is not JSON."
+    fi
+    return 5
+  fi
   state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
     "unknown" | strings' <<<"$CP_VM_RUN_COMMAND_RESOURCE")" || return 1
   provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
@@ -984,7 +997,7 @@ cp_vm_run_command_mask() {
 cp_vm_run_command_failure() {
   local error="$1" code message
   shift
-  [ "${CP_VM_RUN_COMMAND_QUIET_FAILURE:-false}" != true ] || return 0
+  [ "${CP_VM_RUN_COMMAND_CAPTURE_DIAGNOSTIC:-false}" != true ] || return 0
   code="$(cp_az_error_code "$error")"
   message="$(cp_wait_error_message "$(cp_vm_run_command_mask "$error" "$@")")"
   if [ "$code" != Unknown ] || [ -n "$message" ]; then
@@ -1009,13 +1022,25 @@ cp_vm_run_command_delete() {
 }
 
 cp_vm_run_command_wait() {
+  local CP_WAIT_PRESERVE_STATUS=5
   local CP_AZ_WAIT_DEADLINE="${CP_AZ_WAIT_DEADLINE:-0}"
+  local status=0
   if (( CP_WAIT_LIMIT_END > 0 )) &&
     (( CP_AZ_WAIT_DEADLINE == 0 || CP_WAIT_LIMIT_END < CP_AZ_WAIT_DEADLINE )); then
     CP_AZ_WAIT_DEADLINE=$CP_WAIT_LIMIT_END
   fi
   cp_wait_progress "VM run command $CP_VM_RUN_COMMAND_NAME" \
-    "${CP_VM_RUN_COMMAND_STALL_SECONDS:-1200}" cp_vm_run_command_probe >&2
+    "${CP_VM_RUN_COMMAND_STALL_SECONDS:-1200}" cp_vm_run_command_probe >&2 || status=$?
+  if (( status == 5 )); then
+    if [ "${CP_VM_RUN_COMMAND_CAPTURE_DIAGNOSTIC:-false}" = true ]; then
+      printf '%s\n' "$CP_VM_RUN_COMMAND_PROBE_ERROR"
+    else
+      printf '%s\n' "$CP_VM_RUN_COMMAND_PROBE_ERROR" >&2
+    fi
+    return 1
+  fi
+  (( status == 0 )) && return 0
+  return "$status"
 }
 
 cp_vm_run_command() {
@@ -1029,7 +1054,7 @@ cp_vm_run_command() {
   local output error exit_code location provisioning message
   local command_id="RunShellScript"
   local timeout="${CP_VM_RUN_COMMAND_TIMEOUT_SECONDS:-86400}"
-  local CP_VM_RUN_COMMAND_RESOURCE=""
+  local CP_VM_RUN_COMMAND_RESOURCE="" CP_VM_RUN_COMMAND_PROBE_ERROR=""
   local CP_WAIT_LIMIT_END=0
   local -a parameters=() protected_parameters=() create_args hash_input
   while (($#)); do
@@ -1682,7 +1707,7 @@ cp_release_read() (
   # A build machine that has just started can fail the first read (for example while its
   # managed identity endpoint is not ready yet), so a failed or invalid read is repeated up to
   # CP_RELEASE_READ_ATTEMPTS times, CP_RELEASE_READ_PAUSE seconds apart, within the deadline.
-  local root attempt=1 problem read_status remaining
+  local root attempt=1 problem read_status remaining probe_shape=""
   local attempts="${CP_RELEASE_READ_ATTEMPTS:-3}" pause="${CP_RELEASE_READ_PAUSE:-30}"
   [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=3
   [[ "$pause" =~ ^[0-9]+$ ]] || pause=30
@@ -1691,11 +1716,12 @@ cp_release_read() (
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   while :; do
     summary=""
+    probe_shape=""
     remaining="$(cp_remaining)"
     if (( remaining > 86400 )); then remaining=86400; fi
     if (( remaining > 0 )) &&
       response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$remaining" \
-        CP_VM_RUN_COMMAND_QUIET_FAILURE=true cp_vm_run_command \
+        CP_VM_RUN_COMMAND_CAPTURE_DIAGNOSTIC=true cp_vm_run_command \
         "$RG_PLATFORM" "$machine" "release-summary-$kind" \
         "@$root/scripts/build/read-summary.sh" \
         --parameters "arg1=$registry" "arg2=$version" "arg3=$client_id" "arg4=$kind")"; then
@@ -1708,8 +1734,19 @@ cp_release_read() (
       problem="The build machine returned an invalid release summary."
     else
       read_status=$?
-      response=""
-      problem="The release summary could not be read on the build machine."
+      case "$response" in
+        "The run command response is not JSON." | \
+          "The run command response holds no status.")
+          probe_shape="$response"
+          response=""
+          problem="The build machine returned an invalid release summary."
+          ;;
+        *)
+          response=""
+          probe_shape=""
+          problem="The release summary could not be read on the build machine."
+          ;;
+      esac
       (( remaining > 0 )) || read_status=75
       if (( read_status == 75 )); then
         if (( attempt > 1 )); then
@@ -1728,7 +1765,9 @@ cp_release_read() (
     fi
     if (( attempt >= attempts )) || (( $(cp_remaining) <= pause )); then
       echo "$problem" >&2
-      if [ -n "$response" ]; then
+      if [ -n "$probe_shape" ]; then
+        printf '%s\n' "$probe_shape" >&2
+      elif [ -n "$response" ]; then
         cp_release_read_shape "$response" >&2
         cp_release_read_errors "$response" "$registry" >&2
       fi
