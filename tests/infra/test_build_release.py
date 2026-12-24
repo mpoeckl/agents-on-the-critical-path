@@ -1403,10 +1403,16 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 if not resource.exists():
                     print("ERROR: (ResourceNotFound) no run command", file=sys.stderr)
                     raise SystemExit(1)
-                print(resource.read_text(encoding="utf-8"))
+                raw = Path(str(resource) + ".raw")
+                if raw.exists():
+                    print(raw.read_text(encoding="utf-8"), end="")
+                else:
+                    print(resource.read_text(encoding="utf-8"))
             elif args[:3] == ["vm", "run-command", "delete"]:
                 name = args[args.index("--run-command-name") + 1]
-                Path(os.environ["AZ_COMMAND_LOG"] + "." + name).unlink(missing_ok=True)
+                resource = Path(os.environ["AZ_COMMAND_LOG"] + "." + name)
+                resource.unlink(missing_ok=True)
+                Path(str(resource) + ".raw").unlink(missing_ok=True)
             elif args[:3] == ["vm", "run-command", "create"] and args[
                 args.index("--run-command-name") + 1
             ].startswith("cp-release-summary-"):
@@ -1426,6 +1432,13 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 response = responses[min(index, len(responses) - 1)]
                 if "local_exit" in response:
                     raise SystemExit(response["local_exit"])
+                if "show_output" in response:
+                    resource = Path(os.environ["AZ_COMMAND_LOG"] + "." + name)
+                    resource.write_text("{}", encoding="utf-8")
+                    Path(str(resource) + ".raw").write_text(
+                        response["show_output"], encoding="utf-8"
+                    )
+                    raise SystemExit(0)
                 try:
                     old_response = json.loads(response.get("output", ""))
                     message = old_response["value"][0]["message"]
@@ -1628,6 +1641,27 @@ def _run_release_read(
 
 def _release_response(message: str, code: str = "ProvisioningState/succeeded") -> str:
     return json.dumps({"value": [{"code": code, "message": message}]})
+
+
+def test_release_fake_returns_raw_show_output(release_read_environment: dict[str, str]) -> None:
+    environment = release_read_environment
+    environment["AZ_RELEASE_RESPONSES"] = json.dumps([{"show_output": "raw\nvalue"}])
+    az = str(Path(environment["PATH"].split(os.pathsep)[0]) / "az")
+    command = [az, "vm", "run-command"]
+    subprocess.run(  # noqa: S603
+        [*command, "create", "--run-command-name", "cp-release-summary-site"],
+        env=environment,
+        capture_output=True,
+        check=True,
+    )
+    result = subprocess.run(  # noqa: S603
+        [*command, "show", "--run-command-name", "cp-release-summary-site"],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout == "raw\nvalue"
 
 
 def _count_calls(calls: list[list[str]], prefix: list[str]) -> int:
