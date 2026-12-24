@@ -538,13 +538,17 @@ phase_wait() {
        (.lines | type == "array")' <<<"$result" >/dev/null || return 1
     while IFS= read -r line; do
       [ -n "$line" ] || continue
-      if [ "$(jq -r '.step' <<<"$line")" = decision ]; then
+      if [ "$phase" = resume ] && [ "$(jq -r '.step' <<<"$line")" = decision ] &&
+        [ "$(jq -r '.outcome' <<<"$line")" = passed ]; then
         local candidate
-        candidate="$(jq -r '.decisionId // empty' <<<"$line")"
-        [ -z "$candidate" ] || DECISION_ID="$candidate"
+        candidate="$(jq -r '.decisionId // empty | strings' <<<"$line")"
+        cp_generated_id_ok "$candidate" || { echo "Invalid decisionId." >&2; return 1; }
+        DECISION_ID="$candidate"
       fi
-      if [ "$(jq -r '.step' <<<"$line")" = received ]; then
-        CORRELATION_ID="$(jq -er '.correlationId' <<<"$line")" || return 1
+      if [ "$(jq -r '.step' <<<"$line")" = received ] &&
+        [ "$(jq -r '.outcome' <<<"$line")" = passed ]; then
+        CORRELATION_ID="$(jq -r '.correlationId // empty | strings' <<<"$line")"
+        cp_generated_id_ok "$CORRELATION_ID" || { echo "Invalid correlationId." >&2; return 1; }
       fi
     done < <(jq -c '.lines[]' <<<"$result")
     if [ "$phase" = resume ] && [ "$CURRENT_STEP" = "proposal during the fault" ] &&
@@ -944,7 +948,7 @@ partner_vault_preflight() {
 }
 
 partner_submit() {
-  local secret assignment assignment_name body response
+  local secret assignment assignment_name body response message_id
   for secret in partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls; do
     checkpoint "partner role name"
     assignment_name="$(python3 -c 'from uuid import uuid4; print(uuid4())')" || return 1
@@ -972,8 +976,9 @@ partner_submit() {
     return $?
   response="$NODE_OUTPUT"
   checkpoint "partner message response"
-  jq -e '.httpStatus == 202 and (.messageId | type == "string") and
-    (.status | type == "string")' <<<"$response" >/dev/null || return 1
+  jq -e '.httpStatus == 202 and (.status | type == "string")' <<<"$response" >/dev/null || return 1
+  message_id="$(jq -r '.messageId // empty | strings' <<<"$response")"
+  cp_generated_id_ok "$message_id" || { echo "Invalid messageId." >&2; return 1; }
   checkpoint "partner role removal"
   remove_roles || return $?
   ROLE_ASSIGNMENT_IDS=()

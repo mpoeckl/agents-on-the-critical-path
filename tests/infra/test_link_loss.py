@@ -282,6 +282,47 @@ def _function(
     )
 
 
+@pytest.mark.parametrize("field", ["decisionId", "correlationId"])
+@pytest.mark.parametrize("masked", [False, True])
+def test_phase_wait_validates_generated_ids(field: str, masked: bool) -> None:
+    phase = "resume" if field == "decisionId" else "received"
+    prefix = "dec" if field == "decisionId" else "cor"
+    identifier = "<redacted>" if masked else f"{prefix}-0123456789ABCDEFGHJKMNPQRS"
+    step = "decision" if field == "decisionId" else "received"
+    lines = [{"step": step, "outcome": "passed", field: identifier}]
+    if phase == "resume":
+        lines += [
+            {"step": "proposal", "outcome": "passed"},
+            {"step": "hold", "outcome": "passed", "count": 0},
+        ]
+    lines.append({"step": "phase", "outcome": "passed"})
+    payload = {
+        "action": "status",
+        "run": "t123abc",
+        "phase": phase,
+        "outcome": "ok",
+        "state": "succeeded",
+        "lines": [line | {"run": "t123abc", "phase": phase} for line in lines],
+        "noise": "11111111-2222-4333-8444-555555555555 10.1.2.3 " + "x" * 60,
+    }
+    result = _function(
+        os.environ | {"PAYLOAD": json.dumps(payload)},
+        f"""
+RUN_ID=t123abc NODE_TIMEOUT=30 CURRENT_STEP=none
+node_tool() {{ NODE_OUTPUT="$(printf '%s' "$PAYLOAD" | cp_mask_text)"; }}
+phase_wait {phase} 30 || exit $?
+printf '%s\\n' "${{DECISION_ID:-}}" "${{CORRELATION_ID:-}}"
+""",
+        timeout=15,
+    )
+    assert (result.returncode != 0) == masked
+    if masked:
+        assert f"Invalid {field}." in result.stderr
+        assert "<redacted>" not in result.stderr
+    else:
+        assert identifier in result.stdout
+
+
 def test_node_script_stops_at_restore_budget(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
@@ -985,6 +1026,7 @@ printf 'received=%s\\n' "$RECEIVED"
         ([{"status": "ready"}], "zero", 1, 1, "may", False),
         ([{"status": "ready"}], "error", 1, 1, "may", False),
         ([{"status": "ready"}], "malformed-202", 1, 1, "may", False),
+        ([{"status": "ready"}], "masked-id", 1, 1, "may", False),
     ],
 )
 def test_partner_preflight_before_single_submission(
@@ -1022,12 +1064,14 @@ partner_vault_probe() {
 node_tool() {
   SUBMIT_COUNT=$((SUBMIT_COUNT + 1))
   case "$SUBMISSION" in
-    accepted) NODE_OUTPUT='{"httpStatus":202,"messageId":"msg-1","status":"received"}' ;;
+    accepted) NODE_OUTPUT='{"httpStatus":202,"status":"received",
+      "messageId":"msg-0123456789ABCDEFGHJKMNPQRS"}' ;;
     timeout) return 1 ;;
     unknown) NODE_OUTPUT=not-json ;;
     zero) NODE_OUTPUT='{"httpStatus":0,"messageId":null,"status":"not-submitted"}' ;;
     error) NODE_OUTPUT='{"httpStatus":503,"messageId":null,"status":"not-submitted"}' ;;
     malformed-202) NODE_OUTPUT='{"httpStatus":202}' ;;
+    masked-id) NODE_OUTPUT='{"httpStatus":202,"messageId":"<redacted>","status":"received"}' ;;
   esac
 }
 remove_roles() { return 0; }
@@ -1040,6 +1084,9 @@ printf '%s %s %s %s\\n' "$PROBE_COUNT" "$SUBMIT_COUNT" "$RECEIVED" "$outcome"
     assert result.stdout == (
         f"{expected_probes} {expected_submissions} {received} {'passed' if success else 'failed'}\n"
     )
+    if submission == "masked-id":
+        assert "Invalid messageId." in result.stderr
+        assert "<redacted>" not in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -2276,12 +2323,13 @@ node_tool() {
         '{action:"start",run:$run,phase:$phase,outcome:"started"}')" ;;
     link_loss.sh:status)
       case "$phase" in
-        received) lines='[{"step":"received","outcome":"passed","correlationId":"c"}]' ;;
+        received) lines='[{"step":"received","outcome":"passed",
+          "correlationId":"cor-0123456789ABCDEFGHJKMNPQRS"}]' ;;
         resume)
-          lines='[{"step":"decision","outcome":"passed","decisionId":"d"},
+          lines='[{"step":"decision","outcome":"passed","decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
             {"step":"proposal","outcome":"passed"},{"step":"hold","outcome":"passed","count":0}]'
           if [ "$SCENARIO" = hold-failed ]; then
-            lines='[{"step":"decision","outcome":"passed","decisionId":"d"},
+            lines='[{"step":"decision","outcome":"passed","decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
               {"step":"proposal","outcome":"passed"},{"step":"hold","outcome":"failed"}]'
             state=failed
           fi ;;
