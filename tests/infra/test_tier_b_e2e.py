@@ -195,6 +195,8 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
         '    /bin/sleep "$@"\n'
         '  elif [[ "${STALL_FLOW:-0}" == 1 && " ${FUNCNAME[*]} " == *" run_flow "* ]]; then\n'
         "    CP_DEADLINE=$((SECONDS + 1500))\n"
+        '  elif [[ "${STALL_FLOW:-0}" == 1 ]]; then\n'
+        "    SECONDS=$((SECONDS + ${1:-0}))\n"
         "  else\n"
         f"    SECONDS=$((SECONDS + {sleep_advance}))\n"
         "  fi\n"

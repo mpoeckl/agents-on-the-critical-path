@@ -257,8 +257,27 @@ elif args[:3] == ["vm", "extension", "delete"]:
     if os.environ["AZ_EXTENSION_DELETE_FAIL"] == "true":
         raise SystemExit(1)
     Path(os.environ["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
-elif args[:2] == ["vm", "run-command"]:
-    print(json.dumps({"value": [{"message": os.environ["AZ_VM_MESSAGE"]}]}))
+elif args[:3] == ["vm", "run-command", "show"]:
+    command_file = Path(os.environ["AZ_VM_RUN_COMMAND_STATE"])
+    if not command_file.exists():
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+        raise SystemExit(1)
+    command = json.loads(command_file.read_text())
+    print(json.dumps({
+        "tags": {"cp-script-hash": command["hash"]},
+        "properties": {"provisioningState": "Succeeded", "instanceView": {
+            "executionState": "Succeeded", "exitCode": 0,
+            "output": command["output"], "error": "",
+        }},
+    }))
+elif args[:3] == ["vm", "run-command", "create"]:
+    command_file = Path(os.environ["AZ_VM_RUN_COMMAND_STATE"])
+    command_file.write_text(json.dumps({
+        "hash": option("--tags").split("=", 1)[1],
+        "output": os.environ["AZ_VM_MESSAGE"],
+    }))
+elif args[:3] == ["vm", "run-command", "delete"]:
+    Path(os.environ["AZ_VM_RUN_COMMAND_STATE"]).unlink(missing_ok=True)
 elif args[:4] == ["deployment", "operation", "group", "list"]:
     print(os.environ.get("AZ_FAILED_OPERATIONS", "[]"))
 elif args[:3] == ["deployment", "group", "show"]:
@@ -325,6 +344,7 @@ else:
     )
     resource_file = tmp_path / "resources.json"
     resource_file.write_text(json.dumps(resources or []), encoding="utf-8")
+    vm_run_command_state = tmp_path / "vm-run-command.json"
     secret_state = tmp_path / "secret-state"
     if secret_exists:
         secret_state.write_text("present", encoding="utf-8")
@@ -356,6 +376,7 @@ else:
         or "[stdout]\\n__TIERB_STEP:3/11\\n__TIERB_STEP:1/11\\n"
         "__TIERB_STEP:3/11\\n__TIERB_WRITE_ERROR:false\\n"
         "password-canary token-canary 10.99.0.4\\n[stderr]\\n",
+        "AZ_VM_RUN_COMMAND_STATE": str(vm_run_command_state),
         "AZ_QUOTA_FREE": str(quota_free).lower(),
         "AZ_QUOTA_TOTAL_FREE": str(quota_total_free).lower(),
         "AZ_UNREGISTERED": unregistered,

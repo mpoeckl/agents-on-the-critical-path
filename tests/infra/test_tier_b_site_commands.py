@@ -18,6 +18,7 @@ from critical_path.core.configuration import load_yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN = "r1a2b3c"
+RELEASE_VERSION = "abcdef0-1"
 NOT_FOUND_ERRORS = json.loads(
     (Path(__file__).parent / "fixtures/azure_not_found.json").read_text(encoding="utf-8")
 )["cases"]
@@ -38,14 +39,59 @@ WINDOWS_ONLY_SQL_TYPES = {
     "System.Data.SqlClient.SqlConnectionStringBuilder",
     "System.Data.SqlClient.SqlException",
 }
+PUBLIC_KEY = (
+    "-----BEGIN PUBLIC KEY-----\n"
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2cmiU3mz6Tx5v2yUMqHmZk2G/hKR\n"
+    "F3LruOwsAIgo8x+EwPmBsxEF9zVWcERVweEqf6yRXrTMVkTkqo9Q4NiMcg==\n"
+    "-----END PUBLIC KEY-----\n"
+)
 RELEASE_SUMMARY = {
-    "platformRepository": "registry.azurecr.io/platform",
-    "releaseRepository": "registry.azurecr.io/releases",
-    "platformArtefact": {},
-    "releaseArtefact": {},
-    "platformPublicKey": "release-key",
-    "releasePublicKey": "platform-key",
+    "version": RELEASE_VERSION,
+    "platformRepository": "oci://registry.azurecr.io/releases/platform",
+    "releaseRepository": "oci://registry.azurecr.io/releases/local-zone",
+    "platformArtefact": {"tag": RELEASE_VERSION, "digest": "sha256:" + "a" * 64},
+    "releaseArtefact": {"tag": RELEASE_VERSION, "digest": "sha256:" + "b" * 64},
+    "invalidReleaseArtefact": None,
+    "admissionProbeArtefacts": None,
+    "platformPublicKey": PUBLIC_KEY,
+    "releasePublicKey": PUBLIC_KEY,
 }
+
+
+def _release_markers(summary: dict[str, object]) -> str:
+    version = str(summary["version"])
+    expected_tags = {
+        "platform": version,
+        "release": version,
+        "invalid": f"{version}-invalid",
+    }
+    artefacts = {
+        "platform": summary["platformArtefact"],
+        "release": summary["releaseArtefact"],
+        "invalid-release": summary["invalidReleaseArtefact"],
+    }
+    tags_match = all(
+        artefact is None
+        or isinstance(artefact, dict)
+        and artefact.get("tag") == expected_tags[name]
+        for name, artefact in (
+            ("platform", artefacts["platform"]),
+            ("release", artefacts["release"]),
+            ("invalid", artefacts["invalid-release"]),
+        )
+    )
+    key = "".join(PUBLIC_KEY.splitlines()[1:-1])
+    lines = [
+        f"RELEASE_FIELD version={version}",
+        f"CHECK tags={'ok' if tags_match else 'mismatch'}",
+        "CHECK repositories=ok",
+        f"PUBLIC_KEY_SPKI platform={key}",
+        f"PUBLIC_KEY_SPKI release={key}",
+    ]
+    for name, artefact in artefacts.items():
+        if artefact is not None:
+            lines.append(f"RELEASE_DIGEST {name}={artefact['digest']}")
+    return "\n".join(lines)
 
 
 def _environment(tmp_path: Path, az_script: str) -> dict[str, str]:
@@ -275,7 +321,7 @@ elif args[:3] == ["vm", "run-command", "create"]:
     elif os.environ.get("SITE_FAIL") == "release":
         guest_output = ""
     else:
-        guest_output = json.dumps(json.loads(os.environ["SITE_RELEASE_JSON"]))
+        guest_output = os.environ["SITE_RELEASE_MARKERS"]
     state["managed_run_command"] = {
         "hash": option("--tags").split("=", 1)[1],
         "output": guest_output,
@@ -688,6 +734,7 @@ os.execv("/usr/bin/timeout", ["timeout", *args])
         "CP_FLUX_EXTENSION_VERSION": "",
         "CP_POLICY_EXTENSION_VERSION": "",
         "SITE_RELEASE_JSON": json.dumps(RELEASE_SUMMARY),
+        "SITE_RELEASE_MARKERS": _release_markers(RELEASE_SUMMARY),
         "SITE_RELEASE_READ": "",
         "CP_WAIT_INTERVAL": "1",
         "CP_STALL_SECONDS": "3",
@@ -1466,11 +1513,25 @@ def test_site_up_reuses_or_updates_site_for_requested_release(
     )
     requested_release = dict(RELEASE_SUMMARY)
     if not release_matches:
-        requested_release["releaseArtefact"] = {"tag": "different"}
+        requested_release["version"] = "abcdef1-1"
+        requested_release["platformArtefact"] = {
+            **requested_release["platformArtefact"],
+            "tag": "abcdef1-1",
+        }
+        requested_release["releaseArtefact"] = {
+            **requested_release["releaseArtefact"],
+            "tag": "abcdef1-1",
+        }
     env["SITE_RELEASE_JSON"] = json.dumps(requested_release)
+    env["SITE_RELEASE_MARKERS"] = _release_markers(requested_release)
 
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        [
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"),
+            RUN,
+            requested_release["version"],
+        ],
         env=env,
         capture_output=True,
         text=True,

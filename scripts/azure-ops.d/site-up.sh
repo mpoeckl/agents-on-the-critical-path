@@ -118,6 +118,10 @@ main() {
   esac
   local requested_mode="${CP_IDENTITY_MODE:-workload-identity}"
   if [ -n "$version" ]; then
+    [[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || {
+      echo "Invalid release version."
+      return 1
+    }
     cp_release_version_check "$version" || return $?
   fi
   cp_init || return 1

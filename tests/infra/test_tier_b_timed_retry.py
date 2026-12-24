@@ -29,6 +29,38 @@ counter.write_text(str(count))
 responses = json.loads(os.environ["AZ_RESPONSES"])
 response = responses[min(count - 1, len(responses) - 1)]
 time.sleep(response.get("delay", 0))
+args = sys.argv[1:]
+command_file = pathlib.Path(os.environ["AZ_COMMAND_STATE"])
+if args[:3] == ["vm", "run-command", "show"]:
+    if not command_file.exists():
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+        sys.exit(1)
+    command = json.loads(command_file.read_text())
+    print(json.dumps({
+        "tags": {"cp-script-hash": command["hash"]},
+        "properties": {"provisioningState": "Succeeded", "instanceView": {
+            "executionState": "Succeeded", "exitCode": 0,
+            "output": command["output"], "error": "",
+        }},
+    }))
+    sys.exit(0)
+if args[:3] == ["vm", "run-command", "create"]:
+    if response.get("status", 0):
+        sys.stderr.write(response.get("err", ""))
+        sys.exit(response.get("status", 0))
+    output = response.get("out", "")
+    try:
+        output = json.loads(output)["value"][0]["message"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        pass
+    command_file.write_text(json.dumps({
+        "hash": args[args.index("--tags") + 1].split("=", 1)[1],
+        "output": output,
+    }))
+    sys.exit(0)
+if args[:3] == ["vm", "run-command", "delete"]:
+    command_file.unlink(missing_ok=True)
+    sys.exit(0)
 sys.stdout.write(response.get("out", ""))
 sys.stderr.write(response.get("err", ""))
 sys.exit(response.get("status", 0))
@@ -43,6 +75,8 @@ sys.exit(response.get("status", 0))
             "PYTHONPATH": str(tmp_path),
             "AZ_COUNT": str(counter),
             "RG_SITE": "site",
+            "AZURE_LOCATION": "westeurope",
+            "AZ_COMMAND_STATE": str(tmp_path / "run-command.json"),
             "CP_AZ_RETRY": "true",
         },
         counter,
@@ -186,7 +220,7 @@ def test_status_run_command_is_not_replayed(azure: tuple[dict[str, str], Path]) 
         [{"status": 1, "err": "ERROR: (TooManyRequests) private detail"}],
     )
     assert result.returncode == 0
-    assert count == 1
+    assert count == 2
     assert result.stdout == "Log progress: unavailable\nErrors in logs: no\n"
     assert result.stderr == ""
 
@@ -207,7 +241,7 @@ def test_status_run_command_parses_stdout(azure: tuple[dict[str, str], Path]) ->
         ],
     )
     assert result.returncode == 0
-    assert count == 1
+    assert count == 3
     assert result.stdout == (
         "[Build cluster - Step 1/5]\nErrors in logs: yes\nLog error categories: is corrupt\n"
     )
@@ -224,8 +258,9 @@ def test_e2e_build_invoke_is_not_replayed(azure: tuple[dict[str, str], Path]) ->
         [{"status": 1, "err": "ERROR: (TooManyRequests) private detail"}],
     )
     assert result.returncode == 1
-    assert count == 1
-    assert result.stdout == result.stderr == ""
+    assert count == 2
+    assert "TooManyRequests" in result.stderr
+    assert "private detail" in result.stderr
 
 
 def test_e2e_cleanup_delete_is_not_replayed(azure: tuple[dict[str, str], Path]) -> None:
