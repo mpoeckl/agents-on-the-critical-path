@@ -446,7 +446,9 @@ def test_dispatcher_stops_tier_a_step(
             assert process_stat.read_text().split()[2] == "Z", (
                 "tier-a-run returned before its step process ended"
             )
-        assert (state / "handled").exists(), "step was killed before its TERM trap ran"
+        assert (state / "handled").exists(), (
+            f"step was killed before its TERM trap ran\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        )
     else:
         deadline = time.monotonic() + 2
         while process_stat.exists() and process_stat.read_text().split()[2] != "Z":

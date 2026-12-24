@@ -37,7 +37,7 @@ finish() {
   local status=$? watchdog
   trap - EXIT INT TERM
   if [ -n "$child" ]; then
-    kill -TERM "$child" 2>/dev/null || true
+    kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
     (sleep "$step_grace"; kill -KILL -- "-$child" 2>/dev/null || kill -KILL "$child" 2>/dev/null || true) >/dev/null 2>&1 &
     watchdog=$!
     wait "$child" 2>/dev/null || true
