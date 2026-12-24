@@ -1453,6 +1453,9 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 ) - 1
                 responses = json.loads(os.environ["AZ_RELEASE_RESPONSES"])
                 response = responses[min(index, len(responses) - 1)]
+                if "create_error" in response:
+                    print(response["create_error"], file=sys.stderr)
+                    raise SystemExit(1)
                 if "local_exit" in response:
                     raise SystemExit(response["local_exit"])
                 if "show_output" in response:
@@ -2137,6 +2140,24 @@ def test_release_read_reports_failed_run_command_without_shape(
     ]
     assert marker not in result.stdout + result.stderr
     assert _count_calls(calls, ["vm", "run-command", "create"]) == 3
+
+
+def test_release_read_reports_masked_create_failure(
+    release_read_environment: dict[str, str],
+) -> None:
+    release_read_environment["CP_RELEASE_READ_ATTEMPTS"] = "1"
+    result, calls = _run_release_read(
+        release_read_environment,
+        [{"create_error": f"ERROR: (AuthorizationFailed) identity {CLIENT_ID} denied"}],
+    )
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [
+        "Run Command cp-release-summary-site failed (code AuthorizationFailed).",
+        "ERROR: (AuthorizationFailed) identity <id> denied",
+        "The release summary could not be read on the build machine.",
+    ]
+    assert CLIENT_ID not in result.stdout + result.stderr
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 1
 
 
 @pytest.mark.parametrize("exit_status", [137, 143])

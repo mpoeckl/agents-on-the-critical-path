@@ -997,7 +997,6 @@ cp_vm_run_command_mask() {
 cp_vm_run_command_failure() {
   local error="$1" code message
   shift
-  [ "${CP_VM_RUN_COMMAND_CAPTURE_DIAGNOSTIC:-false}" != true ] || return 0
   code="$(cp_az_error_code "$error")"
   message="$(cp_wait_error_message "$(cp_vm_run_command_mask "$error" "$@")")"
   if [ "$code" != Unknown ] || [ -n "$message" ]; then
@@ -1214,7 +1213,9 @@ cp_vm_run_command() {
   error="$(cp_vm_run_command_mask "$error" "${protected_parameters[@]}")"
   if [[ "${state,,}" != succeeded || "$exit_code" != 0 ]]; then
     [ -n "$error" ] || error="$output"
-    cp_vm_run_command_failure "$error" "${protected_parameters[@]}"
+    if [ "${CP_VM_RUN_COMMAND_CAPTURE_DIAGNOSTIC:-false}" != true ]; then
+      cp_vm_run_command_failure "$error" "${protected_parameters[@]}"
+    fi
     return 1
   fi
   printf -v message 'Enable succeeded: \n[stdout]\n%s\n\n[stderr]\n%s' "$output" "$error"
