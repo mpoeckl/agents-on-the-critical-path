@@ -227,7 +227,7 @@ print_step_table() {
 }
 
 partner_submission() {
-  local vault_name gateway body response status start
+  local vault_name gateway body response status start message_id
   vault_name="${KEY_VAULT_ID##*/}"
   begin_step "partner message submitted"
   gateway="$(cp_stack_output cp-cloud "$RG_CLOUD" partnerGatewayHost | jq -er 'strings')" || return 1
@@ -240,8 +240,9 @@ partner_submission() {
       "$APPLICATION" "$CP_PARTNER_TOKEN_ISSUER" "$CP_PARTNER_TOKEN_AUDIENCE" "$body")" || response='{}'
     status="$(jq -r '.httpStatus // 0' <<<"$response" 2>/dev/null || printf '0')"
     if [ "$status" = 202 ]; then
-      jq -e '(.messageId | type == "string") and (.status | type == "string")' \
-        <<<"$response" >/dev/null || return 1
+      message_id="$(jq -r '.messageId // empty | strings' <<<"$response")"
+      cp_generated_id_ok "$message_id" || { echo "Invalid messageId." >&2; return 1; }
+      jq -e '.status | type == "string"' <<<"$response" >/dev/null || return 1
       record_step "partner message submitted" passed "$((SECONDS - CURRENT_STEP_STARTED))"
       return 0
     fi
@@ -280,7 +281,8 @@ run_flow() {
         proposal)
           if [ "$proposal_seen" = false ]; then
             proposal_seen=true
-            decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
+            decision_id="$(jq -r '.decisionId // empty | strings' <<<"$line")"
+            cp_generated_id_ok "$decision_id" || { echo "Invalid decisionId." >&2; return 1; }
             record_step "proposal on site" passed "$((SECONDS - CURRENT_STEP_STARTED))"
             notification_started=$SECONDS
             begin_step "notification sent from site"
@@ -290,8 +292,10 @@ run_flow() {
           if [ "$notification_seen" = false ]; then
             [ "$proposal_seen" = true ] || return 1
             local correlation_id message_id
-            correlation_id="$(jq -er '.correlationId' <<<"$line")" || return 1
-            message_id="$(jq -er '.messageId' <<<"$line")" || return 1
+            correlation_id="$(jq -r '.correlationId // empty | strings' <<<"$line")"
+            cp_generated_id_ok "$correlation_id" || { echo "Invalid correlationId." >&2; return 1; }
+            message_id="$(jq -r '.messageId // empty | strings' <<<"$line")"
+            cp_generated_id_ok "$message_id" || { echo "Invalid messageId." >&2; return 1; }
             notification_seen=true
             record_step "notification sent from site" passed "$((SECONDS - CURRENT_STEP_STARTED))"
             begin_step "notification received in cloud"
@@ -311,13 +315,18 @@ run_flow() {
             record_step "approved" passed "$((SECONDS - CURRENT_STEP_STARTED))"
             begin_step "handed off"
           fi
-          [ -n "$decision_id" ] || decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
+          if [ -z "$decision_id" ]; then
+            decision_id="$(jq -r '.decisionId // empty | strings' <<<"$line")"
+            cp_generated_id_ok "$decision_id" || { echo "Invalid decisionId." >&2; return 1; }
+          fi
           ;;
         handed-off)
           if [ "$handoff_seen" = false ]; then
             handoff_seen=true
-            decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
-            handoff_id="$(jq -er '.handoffId' <<<"$line")" || return 1
+            decision_id="$(jq -r '.decisionId // empty | strings' <<<"$line")"
+            cp_generated_id_ok "$decision_id" || { echo "Invalid decisionId." >&2; return 1; }
+            handoff_id="$(jq -r '.handoffId // empty | strings' <<<"$line")"
+            cp_generated_id_ok "$handoff_id" || { echo "Invalid handoffId." >&2; return 1; }
             record_step "handed off" passed "$((SECONDS - CURRENT_STEP_STARTED))"
             begin_step "committed"
             closure_started=$SECONDS
