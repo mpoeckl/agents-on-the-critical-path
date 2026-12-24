@@ -1964,16 +1964,26 @@ def test_release_public_key_pem_refuses_invalid_keys(kind: str) -> None:
 def test_release_read_retries_invalid_then_prints_summary_and_cleans_up(
     release_read_environment: dict[str, str],
 ) -> None:
-    summary = json.dumps({"version": VERSION}, separators=(",", ":"))
+    markers = "\n".join(_site_marker_lines())
     result, calls = _run_release_read(
         release_read_environment,
         [
-            {"output": _release_response("[stdout]\ninvalid\nextra\n[stderr]\n")},
-            {"output": _release_response(f"[stdout]\n{summary}\n\n[stderr]\n")},
+            {"output": _release_response("[stdout]\nunknown\nextra\n[stderr]\n")},
+            {"output": _release_response(f"[stdout]\n{markers}\n\n[stderr]\n")},
         ],
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout == summary + "\n"
+    assert json.loads(result.stdout) == {
+        "version": VERSION,
+        "platformRepository": f"oci://{REGISTRY}/releases/platform",
+        "releaseRepository": f"oci://{REGISTRY}/releases/local-zone",
+        "platformArtefact": {"tag": VERSION, "digest": "sha256:" + "a" * 64},
+        "releaseArtefact": {"tag": VERSION, "digest": "sha256:" + "a" * 64},
+        "invalidReleaseArtefact": None,
+        "admissionProbeArtefacts": None,
+        "platformPublicKey": PUBLIC_KEY,
+        "releasePublicKey": PUBLIC_KEY,
+    }
     assert result.stderr == ""
     assert _count_calls(calls, ["vm", "run-command", "create"]) == 2
     assert _count_calls(calls, ["vm", "start"]) == 1

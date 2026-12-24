@@ -1630,6 +1630,7 @@ cp_fail() {
 cp_release_read() (
   set -euo pipefail
   local version="${1:-}" kind="${2:-}" outputs registry client_id machine state response summary
+  local marker_output parsed platform_repository release_repository
   local started_machine=false status
   cp_release_version_valid "$version" || {
     echo "Invalid release version." >&2
@@ -1682,6 +1683,8 @@ cp_release_read() (
     echo "Required release platform outputs are invalid." >&2
     return 1
   }
+  platform_repository="oci://$registry/releases/platform"
+  release_repository="oci://$registry/releases/local-zone"
   state="$(run_bounded az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
     --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
     --output tsv --only-show-errors 2>/dev/null)" || {
@@ -1724,12 +1727,22 @@ cp_release_read() (
         CP_VM_RUN_COMMAND_CAPTURE_DIAGNOSTIC=true cp_vm_run_command \
         "$RG_PLATFORM" "$machine" "release-summary-$kind" \
         "@$root/scripts/build/read-summary.sh" \
-        --parameters "arg1=$registry" "arg2=$version" "arg3=$client_id" "arg4=$kind")"; then
-      summary="$(jq -er '
+        --parameters "arg1=$registry" "arg2=$version" "arg3=$client_id" "arg4=$kind" \
+        "arg5=markers" "arg6=$platform_repository" "arg7=$release_repository")"; then
+      marker_output="$(jq -er '
         .value | select(type == "array" and length == 1) | .[0] |
         select(.code == "ProvisioningState/succeeded") | .message | strings |
-        capture("^(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[^\\n]+)\\n\\n?\\[stderr\\]\\n$") | .out
-      ' <<<"$response" 2>/dev/null)" || summary=""
+        capture("(?s)^(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>.*)\\n\\n?\\[stderr\\]\\n$") | .out
+      ' <<<"$response" 2>/dev/null)" || marker_output=""
+      parsed="$(printf '%s\n' "$marker_output" |
+        cp_release_parse_markers "$kind" 2>/dev/null)" || parsed=""
+      if [ -n "$parsed" ]; then
+        summary="$(printf '%s\n' "$parsed" |
+          cp_release_summary_from_markers "$kind" "$registry" \
+            "$platform_repository" "$release_repository" 2>/dev/null)" || summary=""
+      else
+        summary=""
+      fi
       [ -z "$summary" ] || break
       problem="The build machine returned an invalid release summary."
     else
