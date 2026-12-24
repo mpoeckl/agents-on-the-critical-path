@@ -984,9 +984,12 @@ cp_vm_run_command_mask() {
 cp_vm_run_command_failure() {
   local error="$1" code message
   shift
+  [ "${CP_VM_RUN_COMMAND_QUIET_FAILURE:-false}" != true ] || return 0
   code="$(cp_az_error_code "$error")"
-  printf 'Run Command %s failed (code %s).\n' "$CP_VM_RUN_COMMAND_NAME" "$code" >&2
   message="$(cp_wait_error_message "$(cp_vm_run_command_mask "$error" "$@")")"
+  if [ "$code" != Unknown ] || [ -n "$message" ]; then
+    printf 'Run Command %s failed (code %s).\n' "$CP_VM_RUN_COMMAND_NAME" "$code" >&2
+  fi
   [ -z "$message" ] || printf '%s\n' "$message" >&2
 }
 
@@ -1691,7 +1694,8 @@ cp_release_read() (
     remaining="$(cp_remaining)"
     if (( remaining > 86400 )); then remaining=86400; fi
     if (( remaining > 0 )) &&
-      response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$remaining" cp_vm_run_command \
+      response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$remaining" \
+        CP_VM_RUN_COMMAND_QUIET_FAILURE=true cp_vm_run_command \
         "$RG_PLATFORM" "$machine" "release-summary-$kind" \
         "@$root/scripts/build/read-summary.sh" \
         --parameters "arg1=$registry" "arg2=$version" "arg3=$client_id" "arg4=$kind")"; then
