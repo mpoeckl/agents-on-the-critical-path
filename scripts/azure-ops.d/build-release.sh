@@ -81,12 +81,12 @@ main() {
   local marker_count=0 marker_repository marker_digest digests='{}'
   local commit_marker_count=0 commit_marker
   version="$(cp_release_default_version "$root")" || return $?
-  commit="${CP_SOURCE_COMMIT:-$(git -C "$root" rev-parse HEAD 2>/dev/null)}"
+  commit="${CP_SOURCE_COMMIT:-$(git -C "$root" rev-parse HEAD 2>/dev/null || true)}"
   [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || {
     echo "Invalid source commit." >&2
     return 3
   }
-  repository="${CP_SOURCE_REPOSITORY:-$(git -C "$root" remote get-url origin 2>/dev/null)}"
+  repository="${CP_SOURCE_REPOSITORY:-$(git -C "$root" remote get-url origin 2>/dev/null || true)}"
   if [[ "$repository" =~ ^git@([A-Za-z0-9.-]+):([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
     repository="https://${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
   elif [[ "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
@@ -98,12 +98,17 @@ main() {
   }
   repository_url="$repository"
   [[ "$repository_url" == *.git ]] || repository_url="$repository_url.git"
-  local changes refs remote_commit remote_ref remote_match=false
-  changes="$(git -C "$root" status --porcelain --untracked-files=normal 2>/dev/null)" &&
-    [ -z "$changes" ] || {
+  local changes line refs remote_commit remote_ref remote_match=false
+  changes="$(git -C "$root" status --porcelain --untracked-files=normal 2>/dev/null)" || {
     echo "Source tree is not clean." >&2
     return 3
   }
+  while IFS= read -r line; do
+    [[ -z "$line" || "$line" == "?? result.md" ]] || {
+      echo "Source tree is not clean." >&2
+      return 3
+    }
+  done <<<"$changes"
   (( $(cp_remaining) > 0 )) || return 75
   if ! refs="$(GIT_TERMINAL_PROMPT=0 run_bounded git ls-remote "$repository_url" 2>/dev/null)"; then
     (( $(cp_remaining) > 0 )) || return 75

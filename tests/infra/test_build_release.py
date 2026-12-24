@@ -1393,6 +1393,8 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
             args = sys.argv[1:]
             if args[:1] == ["-C"]:
                 args = args[2:]
+            if os.environ.get("FAKE_GIT_FAILURE") == " ".join(args):
+                raise SystemExit(128)
             if args == ["rev-parse", "HEAD"]:
                 print(os.environ["FAKE_SOURCE_COMMIT"])
             elif args == ["remote", "get-url", "origin"]:
@@ -2414,6 +2416,23 @@ def test_build_release_uses_explicit_source(
     assert any(f"arg2={commit}" in call for call in calls)
 
 
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("rev-parse HEAD", "Invalid source commit."),
+        ("remote get-url origin", "Invalid source repository."),
+    ],
+)
+def test_build_release_git_lookup_failure_is_preflight(
+    build_command_environment: dict[str, str], failure: str, message: str
+) -> None:
+    build_command_environment["FAKE_GIT_FAILURE"] = failure
+    result = _run_build_command(build_command_environment)
+    assert result.returncode == 3
+    assert message in result.stdout + result.stderr
+    assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
 def test_build_release_source_preflight_with_git_repository(
     build_command_environment: dict[str, str], tmp_path: Path
 ) -> None:
@@ -2499,6 +2518,10 @@ def test_build_release_source_preflight_with_git_repository(
         [git, "--git-dir", str(remote), "fetch", "-q", str(checkout), f"{later}:refs/heads/main"],
         check=True,
     )
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    Path(environment["AZ_COMMAND_LOG"]).unlink()
+    (checkout / "result.md").write_text("output\n", encoding="utf-8")
     result = _run_build_command(environment)
     assert result.returncode == 0, result.stdout + result.stderr
     Path(environment["AZ_COMMAND_LOG"]).unlink()

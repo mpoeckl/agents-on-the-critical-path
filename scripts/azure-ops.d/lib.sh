@@ -621,7 +621,7 @@ cp_release_default_version() {
   if [ "${CP_RELEASE_NUMBER+x}" ]; then
     version="$CP_RELEASE_NUMBER"
   else
-    commit="${CP_SOURCE_COMMIT:-$(git -C "$root" rev-parse HEAD 2>/dev/null)}"
+    commit="${CP_SOURCE_COMMIT:-$(git -C "$root" rev-parse HEAD 2>/dev/null || true)}"
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || {
       echo "Invalid source commit." >&2
       return 3
