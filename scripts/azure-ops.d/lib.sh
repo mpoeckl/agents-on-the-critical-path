@@ -101,10 +101,15 @@ cp_command_interrupted() {
   if [ -n "${CP_COMMAND_CHILD_PID:-}" ]; then
     local child="$CP_COMMAND_CHILD_PID" watchdog
     if [ "${CP_COMMAND_CHILD_GROUP:-false}" = true ]; then
-      kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+      if [ "${CP_COMMAND_RESULT_COMMAND:-}" = tier-a-run ]; then
+        kill -TERM "$child" 2>/dev/null || true
+      else
+        kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+      fi
       (sleep "${CP_COMMAND_STOP_GRACE:-2}"; kill -KILL -- "-$child" 2>/dev/null || true) >/dev/null 2>&1 &
     else
-      if command -v pkill >/dev/null 2>&1; then
+      if [ "${CP_COMMAND_RESULT_COMMAND:-}" != tier-a-run ] &&
+        command -v pkill >/dev/null 2>&1; then
         pkill -TERM -P "$child" 2>/dev/null || true
       fi
       kill -TERM "$child" 2>/dev/null || true

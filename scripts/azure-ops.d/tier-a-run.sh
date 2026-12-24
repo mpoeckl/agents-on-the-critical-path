@@ -16,7 +16,8 @@ run_step() {
   fi
   cp_section "$step"
   if (( remaining > 0 )); then
-    env "${step_env[@]}" timeout --kill-after=1 "$remaining" bash "$CP_COMMAND_DIR/$step.sh" "$@" &
+    env "${step_env[@]}" timeout --signal=TERM --kill-after="$step_grace" \
+      "$remaining" bash "$CP_COMMAND_DIR/$step.sh" "$@" &
     child=$!
     wait "$child" || result=1
     child=""
@@ -29,16 +30,22 @@ run_step() {
 }
 
 finish() {
-  local status=$?
+  local status=$? watchdog
   trap - EXIT INT TERM
   if [ -n "$child" ]; then
-    kill -KILL -- "-$child" "$child" 2>/dev/null || true
-    kill -KILL -- "-$child" 2>/dev/null || true
+    kill -TERM "$child" 2>/dev/null || true
+    (sleep "$step_grace"; kill -KILL -- "-$child" 2>/dev/null || kill -KILL "$child" 2>/dev/null || true) >/dev/null 2>&1 &
+    watchdog=$!
     wait "$child" 2>/dev/null || true
+    kill "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
     results["$active_step"]=failed
     minutes["$active_step"]=$(((SECONDS - step_started) / 60))
   fi
-  if [ "$up_started" = true ] && [ "$down_completed" = false ]; then
+  if [ "$interrupted" = true ]; then
+    printf 'Remove this run with: site-down %s\n' "$CP_RUN_ID" >&3
+    status=75
+  elif [ "$up_started" = true ] && [ "$down_completed" = false ]; then
     run_step site-down "$(cp_remaining)" "$CP_RUN_ID" || status=1
   fi
   local step
@@ -54,6 +61,9 @@ main() {
     return 1
   }
   cp_release_version_check "$1" || return $?
+  step_grace="${CP_TIER_A_STEP_GRACE_SECONDS:-120}"
+  [[ "$step_grace" =~ ^[0-9]{1,6}$ ]] || { echo "Invalid Tier A step grace."; return 2; }
+  step_grace=$((10#$step_grace))
   cp_deadline 110
   if [ "${CP_RUN_ID+x}" = x ]; then
     cp_run_id_ok "$CP_RUN_ID" || { echo "Invalid run ID."; return 3; }
@@ -64,9 +74,9 @@ main() {
   CP_COMMAND_DIR="${CP_COMMAND_DIR:-$command_dir}"
   declare -gA results=([site-up]=skipped [tier-a-test]=skipped [site-down]=skipped)
   declare -gA minutes=([site-up]=0 [tier-a-test]=0 [site-down]=0)
-  child="" up_started=false down_completed=false active_step=site-up step_started="$SECONDS"
+  child="" up_started=false down_completed=false interrupted=false active_step=site-up step_started="$SECONDS"
   trap finish EXIT
-  trap 'exit 1' INT TERM
+  trap 'interrupted=true; exit 75' INT TERM
   up_started=true
   # A new site takes up to 70 minutes. Reserving the documented 25-minute teardown budget
   # within the 110-minute deadline leaves about 15 minutes for the Tier A test.
@@ -81,5 +91,6 @@ main() {
   down_completed=true
 }
 
+exec 3>&1
 exec > >(cp_sanitise | sed -u -E 's/r[0-9a-f]{6}/<run>/g') 2>&1
 main "$@"
