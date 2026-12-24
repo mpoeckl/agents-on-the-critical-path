@@ -19,11 +19,21 @@ PUBLIC_KEY_SPKI = (
     "F3LruOwsAIgo8x+EwPmBsxEF9zVWcERVweEqf6yRXrTMVkTkqo9Q4NiMcg=="
 )
 BASH = shutil.which("bash") or "/bin/bash"
+PROBE_ID = "prb-0123456789ABCDEFGHJKMNPQRS"
 
 
 def _executable(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
     path.chmod(0o755)
+
+
+def _probe_path(tmp_path: Path) -> Path:
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        PROBE.read_text(encoding="utf-8").replace("/var/lib/cp-e2e", str(tmp_path / "state")),
+        encoding="utf-8",
+    )
+    return probe
 
 
 @pytest.mark.parametrize(
@@ -82,18 +92,18 @@ def test_release_admission_probe_reports_only_allowlisted_status(
         ),
     }
     result = subprocess.run(  # noqa: S603
-        [BASH, str(PROBE)],
+        [BASH, str(_probe_path(tmp_path)), "check", PROBE_ID],
         check=True,
         capture_output=True,
         text=True,
         env=env,
         timeout=10,
     )
-    payload = json.loads(result.stdout)
+    assert result.stdout.splitlines()[0] == "CHECK applied=unchanged"
+    payload = json.loads(result.stdout.splitlines()[1])
     assert result.stderr == ""
     assert payload == {
         "marker": VERSION,
-        "applied": "sha256:applied",
         "ready": "False",
         "reason": "admission-refused",
         "verified": "True",
@@ -102,7 +112,7 @@ def test_release_admission_probe_reports_only_allowlisted_status(
         "policyGeneration": 7,
     }
     assert "admission webhook" not in result.stdout
-    assert len(result.stdout.splitlines()) == 1
+    assert len(result.stdout.splitlines()) == 2
 
 
 @pytest.mark.parametrize(
@@ -152,15 +162,65 @@ def test_release_admission_probe_maps_refusal_reasons(
         ),
     )
     result = subprocess.run(  # noqa: S603
-        [BASH, str(PROBE)],
+        [BASH, str(_probe_path(tmp_path)), "check", PROBE_ID],
         check=True,
         capture_output=True,
         text=True,
         env=environment,
         timeout=10,
     )
-    assert json.loads(result.stdout)["reason"] == reason
+    assert json.loads(result.stdout.splitlines()[1])["reason"] == reason
     assert message not in result.stdout
+
+
+def test_release_admission_probe_compares_and_removes_revision(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _executable(
+        fake_bin / "k3s",
+        "#!/usr/bin/env bash\n"
+        'if [ "$3" = kustomization ]; then printf \'%s\\n\' "$KUSTOMIZATION"; '
+        "else printf '{}\\n'; fi\n",
+    )
+    probe = _probe_path(tmp_path)
+    environment = os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
+
+    def run(action: str, revision: str) -> subprocess.CompletedProcess[str]:
+        environment["KUSTOMIZATION"] = json.dumps(
+            {"status": {"lastAppliedRevision": revision}} if revision else {}
+        )
+        return subprocess.run(  # noqa: S603
+            [BASH, str(probe), action, PROBE_ID],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=environment,
+            timeout=10,
+        )
+
+    revision = "sha256:" + "a" * 64
+    first = run("check", revision)
+    state = tmp_path / "state" / f"{PROBE_ID}.revision"
+    assert first.stdout.startswith("CHECK applied=unchanged\n")
+    assert revision not in first.stdout
+    assert state.read_text() == revision
+    assert state.stat().st_mode & 0o777 == 0o600
+    assert state.parent.stat().st_mode & 0o777 == 0o700
+    assert run("check", "sha256:" + "b" * 64).stdout.startswith("CHECK applied=changed\n")
+    assert run("check", "").stdout.startswith("CHECK applied=missing\n")
+    run("remove", "")
+    assert not state.exists()
+
+    invalid = subprocess.run(  # noqa: S603
+        [BASH, str(probe), "check", "../invalid"],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=10,
+        check=False,
+    )
+    assert invalid.returncode == 2
+    assert json.loads(invalid.stdout) == {"outcome": "arguments"}
 
 
 def _command_environment(
@@ -320,7 +380,6 @@ def _command_environment(
                     mode = os.environ.get("AZ_FAILURE_MODE", "")
                     payload = {
                         "marker": os.environ["AZ_VERSION"],
-                        "applied": "sha256:applied",
                         "ready": "True",
                         "reason": "other",
                         "verified": "True",
@@ -328,9 +387,11 @@ def _command_environment(
                         "policyAction": "Deny",
                         "policyGeneration": 7,
                     }
+                    applied = "unchanged"
                     if tag and tag.endswith("-admission-image"):
                         if mode == "image-applied":
-                            payload.update(marker=tag, applied="sha256:changed", podExists=True)
+                            payload.update(marker=tag, podExists=True)
+                            applied = "changed"
                         elif mode == "image-wrong-reason":
                             payload.update(ready="False", reason="other")
                         else:
@@ -338,14 +399,19 @@ def _command_environment(
                     elif tag and tag.endswith("-admission-policy"):
                         if mode == "policy-applied":
                             payload.update(
-                                marker=tag, applied="sha256:changed", policyAction="Audit",
+                                marker=tag, policyAction="Audit",
                                 policyGeneration=8,
                             )
+                            applied = "changed"
                         elif mode == "policy-wrong-reason":
                             payload.update(ready="False", reason="other")
                         else:
                             payload.update(ready="False", reason="forbidden")
-                    stdout = json.dumps(payload, separators=(",", ":"))
+                    stdout = "CHECK applied=" + applied + "\\n" + json.dumps(
+                        payload, separators=(",", ":")
+                    )
+                elif run_name == "cp-release-admission-probe-remove":
+                    stdout = '{"outcome":"removed"}'
                 else:
                     summary = json.loads(os.environ["AZ_SUMMARY"])
                     markers = [
@@ -453,6 +519,23 @@ def test_release_admission_check_overrides_each_probe_and_restores(
         {"release-check": {"tag": f"{VERSION}-admission-policy"}},
         {},
     ]
+    _assert_probe_removed(environment)
+
+
+def _assert_probe_removed(environment: dict[str, str]) -> None:
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    calls = [
+        call
+        for call in calls
+        if call[:3] == ["vm", "run-command", "create"]
+        and call[call.index("--run-command-name") + 1]
+        in {"cp-release-admission-probe", "cp-release-admission-probe-remove"}
+    ]
+    checks = [call for call in calls if "action=check" in call]
+    removes = [call for call in calls if "action=remove" in call]
+    assert checks and len(removes) == 1
+    ids = {arg for call in calls for arg in call if arg.startswith("probe=")}
+    assert len(ids) == 1
 
 
 @pytest.mark.parametrize(
@@ -477,6 +560,7 @@ def test_release_admission_check_fails_unsafe_or_unexpected_probe(
         assert updates[2] == {"release-check": {"tag": f"{VERSION}-admission-policy"}}
         assert updates[3] == {}
     assert "| configuration restored | Restored |" in result.stdout
+    _assert_probe_removed(environment)
 
 
 def test_release_admission_check_reports_flux_state_when_recovery_times_out(

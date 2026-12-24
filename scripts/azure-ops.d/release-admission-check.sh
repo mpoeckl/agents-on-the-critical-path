@@ -8,23 +8,25 @@ ADMISSION_OVERRIDE_STARTED=false
 ADMISSION_STEPS=$'release applied\tNot run\nother unit\'s image refused\tNot run\nadmission policy change refused\tNot run\nconfiguration restored\tNot run'
 ADMISSION_RELEASE_JSON=""
 ADMISSION_PROBE=""
+ADMISSION_PROBE_ID=""
 ADMISSION_MARKER=""
-ADMISSION_APPLIED=""
 ADMISSION_POLICY_GENERATION=""
 
 admission_probe() {
-  local response message
+  local response message applied
   response="$(cp_vm_run_command "$RG_SITE" "$(site_node_name)" release-admission-probe \
-    "@$ADMISSION_PROBE_SCRIPT")" || return $?
+    "@$ADMISSION_PROBE_SCRIPT" --parameters action=check "probe=$ADMISSION_PROBE_ID")" || return $?
   message="$(jq -er '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
-    capture("\\A(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[^\\n]+)\\n\\n\\[stderr\\]\\n\\s*\\z") | .out
+    capture("\\A(?:Enable succeeded: ?\\n)?\\[stdout\\]\\nCHECK applied=(?<applied>unchanged|changed|missing)\\n(?<out>[^\\n]+)\\n\\n\\[stderr\\]\\n\\s*\\z") | .out
   ' <<<"$response")" || return 1
+  applied="$(jq -er '.value[0].message | capture("\\[stdout\\]\\nCHECK applied=(?<applied>unchanged|changed|missing)\\n").applied' <<<"$response")" || return 1
+  message="$(jq -c --arg applied "$applied" '. + {applied: $applied}' <<<"$message")" || return 1
   jq -ce '
     select(type == "object" and
       (.marker == null or (.marker | type == "string")) and
-      (.applied == null or (.applied | type == "string")) and
+      (.applied == "unchanged" or .applied == "changed" or .applied == "missing") and
       (.ready == null or (.ready | type == "string")) and
       (.reason == "admission-refused" or .reason == "forbidden" or .reason == "other") and
       (.verified == null or (.verified | type == "string")) and
@@ -71,8 +73,8 @@ admission_wait_image_refusal() {
         return 1
       fi
       if jq -e '.ready == "False"' <<<"$ADMISSION_PROBE" >/dev/null; then
-        jq -e --arg applied "$ADMISSION_APPLIED" '
-          .reason == "admission-refused" and .verified == "True" and .applied == $applied
+        jq -e '
+          .reason == "admission-refused" and .verified == "True" and .applied == "unchanged"
         ' <<<"$ADMISSION_PROBE" >/dev/null || {
           echo "The admission image probe was refused for an unexpected reason."
           admission_report_state
@@ -104,8 +106,8 @@ admission_wait_policy_refusal() {
         return 1
       fi
       if jq -e '.ready == "False"' <<<"$ADMISSION_PROBE" >/dev/null; then
-        jq -e --arg applied "$ADMISSION_APPLIED" '
-          .reason == "forbidden" and .verified == "True" and .applied == $applied
+        jq -e '
+          .reason == "forbidden" and .verified == "True" and .applied == "unchanged"
         ' <<<"$ADMISSION_PROBE" >/dev/null || {
           echo "The admission policy probe was refused for an unexpected reason."
           admission_report_state
@@ -172,6 +174,11 @@ admission_on_exit() {
       status=1
     fi
   fi
+  if [ -n "$ADMISSION_PROBE_ID" ]; then
+    cp_vm_run_command "$RG_SITE" "$(site_node_name)" release-admission-probe-remove \
+      "@$ADMISSION_PROBE_SCRIPT" --parameters action=remove "probe=$ADMISSION_PROBE_ID" \
+      >/dev/null || true
+  fi
   rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}"
   printf '%s' "$ADMISSION_STEPS" | cp_table "Step" "Result"
   exit "$status"
@@ -233,6 +240,7 @@ main() {
     return 1
   }
   site_prepare "$1" || return 1
+  ADMISSION_PROBE_ID="$(cp_new_id prb)" || return 1
   response="$(cp_vm_run_command "$RG_SITE" "$(site_node_name)" release-admission-version \
     $'#!/usr/bin/env bash\n''set -euo pipefail; version="$(k3s kubectl -n release-check get configmap release-marker -o "jsonpath={.data.version}")"; printf "RELEASE_FIELD version=%s\n" "$version"')" || {
     echo "The site release marker is unavailable."
@@ -282,8 +290,7 @@ main() {
     echo "The site release state could not be read."
     return 1
   }
-  ADMISSION_APPLIED="$(jq -er '.applied | strings | select(length > 0)' \
-    <<<"$ADMISSION_PROBE")" || {
+  jq -e '.applied == "unchanged"' <<<"$ADMISSION_PROBE" >/dev/null || {
     echo "The release configuration has no applied revision."
     return 1
   }
