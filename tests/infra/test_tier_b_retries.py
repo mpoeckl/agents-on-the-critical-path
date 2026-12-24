@@ -621,6 +621,9 @@ def test_release_read_bounded_reads_retry(azure: tuple[dict[str, str], Path]) ->
 def test_release_read_does_not_replay_unsafe_bounded_calls(
     azure: tuple[dict[str, str], Path],
 ) -> None:
+    value = "Ab12" * 16
+    identifier = "11111111-2222-4333-8444-555555555555"
+    error = f"ERROR: (TooManyRequests) Retry later. sig={value} {identifier}"
     outputs = json.dumps(
         {
             "registryLoginServer": {"value": "example.azurecr.io"},
@@ -635,15 +638,16 @@ def test_release_read_does_not_replay_unsafe_bounded_calls(
             {"out": "PowerState/deallocated"},
             {},
             {"status": 1, "err": "ERROR: (ResourceNotFound) run command absent"},
-            {"status": 1, "err": "ERROR: 429 secret"},
-            {"status": 1, "err": "ERROR: 429 secret"},
+            {"status": 1, "err": error},
+            {"status": 1, "err": error},
         ],
         "AZURE_RESOURCE_GROUP=rg AZURE_LOCATION=region CP_RELEASE_READ_ATTEMPTS=3 "
         "cp_release_read abcdef0-1 site",
     )
     assert result.returncode == 1
     assert count == 6
-    assert "secret" not in result.stdout + result.stderr
+    assert value not in result.stdout + result.stderr
+    assert identifier not in result.stdout + result.stderr
     calls = [
         json.loads(line)
         for line in Path(azure[0]["AZ_CALLS"]).read_text(encoding="utf-8").splitlines()

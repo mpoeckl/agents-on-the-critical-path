@@ -563,6 +563,19 @@ def test_release_read_rejects_invalid_version_before_azure(tmp_path: Path) -> No
     assert not az_log.exists()
 
 
+def test_masking_preserves_ordinary_service_message() -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_mask_text'],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        input="The client secret has expired.\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout == "The client secret has expired.\n"
+
+
 def test_masking_preserves_whitespace_around_guid_and_ip() -> None:
     result = subprocess.run(
         ["bash", "-c", 'source "$CP_LIBRARY"; cp_mask_text'],

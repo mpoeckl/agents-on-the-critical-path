@@ -639,7 +639,6 @@ for line in sys.stdin:
             return match.group()
         return "<redacted>"
 
-    line = re.sub(r"(?i)\b(secret|password|token|sig|authorization)\b", "<redacted>", line)
     line = token.sub("<token>", line)
     line = long_value.sub(mask_long, line)
     line = guid.sub("<id>", line)
