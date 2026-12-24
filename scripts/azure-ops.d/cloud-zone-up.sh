@@ -6,9 +6,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/_partner.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/_provisioning.sh"
 
-if [ "$#" -gt 1 ] ||
-  { [ "$#" -eq 1 ] && [[ ! "$1" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]]; }; then
-  echo "Invalid release version. Use /azure cloud-zone-up [<release version>]."
+if [ "$#" -gt 1 ]; then
+  echo "Invalid release version. Use cloud-zone-up [<release version>]." >&2
   exit 1
 fi
 if [ "$#" -eq 1 ]; then

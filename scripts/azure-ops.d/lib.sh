@@ -1081,6 +1081,9 @@ cp_vm_run_command_failure() {
   local error="$1" code message
   shift
   code="$(cp_az_error_code "$error")"
+  if [[ "$error" == $'ERROR: ('*' attempt '[0-9]*$'\n'* ]]; then
+    error="${error#*$'\n'}"
+  fi
   message="$(cp_wait_error_message "$(cp_vm_run_command_mask "$error" "$@")")"
   if [ "$code" != Unknown ] || [ -n "$message" ]; then
     printf 'Run Command %s failed (code %s).\n' "$CP_VM_RUN_COMMAND_NAME" "$code" >&2

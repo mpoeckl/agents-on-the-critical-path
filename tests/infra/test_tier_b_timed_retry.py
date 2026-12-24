@@ -249,18 +249,27 @@ def test_status_run_command_parses_stdout(azure: tuple[dict[str, str], Path]) ->
 
 
 def test_e2e_build_invoke_is_not_replayed(azure: tuple[dict[str, str], Path]) -> None:
+    script = azure[1].parent / "script"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
     result, count = run(
         azure,
         "source <(sed -n '/^run_build_script()/,/^submit_partner_message()/p' "
         "scripts/azure-ops.d/tier-b-e2e.sh | sed '$d'); "
         "RG_PLATFORM=platform; BUILD_MACHINE_NAME=build; CP_DEADLINE=$((SECONDS + 60)); "
-        "run_build_script script",
-        [{"status": 1, "err": "ERROR: (TooManyRequests) private detail"}],
+        f"run_build_script {script}",
+        [
+            {
+                "status": 1,
+                "err": "ERROR: (TooManyRequests) private detail "
+                "11111111-2222-4333-8444-555555555555",
+            }
+        ],
     )
     assert result.returncode == 1
     assert count == 2
     assert "TooManyRequests" in result.stderr
     assert "private detail" in result.stderr
+    assert "11111111-2222-4333-8444-555555555555" not in result.stderr
 
 
 def test_e2e_cleanup_delete_is_not_replayed(azure: tuple[dict[str, str], Path]) -> None:

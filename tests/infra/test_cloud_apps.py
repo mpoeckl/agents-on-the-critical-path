@@ -590,11 +590,11 @@ def test_invalid_release_version_does_not_call_azure(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log = fake_az
-    for version in ("BAD-1", "123abc-1"):
+    for version in ("invalid/version", "1.2.3.4"):
         result = _run_up(env, version)
-        assert result.returncode == 1
+        assert result.returncode == 3
         assert not log.exists()
-        assert "Invalid release version" in result.stdout
+        assert "Invalid release version" in result.stderr
 
 
 def test_release_provisions_before_deploying_workers(

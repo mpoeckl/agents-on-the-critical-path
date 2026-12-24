@@ -1016,8 +1016,10 @@ def test_site_up_rejects_bad_run_and_release_without_azure_calls(
     )
     env, log = fake_az
     invalid_run = run_command(UP, env, "bad")
-    invalid_release = run_command(UP, env, RUN, "bad")
-    assert invalid_run.returncode == invalid_release.returncode == 1
+    invalid_release = run_command(UP, env, RUN, "invalid/version")
+    assert invalid_run.returncode == 1
+    assert invalid_release.returncode == 3
+    assert "Invalid release version." in invalid_release.stderr
     assert not log.exists()
 
 
