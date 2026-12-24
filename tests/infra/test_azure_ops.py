@@ -20,6 +20,29 @@ LIBRARY = ROOT / "scripts/azure-ops.d/lib.sh"
 GUID = "12345678-9ABC-4def-8123-456789abcdef"
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "cor-0123456789ABCDEFGHJKMNPQRS",
+        "case-0123456789ABCDEFGHJKMNPQRS",
+        "<id>",
+        "<redacted>",
+        GUID,
+        "",
+    ],
+)
+def test_generated_id_validator_matches_framework(value: str) -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_generated_id_ok "$1"', "test", value],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert (result.returncode == 0) == is_generated_id(value)
+
+
 @pytest.mark.parametrize("fallback", [False, True])
 def test_new_id_matches_framework_format(fallback: bool) -> None:
     shell = 'source "$CP_LIBRARY"; '

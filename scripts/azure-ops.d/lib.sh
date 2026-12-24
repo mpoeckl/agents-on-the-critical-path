@@ -165,6 +165,10 @@ cp_run_id_ok() {
   [[ "${1:-}" =~ ^r[0-9a-f]{6}$ ]]
 }
 
+cp_generated_id_ok() {
+  [[ "${1:-}" =~ ^[a-z]{2,8}-[0-9A-HJKMNP-TV-Z]{26}$ ]]
+}
+
 cp_release_artefact_tag() {
   local version="$1"
   case "$2" in
