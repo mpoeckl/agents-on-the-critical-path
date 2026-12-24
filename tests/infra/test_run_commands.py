@@ -368,7 +368,10 @@ def test_tier_a_run_preserves_sanitised_output_after_step_timeout(
     assert "| tier-a-test | skipped |" in result.stdout
     assert "| site-down | skipped |" in result.stdout
     assert not (state / "down").exists()
-    assert not re.search(r"[0-9a-f]{8}-[0-9a-f-]{27}", result.stdout, re.IGNORECASE)
+    stdout = re.sub(r"Remove this run with: site-down r[0-9a-f]{6}\n", "", result.stdout)
+    assert_private(
+        subprocess.CompletedProcess(result.args, result.returncode, stdout, result.stderr)
+    )
 
 
 def test_tier_a_run_leaves_run_after_term(commands: tuple[dict[str, str], Path]) -> None:
