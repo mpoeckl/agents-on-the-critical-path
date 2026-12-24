@@ -102,14 +102,14 @@ cp_command_interrupted() {
     local child="$CP_COMMAND_CHILD_PID" watchdog
     if [ "${CP_COMMAND_CHILD_GROUP:-false}" = true ]; then
       kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
-      (sleep "$CP_COMMAND_STOP_GRACE"; kill -KILL -- "-$child" 2>/dev/null || true) >/dev/null 2>&1 &
+      (sleep "${CP_COMMAND_STOP_GRACE:-2}"; kill -KILL -- "-$child" 2>/dev/null || true) >/dev/null 2>&1 &
     else
       if command -v pkill >/dev/null 2>&1; then
         pkill -TERM -P "$child" 2>/dev/null || true
       fi
       kill -TERM "$child" 2>/dev/null || true
       (
-        sleep "$CP_COMMAND_STOP_GRACE"
+        sleep "${CP_COMMAND_STOP_GRACE:-2}"
         if command -v pkill >/dev/null 2>&1; then
           pkill -KILL -P "$child" 2>/dev/null || true
         fi
