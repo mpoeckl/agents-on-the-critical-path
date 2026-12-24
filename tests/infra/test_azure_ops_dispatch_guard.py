@@ -43,7 +43,6 @@ def test_dispatch_accepts_allowlisted_command(command: str, continuation: str) -
     env = os.environ | {
         "CP_DISPATCH": "1",
         "CP_CONTINUATION": continuation,
-        "CP_MAX_CONTINUATIONS": "4",
         "CP_ORIGIN": ORIGIN,
     }
     result = subprocess.run(
