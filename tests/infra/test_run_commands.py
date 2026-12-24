@@ -423,8 +423,8 @@ def test_dispatcher_stops_tier_a_step(
         env=env
         | {
             "CP_RUN_ID": "r123abc",
-            "CP_TIER_A_STEP_GRACE_SECONDS": "1",
-            "CP_STOP_GRACE_SECONDS": "5",
+            "CP_TIER_A_STEP_GRACE_SECONDS": "10" if not ignore_term else "1",
+            "CP_STOP_GRACE_SECONDS": "20" if not ignore_term else "5",
         },
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -438,13 +438,22 @@ def test_dispatcher_stops_tier_a_step(
         pid = int((state / "step-pid").read_text())
         started = time.monotonic()
         process.send_signal(signal.SIGTERM)
-        stdout, stderr = process.communicate(timeout=10)
+        stdout, stderr = process.communicate(timeout=30 if not ignore_term else 10)
         assert process.returncode == 75, stdout + stderr
+    process_stat = Path("/proc") / str(pid) / "stat"
     if not ignore_term:
+        if process_stat.exists():
+            assert process_stat.read_text().split()[2] == "Z", (
+                "tier-a-run returned before its step process ended"
+            )
+        assert (state / "handled").exists(), "step was killed before its TERM trap ran"
+    else:
         deadline = time.monotonic() + 2
-        while not (state / "handled").exists() and time.monotonic() < deadline:
+        while process_stat.exists() and process_stat.read_text().split()[2] != "Z":
+            if time.monotonic() >= deadline:
+                break
             time.sleep(0.01)
-    assert (state / "handled").exists() is not ignore_term
+        assert not (state / "handled").exists()
     assert not (state / "down").exists()
     assert "Remove this run with: site-down r123abc" in stdout
     assert [line for line in stdout.splitlines() if line.startswith("RESULT ")] == [
@@ -453,13 +462,7 @@ def test_dispatcher_stops_tier_a_step(
     ]
     if ignore_term:
         assert time.monotonic() - started >= 0.8
-    process_stat = Path("/proc") / str(pid) / "stat"
-    deadline = time.monotonic() + 2
-    while process_stat.exists() and process_stat.read_text().split()[2] != "Z":
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(0.01)
-    assert not process_stat.exists() or process_stat.read_text().split()[2] == "Z"
+        assert not process_stat.exists() or process_stat.read_text().split()[2] == "Z"
 
 
 def test_cancel_check_sweeps_after_term(commands: tuple[dict[str, str], Path]) -> None:
