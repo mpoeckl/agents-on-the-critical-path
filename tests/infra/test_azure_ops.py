@@ -1481,6 +1481,30 @@ def test_reauth_hook_runs_only_after_sign_in_interval(tmp_path: Path) -> None:
     assert calls == ["az account show", "renew", "az account show", "az account show"]
 
 
+def test_reauth_at_interval_preserves_sign_in_time_in_child(tmp_path: Path) -> None:
+    env = _sign_in_fakes(tmp_path) | {
+        "CP_REAUTH_COMMAND": 'printf "renew %s\\n" "$CP_SIGN_IN_AT" >>"$CALLS"',
+    }
+    date = tmp_path / "date"
+    date.write_text("#!/bin/sh\nprintf '100\\n'\n", encoding="utf-8")
+    date.chmod(0o755)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; cp_command_start test; "
+            "CP_SIGN_IN_AT=98; export CP_SIGN_IN_AT; "
+            f"bash -c 'source \"{LIBRARY}\"; cp_keep_signed_in'",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "calls.txt").read_text(encoding="utf-8") == "renew 100\n"
+
+
 def test_failed_reauth_hook_is_masked_and_does_not_stop_azure_call(tmp_path: Path) -> None:
     env = _sign_in_fakes(tmp_path) | {
         "CP_REAUTH_COMMAND": (
@@ -1572,7 +1596,8 @@ def test_unbounded_azure_call_reports_expired_maximum(
 
 
 def test_azure_ops_commands_do_not_reference_github_credentials() -> None:
-    for path in (ROOT / "scripts" / "azure-ops.d").rglob("*"):
+    paths = [ROOT / "scripts" / "azure-ops.sh", *(ROOT / "scripts" / "azure-ops.d").rglob("*")]
+    for path in paths:
         if path.is_file() and "__pycache__" not in path.parts:
             contents = path.read_text(encoding="utf-8")
             for forbidden in ("ACTIONS_ID_TOKEN_REQUEST", "GITHUB_TOKEN", "gh auth"):

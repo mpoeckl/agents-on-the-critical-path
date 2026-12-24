@@ -471,7 +471,7 @@ cp_keep_signed_in() {
   [[ "$renew" =~ ^[0-9]+$ ]] || renew=2700
   now="$(date +%s)" || return 0
   [[ "${CP_SIGN_IN_AT:-}" =~ ^[0-9]+$ ]] || CP_SIGN_IN_AT="$now"
-  (( now - CP_SIGN_IN_AT > renew )) || return 0
+  (( now - CP_SIGN_IN_AT >= renew )) || return 0
   CP_SIGN_IN_AT="$now"
   export CP_SIGN_IN_AT
   output="$(CP_REAUTH_ACTIVE=true timeout --kill-after=5 "${CP_REAUTH_TIMEOUT:-120}" \
