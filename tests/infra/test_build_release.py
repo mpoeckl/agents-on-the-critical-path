@@ -2425,6 +2425,17 @@ def test_build_release_uses_explicit_source(
     assert any(f"arg2={commit}" in call for call in calls)
 
 
+def test_build_release_explicit_source_without_local_head(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    environment["CP_SOURCE_COMMIT"] = COMMIT
+    environment["FAKE_GIT_FAILURE"] = "rev-parse HEAD"
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Version: {VERSION}" in result.stdout
+
+
 @pytest.mark.parametrize(
     ("failure", "message"),
     [
@@ -2446,6 +2457,25 @@ def test_build_release_dispatcher_rejects_invalid_version(
     build_command_environment: dict[str, str],
 ) -> None:
     build_command_environment["CP_RELEASE_NUMBER"] = ".invalid"
+    result = subprocess.run(  # noqa: S603
+        [require_tool("bash"), str(ROOT / "scripts/azure-ops.sh"), "/azure build-release"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=build_command_environment,
+        timeout=30,
+    )
+    assert result.returncode == 3
+    assert [line for line in result.stdout.splitlines() if line.startswith("RESULT ")] == [
+        "RESULT command=build-release status=preflight exit=3"
+    ]
+    assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
+def test_build_release_dispatcher_rejects_invalid_repository(
+    build_command_environment: dict[str, str],
+) -> None:
+    build_command_environment["CP_SOURCE_REPOSITORY"] = "team/project"
     result = subprocess.run(  # noqa: S603
         [require_tool("bash"), str(ROOT / "scripts/azure-ops.sh"), "/azure build-release"],
         capture_output=True,

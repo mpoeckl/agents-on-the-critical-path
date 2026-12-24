@@ -86,10 +86,6 @@ main() {
   repository_url="$CP_SOURCE_REPOSITORY"
   local changes head refs remote_commit remote_ref remote_match=false error_file attempt
   head="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
-  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || {
-    echo "Invalid source commit." >&2
-    return 3
-  }
   if [ "$commit" = "$head" ]; then
     changes="$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null)" &&
       [ -z "$changes" ] || {
