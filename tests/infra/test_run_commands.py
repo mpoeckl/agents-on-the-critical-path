@@ -440,6 +440,10 @@ def test_dispatcher_stops_tier_a_step(
         process.send_signal(signal.SIGTERM)
         stdout, stderr = process.communicate(timeout=10)
         assert process.returncode == 75, stdout + stderr
+    if not ignore_term:
+        deadline = time.monotonic() + 2
+        while not (state / "handled").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
     assert (state / "handled").exists() is not ignore_term
     assert not (state / "down").exists()
     assert "Remove this run with: site-down r123abc" in stdout
