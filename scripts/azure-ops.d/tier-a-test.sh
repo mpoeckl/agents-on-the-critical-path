@@ -204,6 +204,14 @@ main() {
   }
   cp_init || return 1
   cp_deadline 30 || return 1
+  if [ -n "${CP_MAX_MINUTES:-}" ] && [ -n "${CP_TIER_A_TEST_BUDGET_SECONDS:-}" ]; then
+    [[ "$CP_TIER_A_TEST_BUDGET_SECONDS" =~ ^[0-9]{1,6}$ ]] || {
+      echo "Invalid Tier A test budget."
+      return 2
+    }
+    local budget_deadline=$((SECONDS + 10#$CP_TIER_A_TEST_BUDGET_SECONDS))
+    (( CP_DEADLINE <= budget_deadline )) || CP_DEADLINE="$budget_deadline"
+  fi
   CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
   export CP_NAME_PREFIX
   SITE_STACK="cp-site-$1"
@@ -256,12 +264,20 @@ main() {
   cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" none ||
     return 1
 
-  if ! cp_wait "Tier A test Job" 900 tier_configuration_terminal; then
+  local job_wait=900 remaining
+  remaining="$(cp_remaining)"
+  if (( remaining > TIER_REPORT_RESERVE_SECONDS )); then
+    (( job_wait <= remaining - TIER_REPORT_RESERVE_SECONDS )) ||
+      job_wait=$((remaining - TIER_REPORT_RESERVE_SECONDS))
+  else
+    job_wait=0
+  fi
+  if ! cp_wait "Tier A test Job" "$job_wait" tier_configuration_terminal; then
     tier_report_failure
     return 1
   fi
   echo "Tier A test configuration: ${TIER_CONFIGURATION_STATE}"
-  local log_wait remaining
+  local log_wait
   log_wait="${TIER_A_LOG_WAIT_SECONDS:-900}"
   [[ "$log_wait" =~ ^[0-9]+$ ]] || log_wait=900
   remaining="$(cp_remaining)"

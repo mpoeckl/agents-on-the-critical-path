@@ -8,25 +8,29 @@ source "$command_dir/lib.sh"
 run_step() {
   local step="$1" limit="$2" began="$SECONDS" remaining result=0
   shift 2
-  remaining="$(cp_remaining)"
-  (( remaining < limit )) || remaining="$limit"
+  remaining="$limit"
   local -a step_env=()
-  if [ "$step" = site-up ]; then
-    step_env+=("CP_SITE_UP_BUDGET_SECONDS=$remaining")
-  fi
-  cp_section "$step"
-  if (( remaining > 0 )); then
-    env "${step_env[@]}" timeout --signal=TERM --kill-after="$step_grace" \
-      "$remaining" bash "$CP_COMMAND_DIR/$step.sh" "$@" &
-    child=$!
-    wait "$child" || result=1
-    child=""
+  if [ -n "${CP_MAX_MINUTES:-}" ]; then
+    (( remaining >= step_grace + 60 )) || { interrupted=true; return 75; }
+    remaining=$((remaining - step_grace))
+    case "$step" in
+      site-up) step_env+=("CP_SITE_UP_BUDGET_SECONDS=$remaining") ;;
+      tier-a-test) step_env+=("CP_TIER_A_TEST_BUDGET_SECONDS=$remaining") ;;
+    esac
   else
-    result=1
+    remaining=0
   fi
+  [ "$step" != tier-a-test ] || step_env+=("TIER_A_TEST_KEEP_CONFIGURATION=true")
+  cp_section "$step"
+  env "${step_env[@]}" timeout --signal=TERM --kill-after="$step_grace" \
+    "$remaining" bash "$CP_COMMAND_DIR/$step.sh" "$@" &
+  child=$!
+  wait "$child" || result=$?
+  child=""
   minutes["$step"]=$(((SECONDS - began) / 60))
   if [ "$result" -eq 0 ]; then results["$step"]=passed; else results["$step"]=failed; fi
-  return "$result"
+  if [ "$result" -eq 124 ] || [ "$result" -eq 75 ]; then interrupted=true; return 75; fi
+  [ "$result" -eq 0 ] || return 1
 }
 
 finish() {
@@ -46,7 +50,16 @@ finish() {
     printf 'Remove this run with: site-down %s\n' "$CP_RUN_ID" >&3
     status=75
   elif [ "$up_started" = true ] && [ "$down_completed" = false ]; then
-    run_step site-down "$(cp_remaining)" "$CP_RUN_ID" || status=1
+    if [ -n "${CP_MAX_MINUTES:-}" ] && (( $(cp_remaining) < teardown_reserve )); then
+      printf 'Remove this run with: site-down %s\n' "$CP_RUN_ID" >&3
+      status=75
+    else
+      run_step site-down "$(cp_remaining)" "$CP_RUN_ID" || status=$?
+      if [ "$interrupted" = true ]; then
+        printf 'Remove this run with: site-down %s\n' "$CP_RUN_ID" >&3
+        status=75
+      fi
+    fi
   fi
   local step
   for step in site-up tier-a-test site-down; do
@@ -64,6 +77,12 @@ main() {
   step_grace="${CP_TIER_A_STEP_GRACE_SECONDS:-120}"
   [[ "$step_grace" =~ ^[0-9]{1,6}$ ]] || { echo "Invalid Tier A step grace."; return 2; }
   step_grace=$((10#$step_grace))
+  teardown_reserve="${CP_TIER_A_TEARDOWN_RESERVE_SECONDS:-1500}"
+  [[ "$teardown_reserve" =~ ^[0-9]{1,6}$ ]] || {
+    echo "Invalid Tier A teardown reserve."
+    return 2
+  }
+  teardown_reserve=$((10#$teardown_reserve))
   cp_deadline 110
   if [ "${CP_RUN_ID+x}" = x ]; then
     cp_run_id_ok "$CP_RUN_ID" || { echo "Invalid run ID."; return 3; }
@@ -78,16 +97,18 @@ main() {
   trap finish EXIT
   trap 'interrupted=true; exit 75' INT TERM
   up_started=true
-  # A new site takes up to 70 minutes. Reserving the documented 25-minute teardown budget
-  # within the 110-minute deadline leaves about 15 minutes for the Tier A test.
-  CP_SITE_REMOVE_ON_FAILURE=false run_step site-up 4200 "$CP_RUN_ID" "$1" || return 1
-  active_step=tier-a-test step_started="$SECONDS"
   local available
-  available=$(($(cp_remaining) - 1500))
-  (( available <= 1800 )) || available=1800
-  run_step tier-a-test "$available" "$CP_RUN_ID" || return 1
+  available=$(($(cp_remaining) - teardown_reserve))
+  CP_SITE_REMOVE_ON_FAILURE=false run_step site-up "$available" "$CP_RUN_ID" "$1" || return $?
+  active_step=tier-a-test step_started="$SECONDS"
+  available=$(($(cp_remaining) - teardown_reserve))
+  run_step tier-a-test "$available" "$CP_RUN_ID" || return $?
   active_step=site-down step_started="$SECONDS"
-  run_step site-down "$(cp_remaining)" "$CP_RUN_ID" || return 1
+  if [ -n "${CP_MAX_MINUTES:-}" ] && (( $(cp_remaining) < teardown_reserve )); then
+    interrupted=true
+    return 75
+  fi
+  run_step site-down "$(cp_remaining)" "$CP_RUN_ID" || return $?
   down_completed=true
 }
 
