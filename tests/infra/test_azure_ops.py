@@ -1644,21 +1644,27 @@ def test_unbounded_azure_call_reports_expired_maximum(
     tmp_path: Path, exit_code: int, expected: int
 ) -> None:
     az = tmp_path / "az"
-    az.write_text(f"#!/bin/sh\n/bin/sleep 2\nexit {exit_code}\n", encoding="utf-8")
+    az.write_text(f'#!/bin/sh\n: > "$AZ_FINISHED"\nexit {exit_code}\n', encoding="utf-8")
     az.chmod(0o755)
-    (tmp_path / "date").symlink_to("/bin/date")
+    date = tmp_path / "date"
+    date.write_text(
+        '#!/bin/sh\nif [ -e "$AZ_FINISHED" ]; then echo 102; else echo 100; fi\n',
+        encoding="utf-8",
+    )
+    date.chmod(0o755)
     result = subprocess.run(
         [
             "/bin/bash",
             "-c",
-            f"source '{LIBRARY}'; CP_MAX_END_EPOCH=$(($(date +%s) + 1)); az account show",
+            f"source '{LIBRARY}'; CP_MAX_END_EPOCH=101; az account show",
         ],
         capture_output=True,
         check=False,
         text=True,
-        env=os.environ | {"PATH": str(tmp_path)},
+        env=os.environ | {"PATH": str(tmp_path), "AZ_FINISHED": str(tmp_path / "finished")},
         timeout=5,
     )
+    assert (tmp_path / "finished").exists()
     assert result.returncode == expected
     assert result.stderr == ("az: maximum run time reached\n" if expected == 75 else "")
 

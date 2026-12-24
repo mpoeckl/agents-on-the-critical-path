@@ -413,8 +413,8 @@ def test_dispatcher_stops_tier_a_step(
     handler = "''" if ignore_term else "': > \"$STATE/handled\"; exit 0'"
     (fake / "site-up.sh").write_text(
         f"trap {handler} TERM\n"
-        'echo $$ > "$STATE/step-pid"\ntouch "$STATE/ready"\n'
-        "while :; do sleep 0.1 & wait $!; done\n"
+        'echo $$ > "$STATE/step-pid"\n: > "$STATE/ready"\n'
+        "while :; do :; done\n"
     )
     (fake / "site-down.sh").write_text('touch "$STATE/down"\n')
     with subprocess.Popen(  # noqa: S603
