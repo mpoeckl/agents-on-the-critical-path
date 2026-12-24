@@ -1382,6 +1382,32 @@ def test_read_summary_reports_failed_acr_login_and_removes_temporary_directory(
 def build_command_environment(tmp_path: Path) -> dict[str, str]:
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
+    _write_executable(
+        fake_bin / "git",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import os
+            import sys
+
+            args = sys.argv[1:]
+            if args[:1] == ["-C"]:
+                args = args[2:]
+            if args == ["rev-parse", "HEAD"]:
+                print(os.environ["FAKE_SOURCE_COMMIT"])
+            elif args == ["remote", "get-url", "origin"]:
+                print(os.environ.get("FAKE_SOURCE_REPOSITORY",
+                                     "git@github.com:mpoeckl/agents-on-the-critical-path.git"))
+            elif args == ["status", "--porcelain", "--untracked-files=normal"]:
+                print(os.environ.get("FAKE_SOURCE_CHANGES", ""), end="")
+            elif args[:1] == ["ls-remote"]:
+                print(os.environ.get("FAKE_REMOTE_COMMIT", os.environ["FAKE_SOURCE_COMMIT"])
+                      + "\\trefs/heads/main")
+            else:
+                raise SystemExit(1)
+            """
+        ),
+    )
     log = tmp_path / "az-calls.jsonl"
     az = fake_bin / "az"
     az.write_text(
@@ -1585,17 +1611,15 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
         encoding="utf-8",
     )
     _write_executable(az, az.read_text(encoding="utf-8"))
-    return os.environ | {
+    return {key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")} | {
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "AZ_COMMAND_LOG": str(log),
         "AZURE_RESOURCE_GROUP": "rg-platform",
         "AZURE_LOCATION": "swedencentral",
         "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
         "CP_WAIT_INTERVAL": "0",
-        "GITHUB_SHA": COMMIT,
+        "FAKE_SOURCE_COMMIT": COMMIT,
         "CP_RELEASE_NUMBER": VERSION,
-        "GITHUB_SERVER_URL": "https://github.com",
-        "GITHUB_REPOSITORY": "mpoeckl/agents-on-the-critical-path",
     }
 
 
@@ -2350,6 +2374,139 @@ def test_build_release_command_rejects_invalid_version_before_azure(
     assert result.returncode == 3, result.stdout + result.stderr
     assert "Invalid release version." in result.stdout + result.stderr
     assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "message"),
+    [
+        ("FAKE_SOURCE_CHANGES", " M tracked.txt\n", "Source tree is not clean."),
+        ("FAKE_REMOTE_COMMIT", "a" * 40, "Source commit is not available on the remote."),
+        ("CP_SOURCE_REPOSITORY", "file:///tmp/source", "Invalid source repository."),
+        ("CP_SOURCE_COMMIT", "not-a-commit", "Invalid source commit."),
+    ],
+)
+def test_build_release_source_preflight(
+    build_command_environment: dict[str, str], setting: str, value: str, message: str
+) -> None:
+    build_command_environment[setting] = value
+    result = _run_build_command(build_command_environment)
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert message in result.stdout + result.stderr
+    assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
+def test_build_release_uses_explicit_source(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    commit = "b" * 40
+    environment["CP_SOURCE_COMMIT"] = commit
+    environment["FAKE_REMOTE_COMMIT"] = commit
+    environment["AZ_RECEIPT_COMMIT"] = commit
+    environment["CP_SOURCE_REPOSITORY"] = "https://example.org/team/project"
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [
+        json.loads(line)
+        for line in Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert any("arg1=https://example.org/team/project.git" in call for call in calls)
+    assert any(f"arg2={commit}" in call for call in calls)
+
+
+def test_build_release_source_preflight_with_git_repository(
+    build_command_environment: dict[str, str], tmp_path: Path
+) -> None:
+    git = require_tool("git")
+    checkout = tmp_path / "source"
+    remote = tmp_path / "remote.git"
+    subprocess.run([git, "init", "-q", str(checkout)], check=True)  # noqa: S603
+    subprocess.run([git, "init", "-q", "--bare", str(remote)], check=True)  # noqa: S603
+    (checkout / "source.txt").write_text("source\n", encoding="utf-8")
+    subprocess.run([git, "-C", str(checkout), "add", "source.txt"], check=True)  # noqa: S603
+    tree = subprocess.check_output(  # noqa: S603
+        [git, "-C", str(checkout), "write-tree"], text=True
+    ).strip()
+    commit = subprocess.run(  # noqa: S603
+        [
+            git,
+            "-C",
+            str(checkout),
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit-tree",
+            tree,
+        ],
+        input="fixture\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    subprocess.run([git, "-C", str(checkout), "update-ref", "HEAD", commit], check=True)  # noqa: S603
+    subprocess.run(  # noqa: S603
+        [git, "--git-dir", str(remote), "fetch", "-q", str(checkout), f"{commit}:refs/heads/main"],
+        check=True,
+    )
+    subprocess.run(  # noqa: S603
+        [git, "-C", str(checkout), "remote", "add", "origin", "git@example.org:team/project.git"],
+        check=True,
+    )
+    fake_git = Path(build_command_environment["PATH"].split(os.pathsep)[0]) / "git"
+    _write_executable(
+        fake_git,
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[:1] == ['-C']: args[1] = os.environ['FAKE_GIT_CHECKOUT']\n"
+        "if args[:1] == ['ls-remote']: args[-1] = os.environ['FAKE_GIT_REMOTE']\n"
+        "os.execv(os.environ['FAKE_REAL_GIT'], [os.environ['FAKE_REAL_GIT'], *args])\n",
+    )
+    environment = build_command_environment
+    environment.update(
+        FAKE_REAL_GIT=git,
+        FAKE_GIT_CHECKOUT=str(checkout),
+        FAKE_GIT_REMOTE=str(remote),
+        AZ_RECEIPT_COMMIT=commit,
+    )
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8")
+    assert "arg1=https://example.org/team/project.git" in calls
+    assert f"arg2={commit}" in calls
+    Path(environment["AZ_COMMAND_LOG"]).unlink()
+    later = subprocess.run(  # noqa: S603
+        [
+            git,
+            "-C",
+            str(checkout),
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit-tree",
+            tree,
+            "-p",
+            commit,
+        ],
+        input="later\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    subprocess.run(  # noqa: S603
+        [git, "--git-dir", str(remote), "fetch", "-q", str(checkout), f"{later}:refs/heads/main"],
+        check=True,
+    )
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    Path(environment["AZ_COMMAND_LOG"]).unlink()
+    (checkout / "source.txt").write_text("changed\n", encoding="utf-8")
+    result = _run_build_command(environment)
+    assert result.returncode == 3
+    assert "Source tree is not clean." in result.stdout
+    assert not Path(environment["AZ_COMMAND_LOG"]).exists()
 
 
 def test_build_release_resume_preserves_derived_version(

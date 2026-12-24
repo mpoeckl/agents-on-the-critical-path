@@ -75,23 +75,53 @@ main() {
   cp_init
   cp_deadline 85
 
-  local commit="${GITHUB_SHA:-}"
-  local server="${GITHUB_SERVER_URL:-}" repository="${GITHUB_REPOSITORY:-}"
+  local commit repository
   local outputs registry key_vault release_key platform_key client_id state
   local repository_url version tools_response build_response guest summary rows line
   local marker_count=0 marker_repository marker_digest digests='{}'
   local commit_marker_count=0 commit_marker
-  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || cp_fail "GitHub commit is invalid."
-  if [ "${CP_RELEASE_NUMBER+x}" ]; then
-    version="$CP_RELEASE_NUMBER"
-  else
-    version="${commit:0:7}-$(date -u +%Y%m%d%H%M)"
+  version="$(cp_release_default_version "$root")" || return $?
+  commit="${CP_SOURCE_COMMIT:-$(git -C "$root" rev-parse HEAD 2>/dev/null)}"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || {
+    echo "Invalid source commit." >&2
+    return 3
+  }
+  repository="${CP_SOURCE_REPOSITORY:-$(git -C "$root" remote get-url origin 2>/dev/null)}"
+  if [[ "$repository" =~ ^git@([A-Za-z0-9.-]+):([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
+    repository="https://${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+  elif [[ "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    repository="https://github.com/$repository"
   fi
-  cp_release_version_check "$version" || return $?
-  [[ "$server" =~ ^https://[A-Za-z0-9.-]+$ &&
-    "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
-    cp_fail "GitHub repository settings are invalid."
-  repository_url="$server/$repository.git"
+  [[ "$repository" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || {
+    echo "Invalid source repository." >&2
+    return 3
+  }
+  repository_url="$repository"
+  [[ "$repository_url" == *.git ]] || repository_url="$repository_url.git"
+  local changes refs remote_commit remote_ref remote_match=false
+  changes="$(git -C "$root" status --porcelain --untracked-files=normal 2>/dev/null)" &&
+    [ -z "$changes" ] || {
+    echo "Source tree is not clean." >&2
+    return 3
+  }
+  (( $(cp_remaining) > 0 )) || return 75
+  if ! refs="$(GIT_TERMINAL_PROMPT=0 run_bounded git ls-remote "$repository_url" 2>/dev/null)"; then
+    (( $(cp_remaining) > 0 )) || return 75
+    echo "Source commit is not available on the remote." >&2
+    return 3
+  fi
+  while read -r remote_commit remote_ref; do
+    [[ "$remote_commit" =~ ^[0-9a-f]{40}$ ]] || continue
+    if [ "$remote_commit" = "$commit" ] ||
+      git -C "$root" merge-base --is-ancestor "$commit" "$remote_commit" 2>/dev/null; then
+      remote_match=true
+      break
+    fi
+  done <<<"$refs"
+  if [ "$remote_match" != true ]; then
+    echo "Source commit is not available on the remote." >&2
+    return 3
+  fi
 
   outputs="$(run_bounded az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
     --query outputs --output json --only-show-errors 2>/dev/null)" ||

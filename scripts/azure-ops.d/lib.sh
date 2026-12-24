@@ -616,6 +616,22 @@ cp_release_version_check() {
   return 3
 }
 
+cp_release_default_version() {
+  local root="$1" commit version
+  if [ "${CP_RELEASE_NUMBER+x}" ]; then
+    version="$CP_RELEASE_NUMBER"
+  else
+    commit="${CP_SOURCE_COMMIT:-$(git -C "$root" rev-parse HEAD 2>/dev/null)}"
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || {
+      echo "Invalid source commit." >&2
+      return 3
+    }
+    version="${commit:0:7}-$(date -u +%Y%m%d%H%M)"
+  fi
+  cp_release_version_check "$version" || return $?
+  printf '%s\n' "$version"
+}
+
 cp_release_parse_markers() {
   if [ "$#" -ne 1 ] || [[ "$1" != site && "$1" != images ]]; then
     echo "Invalid release marker kind." >&2
