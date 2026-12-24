@@ -155,9 +155,10 @@ elif args[:3] == ["vm", "run-command", "create"]:
         "RELEASE_DIGEST platform=" + digest,
         "RELEASE_DIGEST release=" + digest,
     ]
-    for name in ("decision-service", "tier-a-tests", "connector-host"):
+    for name, digit in (("decision-service", "a"), ("tier-a-tests", "b"),
+                        ("connector-host", "c")):
         markers.extend([
-            "RELEASE_DIGEST image." + name + "=" + digest,
+            "RELEASE_DIGEST image." + name + "=sha256:" + digit * 64,
             "RELEASE_FIELD image." + name + ".path=" + name,
         ])
     run_command.write_text(json.dumps({
@@ -357,7 +358,7 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
     if mode in ("build-stopped", "build-read-fails"):
         start = next(i for i, call in enumerate(calls) if call[:2] == ["vm", "start"])
         read = next(
-            i for i, call in enumerate(calls) if call[:3] == ["vm", "run-command", "invoke"]
+            i for i, call in enumerate(calls) if call[:3] == ["vm", "run-command", "create"]
         )
         deallocate = next(i for i, call in enumerate(calls) if call[:2] == ["vm", "deallocate"])
         assert start < read < deallocate

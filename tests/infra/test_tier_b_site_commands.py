@@ -133,14 +133,7 @@ def _full_site_environment(
                 "disk": False,
                 "token": False,
                 "suspended": suspended,
-                "release": {
-                    "platformRepository": "registry.azurecr.io/platform",
-                    "releaseRepository": "registry.azurecr.io/releases",
-                    "platformArtefact": {},
-                    "releaseArtefact": {},
-                    "platformPublicKey": "release-key",
-                    "releasePublicKey": "platform-key",
-                },
+                "release": RELEASE_SUMMARY,
                 "run_command": False,
                 "run_command_deleted": False,
                 "stages": [],
@@ -652,10 +645,13 @@ else:
     openssl.write_text(
         """#!/usr/bin/env python3
 import json
+import os
 import sys
 from pathlib import Path
 
 args = sys.argv[1:]
+if args[:3] == ["pkey", "-pubin", "-inform"]:
+    os.execv("/usr/bin/openssl", ["/usr/bin/openssl", *args])
 with Path(__import__("os").environ["OPENSSL_LOG"]).open("a") as log:
     log.write(json.dumps(args) + "\\n")
 if args[0] == "rand":
@@ -4830,7 +4826,7 @@ else:
     delays = Path(env["RETRY_DELAYS"])
     expected_delays = ["30", "60", "120"][: applies - 1]
     if applies >= 2:
-        expected_delays.insert(1, "60")  # The preserved SQL extension wait.
+        expected_delays[1:1] = ["5"] * 12
     assert (delays.read_text().splitlines() if delays.exists() else []) == expected_delays
     assert "settings" not in result.stdout + result.stderr
 
