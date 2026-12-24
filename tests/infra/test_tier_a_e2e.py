@@ -586,6 +586,7 @@ esac
     fake_k3s.chmod(0o755)
     script = f"""
 set -euo pipefail
+source "{ROOT / "scripts/azure-ops.d/lib.sh"}"
 run_node_script() {{ bash -c "$1"; }}
 read_release_version() {{
 {function}
