@@ -4,6 +4,7 @@
 # shellcheck disable=SC2034
 cp_command_start() {
   local command="${1:-command}" resume="${2:-}"
+  CP_COMMAND_STOP_GRACE="$(cp_command_stop_grace "$command")" || return $?
   cp_interrupt_init || return $?
   CP_SIGN_IN_AT="$(date +%s)"
   export CP_SIGN_IN_AT
@@ -26,6 +27,21 @@ cp_command_start() {
     export CP_WAIT_INTERVAL
   fi
   cp_max_init || return $?
+}
+
+cp_command_stop_grace() {
+  local command="${1:-}" grace="${CP_STOP_GRACE_SECONDS:-}"
+  if [ -z "$grace" ]; then
+    case "$command" in
+      tier-a-run) grace=150 ;;
+      *) grace=2 ;;
+    esac
+  fi
+  [[ "$grace" =~ ^[0-9]{1,6}$ ]] || {
+    echo "Invalid CP_STOP_GRACE_SECONDS." >&2
+    return 2
+  }
+  printf '%s\n' "$((10#$grace))"
 }
 
 cp_command_finish() {
@@ -86,14 +102,14 @@ cp_command_interrupted() {
     local child="$CP_COMMAND_CHILD_PID" watchdog
     if [ "${CP_COMMAND_CHILD_GROUP:-false}" = true ]; then
       kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
-      (sleep 2; kill -KILL -- "-$child" 2>/dev/null || true) >/dev/null 2>&1 &
+      (sleep "$CP_COMMAND_STOP_GRACE"; kill -KILL -- "-$child" 2>/dev/null || true) >/dev/null 2>&1 &
     else
       if command -v pkill >/dev/null 2>&1; then
         pkill -TERM -P "$child" 2>/dev/null || true
       fi
       kill -TERM "$child" 2>/dev/null || true
       (
-        sleep 2
+        sleep "$CP_COMMAND_STOP_GRACE"
         if command -v pkill >/dev/null 2>&1; then
           pkill -KILL -P "$child" 2>/dev/null || true
         fi
@@ -102,6 +118,11 @@ cp_command_interrupted() {
     fi
     watchdog=$!
     wait "$child" 2>/dev/null || true
+    if [ "${CP_COMMAND_CHILD_GROUP:-false}" = true ]; then
+      while kill -0 -- "-$child" 2>/dev/null && kill -0 "$watchdog" 2>/dev/null; do
+        sleep 0.1
+      done
+    fi
     kill "$watchdog" 2>/dev/null || true
     wait "$watchdog" 2>/dev/null || true
   fi

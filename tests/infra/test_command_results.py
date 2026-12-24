@@ -21,6 +21,86 @@ def _result_lines(output: str) -> list[str]:
 
 
 @pytest.mark.parametrize(
+    ("command", "override", "expected"),
+    [("tier-a-run", "", "150"), ("site-up", "", "2"), ("tier-a-run", "1", "1")],
+)
+def test_command_stop_grace(command: str, override: str, expected: str) -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_command_stop_grace "$1"', "test", command],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CP_STOP_GRACE_SECONDS": override},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=5,
+    )
+    assert result.stdout.strip() == expected
+
+
+def test_command_stop_grace_rejects_invalid_override() -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_command_start tier-a-run tier-a-run'],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CP_STOP_GRACE_SECONDS": "1.5"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == 2
+    assert "Invalid CP_STOP_GRACE_SECONDS." in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("command", "ignore_term", "override", "minimum"),
+    [("tier-a-run", False, "1", 0), ("tier-a-run", True, "1", 0.8), ("other", True, "", 1.8)],
+)
+def test_dispatcher_honours_stop_grace(
+    tmp_path: Path, command: str, ignore_term: bool, override: str, minimum: float
+) -> None:
+    scripts = tmp_path / "scripts"
+    commands = scripts / "azure-ops.d"
+    commands.mkdir(parents=True)
+    shutil.copy(ROOT / "scripts/azure-ops.sh", scripts)
+    shutil.copy(LIBRARY, commands)
+    handler = "''" if ignore_term else "'echo handled > \"$HANDLED\"; exit 0'"
+    (commands / f"{command}.sh").write_text(
+        f'trap {handler} TERM\necho $$ > "$READY_FILE"\nwhile :; do sleep 0.1; done\n',
+        encoding="utf-8",
+    )
+    ready = tmp_path / "ready"
+    handled = tmp_path / "handled"
+    process = subprocess.Popen(
+        ["bash", str(scripts / "azure-ops.sh"), f"/azure {command} 0123456-42"],
+        env=os.environ
+        | {"READY_FILE": str(ready), "HANDLED": str(handled), "CP_STOP_GRACE_SECONDS": override},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+        child = int(ready.read_text(encoding="utf-8"))
+        start = time.monotonic()
+        os.kill(process.pid, signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=6)
+        assert process.returncode == 75, stderr
+        assert _result_lines(stdout) == [
+            f'RESULT command={command} status=incomplete exit=75 resume="{command} 0123456-42"'
+        ]
+        assert handled.exists() is not ignore_term
+        assert time.monotonic() - start >= minimum
+        with pytest.raises(ProcessLookupError):
+            os.kill(child, 0)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
+@pytest.mark.parametrize(
     ("mode", "expected", "maximum"),
     [
         ("az0", 0, None),
