@@ -2171,7 +2171,32 @@ def test_release_read_reports_attempts_on_helper_incomplete(
 def test_release_read_reports_attempts_when_later_read_is_interrupted(
     release_read_environment: dict[str, str],
 ) -> None:
-    result, calls = _run_release_read(release_read_environment, [{"exit": 1}, {"exit": 143}])
+    release_read_environment["AZ_RELEASE_RESPONSES"] = json.dumps([{}, {"local_exit": 75}])
+    result = subprocess.run(  # noqa: S603
+        [
+            require_tool("bash"),
+            "-c",
+            "source scripts/azure-ops.d/lib.sh; "
+            "cp_vm_run_command() { "
+            "az vm run-command create --run-command-name cp-release-summary-site "
+            "--tags cp-script-hash=x >/dev/null 2>&1 || return $?; return 1; }; "
+            'cp_release_read "$1" site',
+            "release-read",
+            VERSION,
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=release_read_environment,
+        cwd=ROOT,
+        timeout=30,
+    )
+    calls = [
+        json.loads(line)
+        for line in Path(release_read_environment["AZ_COMMAND_LOG"])
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
     assert result.returncode != 0
     assert result.stderr.splitlines() == [
         "The release summary could not be read on the build machine.",
