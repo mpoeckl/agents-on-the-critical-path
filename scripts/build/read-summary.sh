@@ -99,73 +99,73 @@ jq -ec --arg version "$version" '
     (.platformPublicKey | type == "string" and startswith("-----BEGIN PUBLIC KEY-----")) and
     (.releasePublicKey | type == "string" and startswith("-----BEGIN PUBLIC KEY-----")))
 ' "$directory/summary.json" >/dev/null
-  printf 'RELEASE_FIELD version=%s\n' "$version"
-  for field in platform release invalid admission-image admission-policy; do
-    expected="$(release_artefact_tag "$version" "$field")"
-    if ! jq -e --arg field "$field" --arg expected "$expected" '
-      (if $field == "platform" then .platformArtefact
-       elif $field == "release" then .releaseArtefact
-       elif $field == "invalid" then .invalidReleaseArtefact
-       elif $field == "admission-image" then .admissionProbeArtefacts.image
-       else .admissionProbeArtefacts.policy end) as $artefact
-      | if $artefact == null and ($field != "platform" and $field != "release")
-        then true else $artefact.tag == $expected end
-    ' "$directory/summary.json" >/dev/null; then
-      echo "CHECK tags=mismatch"
-      printf 'Release tag mismatch: %s; run build-release again.\n' "$field" >&2
-      exit 1
-    fi
-  done
-  echo "CHECK tags=ok"
-  if ! jq -e --arg platform "$platform_repository" --arg release "$release_repository" '
-    .platformRepository == $platform and .releaseRepository == $release
+printf 'RELEASE_FIELD version=%s\n' "$version"
+for field in platform release invalid admission-image admission-policy; do
+  expected="$(release_artefact_tag "$version" "$field")"
+  if ! jq -e --arg field "$field" --arg expected "$expected" '
+    (if $field == "platform" then .platformArtefact
+     elif $field == "release" then .releaseArtefact
+     elif $field == "invalid" then .invalidReleaseArtefact
+     elif $field == "admission-image" then .admissionProbeArtefacts.image
+     else .admissionProbeArtefacts.policy end) as $artefact
+    | if $artefact == null and ($field != "platform" and $field != "release")
+      then true else $artefact.tag == $expected end
   ' "$directory/summary.json" >/dev/null; then
-    echo "CHECK repositories=mismatch"
+    echo "CHECK tags=mismatch"
+    printf 'Release tag mismatch: %s; run build-release again.\n' "$field" >&2
     exit 1
   fi
-  echo "CHECK repositories=ok"
-  if [ "$kind" = images ]; then
-    if ! jq -e --arg registry "$registry" '
-      def safe:
-        type == "string" and test("^[A-Za-z0-9._:+-]{1,39}$") and
-        (test("eyJ[A-Za-z0-9_-]{8,}") | not) and
-        (test("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}") | not) and
-        (test("([0-9]{1,3}\\.){3}[0-9]{1,3}") | not);
-      .images | type == "object" and length > 0 and all(to_entries[];
-        .key as $key | .value as $value |
-        ($key | safe) and
-        ($value | type == "string" and startswith($registry + "/")) and
-        ((try ($value | ltrimstr($registry + "/") |
-          capture("^(?<path>[A-Za-z0-9._:+-]{1,39})@(?<digest>sha256:[0-9a-f]{64})$") |
-          (.path | safe) and
-          (("RELEASE_DIGEST image." + $key + "=sha256") |
-            test("[A-Za-z0-9+/=_-]{40,}") | not) and
-          (("RELEASE_FIELD image." + $key + ".path=" + .path) |
-            test("[A-Za-z0-9+/=_-]{40,}") | not)
-        ) catch false) // false))
-    ' "$directory/summary.json" >/dev/null; then
-      echo "CHECK images=mismatch"
-      exit 1
-    fi
-    jq -r --arg registry "$registry" '
-      .images | to_entries[] | .key as $key |
-      (.value | ltrimstr($registry + "/") | split("@")) as $parts |
-      "RELEASE_DIGEST image.\($key)=\($parts[1])",
-      "RELEASE_FIELD image.\($key).path=\($parts[0])"
-    ' "$directory/summary.json"
-    echo "CHECK images=ok"
-  fi
-  if ! jq -e '
-    def valid_digest: type == "string" and test("^sha256:[0-9a-f]{64}$");
-    ((.admissionProbeArtefacts.image == null) or
-      (.admissionProbeArtefacts.image.digest | valid_digest)) and
-    ((.admissionProbeArtefacts.policy == null) or
-      (.admissionProbeArtefacts.policy.digest | valid_digest))
+done
+echo "CHECK tags=ok"
+if ! jq -e --arg platform "$platform_repository" --arg release "$release_repository" '
+  .platformRepository == $platform and .releaseRepository == $release
+' "$directory/summary.json" >/dev/null; then
+  echo "CHECK repositories=mismatch"
+  exit 1
+fi
+echo "CHECK repositories=ok"
+if [ "$kind" = images ]; then
+  if ! jq -e --arg registry "$registry" '
+    def safe:
+      type == "string" and test("^[A-Za-z0-9._:+-]{1,39}$") and
+      (test("eyJ[A-Za-z0-9_-]{8,}") | not) and
+      (test("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}") | not) and
+      (test("([0-9]{1,3}\\.){3}[0-9]{1,3}") | not);
+    .images | type == "object" and length > 0 and all(to_entries[];
+      .key as $key | .value as $value |
+      ($key | safe) and
+      ($value | type == "string" and startswith($registry + "/")) and
+      ((try ($value | ltrimstr($registry + "/") |
+        capture("^(?<path>[A-Za-z0-9._:+-]{1,39})@(?<digest>sha256:[0-9a-f]{64})$") |
+        (.path | safe) and
+        (("RELEASE_DIGEST image." + $key + "=sha256") |
+          test("[A-Za-z0-9+/=_-]{40,}") | not) and
+        (("RELEASE_FIELD image." + $key + ".path=" + .path) |
+          test("[A-Za-z0-9+/=_-]{40,}") | not)
+      ) catch false) // false))
   ' "$directory/summary.json" >/dev/null; then
-    echo "Invalid release artefact digest." >&2
+    echo "CHECK images=mismatch"
     exit 1
   fi
-  if ! keys="$(python3 - "$directory/summary.json" <<'PY'
+  jq -r --arg registry "$registry" '
+    .images | to_entries[] | .key as $key |
+    (.value | ltrimstr($registry + "/") | split("@")) as $parts |
+    "RELEASE_DIGEST image.\($key)=\($parts[1])",
+    "RELEASE_FIELD image.\($key).path=\($parts[0])"
+  ' "$directory/summary.json"
+  echo "CHECK images=ok"
+fi
+if ! jq -e '
+  def valid_digest: type == "string" and test("^sha256:[0-9a-f]{64}$");
+  ((.admissionProbeArtefacts.image == null) or
+    (.admissionProbeArtefacts.image.digest | valid_digest)) and
+  ((.admissionProbeArtefacts.policy == null) or
+    (.admissionProbeArtefacts.policy.digest | valid_digest))
+' "$directory/summary.json" >/dev/null; then
+  echo "Invalid release artefact digest." >&2
+  exit 1
+fi
+if ! keys="$(python3 - "$directory/summary.json" <<'PY'
 import base64
 import binascii
 import json
@@ -193,19 +193,19 @@ except (OSError, ValueError, TypeError, KeyError, binascii.Error):
     sys.exit(1)
 print("\n".join(lines))
 PY
-  )"; then
-    echo "Invalid release public key." >&2
-    exit 1
-  fi
-  jq -r '
-    "RELEASE_DIGEST platform=\(.platformArtefact.digest)",
-    "RELEASE_DIGEST release=\(.releaseArtefact.digest)",
-    (if .invalidReleaseArtefact != null then
-      "RELEASE_DIGEST invalid-release=\(.invalidReleaseArtefact.digest)" else empty end),
-    (if .admissionProbeArtefacts.image != null then
-      "RELEASE_DIGEST admission-image=\(.admissionProbeArtefacts.image.digest)" else empty end),
-    (if .admissionProbeArtefacts.policy != null then
-      "RELEASE_DIGEST admission-policy=\(.admissionProbeArtefacts.policy.digest)" else empty end)
-  ' "$directory/summary.json"
-  printf '%s\n' "$keys"
-  exit 0
+)"; then
+  echo "Invalid release public key." >&2
+  exit 1
+fi
+jq -r '
+  "RELEASE_DIGEST platform=\(.platformArtefact.digest)",
+  "RELEASE_DIGEST release=\(.releaseArtefact.digest)",
+  (if .invalidReleaseArtefact != null then
+    "RELEASE_DIGEST invalid-release=\(.invalidReleaseArtefact.digest)" else empty end),
+  (if .admissionProbeArtefacts.image != null then
+    "RELEASE_DIGEST admission-image=\(.admissionProbeArtefacts.image.digest)" else empty end),
+  (if .admissionProbeArtefacts.policy != null then
+    "RELEASE_DIGEST admission-policy=\(.admissionProbeArtefacts.policy.digest)" else empty end)
+' "$directory/summary.json"
+printf '%s\n' "$keys"
+exit 0
