@@ -18,13 +18,10 @@ cp_command_start "$op" "${words[*]:1}"
 
 if [ "${CP_DISPATCH:-0}" = 1 ]; then
   continuation="${CP_CONTINUATION:-}"
-  maximum="${CP_MAX_CONTINUATIONS:-4}"
   origin="${CP_ORIGIN:-}"
   if [ "$input" != "$line" ] || [ "${words[0]:-}" != /azure ] ||
     [[ ! "$op" =~ ^(tier-b-up|tier-b-site-up|tier-b-down)$ ]] ||
-    [[ ! "$continuation" =~ ^[1-9][0-9]{0,5}$ ]] ||
-    [[ ! "$maximum" =~ ^[1-9][0-9]{0,5}$ ]] ||
-    (( 10#$continuation > 10#$maximum )) ||
+    [[ ! "$continuation" =~ ^[1-9][0-9]*$ ]] ||
     [[ ! "$origin" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*#issuecomment-[1-9][0-9]*$ ]]; then
     echo "InvalidDispatch"
     exit 1
