@@ -55,12 +55,7 @@ help() {
   printf '  prepare, check, up [--tier-b], verify <run>, down [--all]\n'
 }
 
-if [ "${1:-}" = help ]; then
-  shift
-  cp_command_start help "help ${*:-}"
-  help "$@"
-  exit $?
-fi
+cp_command_start command "${*:-}"
 
 command_name=""
 config_path="${CP_CONFIG:-$root/deploy.env}"
@@ -104,13 +99,19 @@ done
 
 [ -n "$command_name" ] || usage_error "A command is required."
 [[ "$command_name" =~ ^[a-z][a-z0-9-]*$ ]] || usage_error "Invalid command name."
+CP_COMMAND_RESULT_COMMAND="$command_name"
 case "$output" in text|markdown) ;; *) usage_error "--output must be text or markdown." ;; esac
 if [ -n "$max_minutes" ]; then
   [[ "$max_minutes" =~ ^[1-9][0-9]{0,5}$ ]] || usage_error "--max-minutes must be a positive integer."
   export CP_MAX_MINUTES="$max_minutes"
+  cp_max_init || exit $?
 fi
 
-cp_command_start "$command_name" "$command_name ${*:-}"
+if [ "$command_name" = help ]; then
+  help "$@"
+  exit $?
+fi
+
 mkdir -p -- "$log_dir"
 log_file="$log_dir/$(date -u +%Y%m%dT%H%M%SZ)-$command_name.log"
 exec > >(trap '' INT TERM; exec tee -a "$log_file") 2>&1

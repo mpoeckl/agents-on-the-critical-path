@@ -362,6 +362,20 @@ def test_max_minutes_rejects_invalid_values(cli_env: dict[str, str]) -> None:
     result = run_deploy(["--max-minutes", "0", "status"], cli_env)
     assert result.returncode == 2
     assert "--max-minutes must be a positive integer" in result.stderr
+    assert result.stdout.splitlines()[-1] == "RESULT command=status status=usage exit=2"
+
+
+def test_unknown_option_emits_result(cli_env: dict[str, str]) -> None:
+    result = run_deploy(["--unexpected"], cli_env)
+    assert result.returncode == 2
+    assert result.stdout.splitlines()[-1] == "RESULT command=command status=usage exit=2"
+
+
+def test_help_after_options_needs_no_configuration(cli_env: dict[str, str]) -> None:
+    result = run_deploy(["--yes", "help", "site-isolation-check"], cli_env)
+    assert result.returncode == 0
+    assert "/azure site-isolation-check <run>" in result.stdout
+    assert result.stdout.splitlines()[-1] == "RESULT command=help status=ok exit=0"
 
 
 def test_up_uses_documented_order_and_prints_run_and_version(
