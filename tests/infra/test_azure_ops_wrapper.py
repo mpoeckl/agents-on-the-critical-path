@@ -36,4 +36,4 @@ def test_wrapper_rejects_old_prefix_once(old_command: str) -> None:
     )
     assert result.returncode == 2
     assert "The /azure prefix is no longer used; run ./deploy.sh <command>." in result.stderr
-    assert result.stdout.splitlines() == ["RESULT command=command status=usage exit=2"]
+    assert result.stdout.splitlines() == ["RESULT command=azure-ops status=usage exit=2"]
