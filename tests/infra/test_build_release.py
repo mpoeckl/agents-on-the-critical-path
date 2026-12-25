@@ -1408,7 +1408,7 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
             elif args == ["remote", "get-url", "origin"]:
                 print(os.environ.get("FAKE_SOURCE_REPOSITORY",
                                      "git@example.org:team/project.git"))
-            elif args == ["status", "--porcelain", "--untracked-files=no"]:
+            elif args == ["status", "--porcelain"]:
                 print(os.environ.get("FAKE_SOURCE_CHANGES", ""), end="")
             elif args[:1] == ["ls-remote"]:
                 print(os.environ.get("FAKE_REMOTE_COMMIT", os.environ["FAKE_SOURCE_COMMIT"])
@@ -2624,14 +2624,17 @@ def test_build_release_source_preflight_with_git_repository(
     Path(environment["AZ_COMMAND_LOG"]).unlink()
     (checkout / "result.md").write_text("output\n", encoding="utf-8")
     result = _run_build_command(environment)
-    assert result.returncode == 0, result.stdout + result.stderr
-    Path(environment["AZ_COMMAND_LOG"]).unlink()
+    assert result.returncode == 3
+    assert "Source tree is not clean." in result.stdout
+    assert not Path(environment["AZ_COMMAND_LOG"]).exists()
+    (checkout / "result.md").unlink()
     (checkout / "source.txt").write_text("changed\n", encoding="utf-8")
     result = _run_build_command(environment)
     assert result.returncode == 3
     assert "Source tree is not clean." in result.stdout
     assert not Path(environment["AZ_COMMAND_LOG"]).exists()
     subprocess.run([git, "-C", str(checkout), "update-ref", "HEAD", later], check=True)  # noqa: S603
+    (checkout / "source.txt").write_text("source\n", encoding="utf-8")
     environment["CP_RELEASE_NUMBER"] = resume.group(1)
     environment["CP_SOURCE_COMMIT"] = resume.group(2)
     environment["CP_SOURCE_REPOSITORY"] = resume.group(3)

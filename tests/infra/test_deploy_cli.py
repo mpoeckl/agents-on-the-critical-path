@@ -151,16 +151,17 @@ def test_sigint_preserves_result_on_stdout_and_in_log(
 
 
 def test_local_config_is_ignored_by_release_preflight(tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    (tmp_path / ".gitignore").write_text((ROOT / ".gitignore").read_text(), encoding="utf-8")
-    (tmp_path / "deploy.env").write_text("AZURE_RESOURCE_GROUP=rg-test\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(tmp_path), "add", ".gitignore"], check=True)
-    tree = subprocess.check_output(["git", "-C", str(tmp_path), "write-tree"], text=True).strip()
+    checkout = tmp_path / "source"
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    (checkout / ".gitignore").write_text((ROOT / ".gitignore").read_text(), encoding="utf-8")
+    (checkout / "deploy.env").write_text("AZURE_RESOURCE_GROUP=rg-test\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(checkout), "add", ".gitignore"], check=True)
+    tree = subprocess.check_output(["git", "-C", str(checkout), "write-tree"], text=True).strip()
     commit = subprocess.run(
         [
             "git",
             "-C",
-            str(tmp_path),
+            str(checkout),
             "-c",
             "user.name=Fixture",
             "-c",
@@ -173,9 +174,9 @@ def test_local_config_is_ignored_by_release_preflight(tmp_path: Path) -> None:
         capture_output=True,
         check=True,
     ).stdout.strip()
-    subprocess.run(["git", "-C", str(tmp_path), "update-ref", "HEAD", commit], check=True)
+    subprocess.run(["git", "-C", str(checkout), "update-ref", "HEAD", commit], check=True)
     status = subprocess.check_output(
-        ["git", "-C", str(tmp_path), "status", "--porcelain"], text=True
+        ["git", "-C", str(checkout), "status", "--porcelain"], text=True
     )
     assert status == ""
 
@@ -195,7 +196,7 @@ def test_local_config_is_ignored_by_release_preflight(tmp_path: Path) -> None:
             'source "$1"; cp_release_preflight "$2"',
             "test",
             str(ROOT / "scripts/azure-ops.d/lib.sh"),
-            str(tmp_path),
+            str(checkout),
         ],
         env=os.environ
         | {

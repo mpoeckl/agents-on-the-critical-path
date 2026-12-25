@@ -721,15 +721,12 @@ cp_release_default_version() {
 
 cp_release_preflight() {
   local root="$1" commit="$CP_SOURCE_COMMIT" repository_url="$CP_SOURCE_REPOSITORY"
-  local changes head refs remote_commit _remote_ref remote_match=false error_file attempt remaining
-  head="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
-  if [ "$commit" = "$head" ]; then
-    changes="$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null)" &&
-      [ -z "$changes" ] || {
-      echo "Source tree is not clean." >&2
-      return 3
-    }
-  fi
+  local changes refs remote_commit _remote_ref remote_match=false error_file attempt remaining
+  changes="$(git -C "$root" status --porcelain 2>/dev/null)" &&
+    [ -z "$changes" ] || {
+    echo "Source tree is not clean." >&2
+    return 3
+  }
   (( $(cp_remaining) > 0 )) || return 75
   error_file="$(mktemp)" || return 1
   for attempt in 1 2 3 4; do
