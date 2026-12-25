@@ -19,6 +19,9 @@ leaves behind.
 
 The [getting started guide](../docs/16-getting-started.md) gives the order in which to run the commands from an empty subscription.
 
+The workstation composites are `./deploy.sh up [--tier-b]`,
+`./deploy.sh verify <run> [--tier-b]` and `./deploy.sh down [--all]`.
+
 The workflow signs in to Azure with a GitHub OIDC token as federated credential.
 That assertion is valid for five minutes and the first access tokens for about an
 hour, so commands renew the sign-in between the polls of their waits and before

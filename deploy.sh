@@ -114,6 +114,7 @@ cp_command_start "$command_name" "$command_name ${*:-}"
 mkdir -p -- "$log_dir"
 log_file="$log_dir/$(date -u +%Y%m%dT%H%M%SZ)-$command_name.log"
 exec > >(tee -a "$log_file") 2>&1
+export CP_LOG_DIR="$log_dir"
 
 if [ -f "$config_path" ]; then
   line_number=0
@@ -151,6 +152,10 @@ for key in "${!command_config[@]}"; do
   printf -v "$key" '%s' "${command_config[$key]}"
   declare -gx "$key"
 done
+if [ -n "${CP_RELEASE_VERSION:-}" ]; then
+  CP_RELEASE_NUMBER="$CP_RELEASE_VERSION"
+  export CP_RELEASE_NUMBER
+fi
 
 if [ -n "${AZURE_SUBSCRIPTION_ID:-}" ]; then
   account_subscription="$(az account show --query id --output tsv --only-show-errors 2>/dev/null)" || {
@@ -189,7 +194,21 @@ fi
 
 export CP_ASSUME_YES="$assume_yes" CP_MASK_IDENTIFIERS="$mask_identifiers"
 if [ -f "$script_dir/$command_name.sh" ]; then
-  bash "$script_dir/$command_name.sh" "$@"
+  if command -v setsid >/dev/null 2>&1; then
+    CP_COMMAND_CHILD_GROUP=true
+    (trap - EXIT INT TERM; exec setsid bash "$script_dir/$command_name.sh" "$@") <&0 &
+  else
+    CP_COMMAND_CHILD_GROUP=false
+    (trap - EXIT INT TERM; exec bash "$script_dir/$command_name.sh" "$@") <&0 &
+  fi
+  CP_COMMAND_CHILD_PID=$!
+  if wait "$CP_COMMAND_CHILD_PID"; then
+    unset CP_COMMAND_CHILD_PID CP_COMMAND_CHILD_GROUP
+  else
+    status=$?
+    unset CP_COMMAND_CHILD_PID CP_COMMAND_CHILD_GROUP
+    exit "$status"
+  fi
 else
   printf 'Unknown command: %s\n' "$command_name" >&2
   exit 2

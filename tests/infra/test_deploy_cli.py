@@ -20,6 +20,10 @@ def cli_env(tmp_path: Path) -> dict[str, str]:
         """#!/bin/bash
 if [ "$1 $2" = "account show" ]; then
   printf '%s\\n' "${AZ_ACTIVE_SUBSCRIPTION:-active-subscription}"
+elif [ "$1 $2 $3" = "stack group list" ]; then
+  printf '%s\\n' "${AZ_STACKS_JSON:-[]}"
+elif [ "$1 $2" = "resource list" ]; then
+  printf '%s\\n' "${AZ_RESOURCES_JSON:-[]}"
 fi
 """,
         encoding="utf-8",
@@ -52,6 +56,49 @@ def run_deploy(
         check=False,
         timeout=10,
     )
+
+
+def install_step_fake(tmp_path: Path, env: dict[str, str]) -> Path:
+    calls = tmp_path / "steps.txt"
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text(
+        """#!/bin/bash
+if [[ "$1" == */up.sh || "$1" == */verify.sh || "$1" == */down.sh ]]; then
+  exec /bin/bash "$@"
+fi
+step="${1##*/}"
+step="${step%.sh}"
+printf '%s' "$step" >>"$CP_STEP_CALLS"
+shift
+printf '\\t%s' "$@" >>"$CP_STEP_CALLS"
+printf '\\n' >>"$CP_STEP_CALLS"
+if [ "$step" = "${CP_STEP_FAILURE:-}" ]; then
+  status="${CP_STEP_STATUS:-1}"
+  if [ "$status" != 75 ] || [ "$(grep -c "^$step" "$CP_STEP_CALLS")" -eq 1 ]; then
+    exit "$status"
+  fi
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    fake_bash.chmod(0o755)
+    env["CP_STEP_CALLS"] = str(calls)
+    env["CP_SOURCE_COMMIT"] = "a" * 40
+    env["CP_SOURCE_REPOSITORY"] = "https://example.org/owner/repository.git"
+    return calls
+
+
+def deployment_config(tmp_path: Path, *, run: str | None = None) -> Path:
+    config = tmp_path / "deploy.env"
+    config.write_text(
+        "AZURE_SUBSCRIPTION_ID=active-subscription\n"
+        "AZURE_LOCATION=eastus\n"
+        "AZURE_RESOURCE_GROUP=rg-test\n"
+        "CP_RELEASE_VERSION=release-1\n" + (f"\nCP_RUN_ID={run}\n" if run else ""),
+        encoding="utf-8",
+    )
+    return config
 
 
 def test_help_uses_command_file_reader_from_any_directory(tmp_path: Path) -> None:
@@ -193,3 +240,142 @@ def test_max_minutes_rejects_invalid_values(cli_env: dict[str, str]) -> None:
     result = run_deploy(["--max-minutes", "0", "status"], cli_env)
     assert result.returncode == 2
     assert "--max-minutes must be a positive integer" in result.stderr
+
+
+def test_up_uses_documented_order_and_prints_run_and_version(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    config = deployment_config(tmp_path)
+    result = run_deploy(["--config", str(config), "up"], cli_env)
+    assert result.returncode == 0, result.stdout
+    assert [line.split("\t", 1)[0] for line in calls.read_text().splitlines()] == [
+        "check",
+        "platform-up",
+        "mirror-images",
+        "registry-check",
+        "build-release",
+        "cloud-zone-up",
+        "cloud-smoke",
+        "site-up",
+    ]
+    assert "Run ID: r" in result.stdout
+    assert "Release version: release-1" in result.stdout
+
+
+def test_up_stops_at_first_failed_step(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    cli_env["CP_STEP_FAILURE"] = "mirror-images"
+    config = deployment_config(tmp_path)
+    result = run_deploy(["--config", str(config), "up"], cli_env)
+    assert result.returncode == 1
+    assert [line.split("\t", 1)[0] for line in calls.read_text().splitlines()] == [
+        "check",
+        "platform-up",
+        "mirror-images",
+    ]
+
+
+def test_up_retries_resumable_step_without_maximum_runtime(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    cli_env.update({"CP_STEP_FAILURE": "mirror-images", "CP_STEP_STATUS": "75"})
+    config = deployment_config(tmp_path)
+    result = run_deploy(["--config", str(config), "up"], cli_env)
+    assert result.returncode == 0, result.stdout
+    steps = [line.split("\t", 1)[0] for line in calls.read_text().splitlines()]
+    mirror_positions = [index for index, step in enumerate(steps) if step == "mirror-images"]
+    assert len(mirror_positions) == 2
+    assert steps[mirror_positions[1] + 1] == "registry-check"
+
+
+def test_up_adds_tier_b_chain_after_tier_a_site(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    config = deployment_config(tmp_path)
+    result = run_deploy(["--config", str(config), "up", "--tier-b"], cli_env)
+    assert result.returncode == 0, result.stdout
+    steps = [line.split("\t", 1)[0] for line in calls.read_text().splitlines()]
+    assert steps[-2:] == ["tier-b-up", "tier-b-site-up"]
+
+
+def test_verify_runs_documented_tier_a_and_tier_b_order(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    config = deployment_config(tmp_path)
+    result = run_deploy(["--config", str(config), "verify", "r123456", "--tier-b"], cli_env)
+    assert result.returncode == 0, result.stdout
+    assert [line.split("\t", 1)[0] for line in calls.read_text().splitlines()] == [
+        "tier-a-test",
+        "site-isolation-check",
+        "exchange-public-check",
+        "release-signature-check",
+        "release-admission-check",
+        "tier-a-e2e",
+        "telemetry-canary-check",
+        "link-loss-check",
+        "incident-drill",
+        "extension-versions",
+        "tier-b-e2e",
+        "tier-b-policy-check",
+        "tier-b-audit-diagnostics",
+    ]
+
+
+def test_verify_stops_at_first_failed_check(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    cli_env["CP_STEP_FAILURE"] = "release-signature-check"
+    config = deployment_config(tmp_path)
+    result = run_deploy(["--config", str(config), "verify", "r123456"], cli_env)
+    assert result.returncode == 1
+    assert [line.split("\t", 1)[0] for line in calls.read_text().splitlines()] == [
+        "tier-a-test",
+        "site-isolation-check",
+        "exchange-public-check",
+        "release-signature-check",
+    ]
+
+
+def test_down_removes_runs_and_stacks_in_dependency_order(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    config = deployment_config(tmp_path)
+    cli_env["AZ_STACKS_JSON"] = (
+        '[{"name":"cp-site-r123456","tags":{"run":"r123456"}},'
+        '{"name":"cp-tierb-r123456","tags":{}},'
+        '{"name":"cp-tierb-site-r123456","tags":{"run":"r123456"}}]'
+    )
+    result = run_deploy(["--config", str(config), "down", "--all"], cli_env)
+    assert result.returncode == 0, result.stdout
+    assert [line.split("\t", 1)[0] for line in calls.read_text().splitlines()] == [
+        "site-down",
+        "tier-b-down",
+        "cloud-zone-down",
+        "platform-down",
+        "status",
+        "sweep",
+        "soft-deleted",
+    ]
+    assert "Resource group rg-test is empty." in result.stdout
+
+
+def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    cli_env.update(
+        {
+            "CP_STEP_FAILURE": "tier-b-down",
+            "AZ_STACKS_JSON": (
+                '[{"name":"cp-site-r123456","tags":{"run":"r123456"}},'
+                '{"name":"cp-tierb-r123456","tags":{}}]'
+            ),
+        }
+    )
+    config = deployment_config(tmp_path)
+    result = run_deploy(["--config", str(config), "down"], cli_env)
+    assert result.returncode == 1
+    assert [line.split("\t", 1)[0] for line in calls.read_text().splitlines()] == [
+        "site-down",
+        "tier-b-down",
+    ]
