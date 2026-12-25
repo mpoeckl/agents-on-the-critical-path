@@ -91,8 +91,8 @@ exit 0
         '  rev-parse) printf "%s\\n" "$CP_SOURCE_COMMIT" ;;\n'
         '  status) printf "%s" "${CP_FAKE_SOURCE_CHANGES:-}" ;;\n'
         '  ls-remote) printf "%s\\trefs/heads/main\\n" "$CP_SOURCE_COMMIT" ;;\n'
-        '  *) exit 1 ;;\n'
-        'esac\n',
+        "  *) exit 1 ;;\n"
+        "esac\n",
         encoding="utf-8",
     )
     fake_git.chmod(0o755)
@@ -109,6 +109,67 @@ def test_up_refuses_dirty_source_before_any_step(tmp_path: Path, cli_env: dict[s
     assert result.returncode == 3
     assert "Source tree is not clean." in result.stdout
     assert not calls.exists()
+
+
+def test_local_config_is_ignored_by_release_preflight(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text((ROOT / ".gitignore").read_text(), encoding="utf-8")
+    (tmp_path / "deploy.env").write_text("AZURE_RESOURCE_GROUP=rg-test\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", ".gitignore"], check=True)
+    tree = subprocess.check_output(["git", "-C", str(tmp_path), "write-tree"], text=True).strip()
+    commit = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(tmp_path),
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit-tree",
+            tree,
+        ],
+        input="fixture\n",
+        text=True,
+        capture_output=True,
+        check=True,
+    ).stdout.strip()
+    subprocess.run(["git", "-C", str(tmp_path), "update-ref", "HEAD", commit], check=True)
+    status = subprocess.check_output(
+        ["git", "-C", str(tmp_path), "status", "--porcelain"], text=True
+    )
+    assert status == ""
+
+    fake_git = tmp_path / "git"
+    real_git = subprocess.check_output(["which", "git"], text=True).strip()
+    fake_git.write_text(
+        "#!/bin/bash\n"
+        'if [ "$1" = ls-remote ]; then printf "%s\\trefs/heads/main\\n" "$CP_SOURCE_COMMIT";\n'
+        'else exec "$REAL_GIT" "$@"; fi\n',
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o755)
+    result = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            'source "$1"; cp_release_preflight "$2"',
+            "test",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            str(tmp_path),
+        ],
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "REAL_GIT": real_git,
+            "CP_SOURCE_COMMIT": commit,
+            "CP_SOURCE_REPOSITORY": "https://example.org/team/project.git",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def deployment_config(tmp_path: Path, *, run: str | None = None) -> Path:
