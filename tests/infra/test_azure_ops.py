@@ -746,7 +746,15 @@ def run_azure(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[
 def test_help_lists_command_file_usage(fake_az: tuple[dict[str, str], Path]) -> None:
     output = run_azure("/azure help", fake_az[0]).stdout
     assert "Deployment, test and removal" in output
-    assert "`/azure status`" in output
+    for path in sorted((ROOT / "scripts/azure-ops.d").glob("*.sh")):
+        if path.name.startswith("_") or path.name == "lib.sh":
+            continue
+        usage = next(
+            line.removeprefix("# Usage: ")
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("# Usage: ")
+        )
+        assert f"`{usage}`" in output
 
 
 @pytest.mark.parametrize("word", ["missing", "bad/name", "..", "unknown-command"])
