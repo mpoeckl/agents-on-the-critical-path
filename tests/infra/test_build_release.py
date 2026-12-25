@@ -1630,6 +1630,7 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
         "AZURE_SUBSCRIPTION_ID": "test",
         "AZURE_RESOURCE_GROUP": "rg-platform",
         "AZURE_LOCATION": "swedencentral",
+        "CP_LOG_DIR": str(tmp_path / "logs"),
         "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
         "CP_WAIT_INTERVAL": "0",
         "FAKE_SOURCE_COMMIT": COMMIT,

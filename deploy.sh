@@ -142,7 +142,7 @@ transcript() {
     if [ "$output" = markdown ] && [ "${CP_TRANSCRIPT_STDERR:-false}" != true ]; then
       printf '%s\n' '````'
     fi
-  } | tee -a "$log_file"
+  } | tee -p -a "$log_file"
 }
 exec > >(transcript) 2> >(CP_TRANSCRIPT_STDERR=true transcript >&2)
 export CP_LOG_DIR="$log_dir"
