@@ -12,8 +12,13 @@ cp_az() {
 }
 
 main() {
+  local json_output=false
+  if [ "$#" -eq 1 ] && [ "$1" = "--json" ]; then
+    json_output=true
+    set --
+  fi
   if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "purge" ]; }; then
-    cp_fail "Usage: /azure soft-deleted [purge]"
+    cp_fail "Usage: ./deploy.sh info soft-deleted [purge]"
   fi
   cp_init
   cp_deadline 30 || return 1
@@ -83,6 +88,10 @@ main() {
 
   rows="$(jq -r '.[] | [.name, .type, .deletionDate, .scheduledPurgeDate] | @tsv' \
     <<<"$resources")" || cp_fail "Could not format soft-deleted resource results."
+  if [ "$json_output" = true ]; then
+    printf '%s\n' "$resources"
+    return 0
+  fi
   if [ "$#" -eq 0 ]; then
     printf '%s\n' "$rows" | cp_table "Name" "Type" "Deletion date" "Scheduled purge date"
     return 0

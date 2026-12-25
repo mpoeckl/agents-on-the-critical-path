@@ -205,6 +205,14 @@ fi
 [ -n "${AZURE_RESOURCE_GROUP:-}" ] || { printf 'AZURE_RESOURCE_GROUP is required.\n' >&2; exit 2; }
 
 cd "$root"
+if [ "$command_name" = up ] || [ "$command_name" = check ]; then
+  CP_NEW_GENERATION="$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ "$CP_NEW_GENERATION" =~ ^[0-9a-f]{6}$ ]] || {
+    printf 'Could not create a deployment generation.\n' >&2
+    exit 3
+  }
+  export CP_NEW_GENERATION
+fi
 
 case "$command_name" in
   help|check|info|whoami|quota|skus|models|rg|deployments|providers|setup-check|status|cloud-events|cloud-provision-logs|extension-versions|file-digests|flow-diagnostics|image-digests|partner-path-logs|site-diagnostics|site-flow-state|tier-b-audit-diagnostics|tier-b-site-diagnostics|vm-image-versions|model-digests|model-profile-tests|evaluate-agents|model-trial|platform-whatif|site-whatif)

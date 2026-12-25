@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import runpy
 import signal
 import subprocess
 import time
@@ -66,6 +68,9 @@ def install_step_fake(tmp_path: Path, env: dict[str, str]) -> Path:
         """#!/bin/bash
 if [[ "$1" == */up.sh || "$1" == */verify.sh || "$1" == */down.sh ]]; then
   exec /bin/bash "$@"
+fi
+if [ -n "${CP_GENERATION_CALLS:-}" ]; then
+  printf '%s\\n' "$CP_NEW_GENERATION" >>"$CP_GENERATION_CALLS"
 fi
 step="${1##*/}"
 step="${step%.sh}"
@@ -513,30 +518,66 @@ def test_info_runs_existing_read_only_builtin(
     ]
 
 
-def test_check_rejects_soft_deleted_name_conflicts(
-    tmp_path: Path, cli_env: dict[str, str]
-) -> None:
-    fake_bash = tmp_path / "bash"
-    fake_bash.write_text(
+def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    group_id = "/subscriptions/active-subscription/resourceGroups/rg-test"
+    planned_suffix = runpy.run_path(str(ROOT / "scripts/azure-ops.d/_planned_resource_names.py"))[
+        "_unique_string"
+    ](group_id, "platform", "g123abc")[:8]
+    expected_name = f"kv-cp-{planned_suffix}"
+    az = tmp_path / "az"
+    az.write_text(
         "#!/bin/bash\n"
-        'case "$1" in\n'
-        '  */check.sh) exec /bin/bash "$@" ;;\n'
-        '  */bootstrap-test-subscription.sh) exit 0 ;;\n'
-        '  */soft-deleted.sh) echo "kv-cp-platform | Key Vault | deleted | pending"; exit 0 ;;\n'
-        '  *) exec /bin/bash "$@" ;;\n'
+        'case "$*" in\n'
+        '  "account show --query id"*) echo active-subscription ;;\n'
+        '  "version --output json") echo \'{"azure-cli":"2.70.0"}\' ;;\n'
+        '  "group show --name"*) echo "$AZ_GROUP_ID" ;;\n'
+        '  "stack group show"*) echo g123abc ;;\n'
+        '  "keyvault list-deleted"*) printf "%s\\n" "$AZ_DELETED_KV" ;;\n'
+        '  "cognitiveservices account list-deleted"*) echo "[]" ;;\n'
+        '  "apim deletedservice list"*) echo "[]" ;;\n'
+        '  *) echo "[]" ;;\n'
         "esac\n",
         encoding="utf-8",
     )
+    az.chmod(0o755)
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text(
+        "#!/bin/bash\n"
+        '[[ "$1" == */bootstrap-test-subscription.sh ]] && exit 0\n'
+        'exec /bin/bash "$@"\n',
+        encoding="utf-8",
+    )
     fake_bash.chmod(0o755)
+    cli_env.update(
+        {
+            "AZ_GROUP_ID": group_id,
+            "AZ_DELETED_KV": json.dumps(
+                [{"name": expected_name, "location": "eastus", "deletionDate": "yesterday"}]
+            ),
+        }
+    )
+    cli_env["PATH"] = f"{tmp_path}:{cli_env['PATH']}"
     result = run_deploy(["--config", str(deployment_config(tmp_path)), "check"], cli_env)
     assert result.returncode == 3
-    assert "Potential soft-deleted resource name conflict" in result.stdout
+    assert f"Soft-deleted Key Vault resource {expected_name} conflicts" in result.stdout
+
+    cli_env["AZ_DELETED_KV"] = json.dumps(
+        [{"name": "kv-cp-not-planned", "location": "eastus", "deletionDate": "yesterday"}]
+    )
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "check"], cli_env)
+    assert result.returncode == 0, result.stdout
+    assert (
+        "Soft-deleted Key Vault resource kv-cp-not-planned is not a planned name conflict"
+        in result.stdout
+    )
 
 
 def test_up_uses_documented_order_and_prints_run_and_version(
     tmp_path: Path, cli_env: dict[str, str]
 ) -> None:
     calls = install_step_fake(tmp_path, cli_env)
+    generation_calls = tmp_path / "generations.txt"
+    cli_env["CP_GENERATION_CALLS"] = str(generation_calls)
     config = deployment_config(tmp_path)
     result = run_deploy(["--config", str(config), "up"], cli_env)
     assert result.returncode == 0, result.stdout
@@ -550,6 +591,7 @@ def test_up_uses_documented_order_and_prints_run_and_version(
         "cloud-smoke",
         "site-up",
     ]
+    assert len(set(generation_calls.read_text().splitlines())) == 1
     assert "Run ID: r" in result.stdout
     assert "Release version: release-1" in result.stdout
 
