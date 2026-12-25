@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -459,6 +460,92 @@ def test_no_federation_prepares_resources_without_github(environment: dict[str, 
     assert not any(call[:2] == ["identity", "create"] for call in calls)
     assert not any(call[:3] == ["identity", "federated-credential", "create"] for call in calls)
     assert not any(call[:2] == ["role", "assignment"] and call[2:3] == ["create"] for call in calls)
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
+def test_no_federation_check_does_not_call_github(environment: dict[str, str]) -> None:
+    setup = _run(environment, "--no-federation")
+    assert setup.returncode == 0, _output(setup)
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 0, _output(result)
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
+def _run_cli_step(environment: dict[str, str], step: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["/bin/bash", str(ROOT / f"scripts/azure-ops.d/{step}.sh")],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+        env=environment
+        | {
+            "AZURE_SUBSCRIPTION_ID": SUBSCRIPTION,
+            "AZURE_RESOURCE_GROUP": RESOURCE_GROUP,
+            "AZURE_LOCATION": "swedencentral",
+        },
+        cwd=ROOT,
+    )
+
+
+def test_prepare_and_check_use_no_federation(environment: dict[str, str]) -> None:
+    prepare = _run_cli_step(environment, "prepare")
+    assert prepare.returncode == 0, _output(prepare)
+    before_check = len(_calls(environment, "az"))
+    check = _run_cli_step(environment, "check")
+    assert check.returncode == 0, _output(check)
+    assert not _mutations(_calls(environment, "az")[before_check:])
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+    assert not any(call[:2] == ["identity", "create"] for call in _calls(environment, "az"))
+
+
+def test_check_refuses_unregistered_provider(environment: dict[str, str]) -> None:
+    assert _run_cli_step(environment, "prepare").returncode == 0
+    state_path = Path(environment["FAKE_STATE"])
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["providers"] = []
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    result = _run_cli_step(environment, "check")
+    assert result.returncode == 3, _output(result)
+    assert "NotRegistered" in _output(result)
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        {"owner": False},
+        {"quota_gap": True},
+        {"restrictions": [{"type": "Location", "reasonCode": "NotAvailableForSubscription"}]},
+    ],
+)
+def test_check_refuses_permission_quota_and_region_gaps(
+    environment: dict[str, str], gap: dict[str, object]
+) -> None:
+    assert _run_cli_step(environment, "prepare").returncode == 0
+    _update_state(environment, **gap)
+    result = _run_cli_step(environment, "check")
+    assert result.returncode == 3, _output(result)
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
+def test_check_refuses_missing_tool(environment: dict[str, str], tmp_path: Path) -> None:
+    fake_bin = tmp_path / "limited-bin"
+    fake_bin.mkdir()
+    for name in ("bash", "date", "dirname", "sed", "jq", "python3"):
+        executable = shutil.which(name)
+        assert executable
+        (fake_bin / name).symlink_to(executable)
+    (fake_bin / "az").symlink_to(tmp_path / "az")
+    environment["PATH"] = str(fake_bin)
+    result = _run_cli_step(environment, "check")
+    assert result.returncode == 3, _output(result)
+    assert "Tool git: missing" in _output(result)
     assert not _calls(environment, "gh")
     assert not _calls(environment, "curl")
 
