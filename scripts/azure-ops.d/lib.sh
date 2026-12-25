@@ -992,7 +992,10 @@ cp_wait_progress() {
       rm -rf -- "$directory"
       return 75
     fi
-    if (( SECONDS - last_progress >= stall )); then
+    if [ "$CP_WAIT_ACTIVE" = true ]; then
+      last_progress=$SECONDS
+      signal="operation running"
+    elif (( SECONDS - last_progress >= stall )); then
       printf '%s: stalled (last signal: %s, age %ss).\n' \
         "$description" "$signal" "$((SECONDS - last_progress))" >&2
       if [ -n "$last_error" ]; then

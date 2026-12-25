@@ -1132,7 +1132,7 @@ az() {{
       ;;
   esac
 }}
-CP_STACK_NO_WAIT=true CP_STALL_SECONDS=3 CP_WAIT_INTERVAL=1 \
+CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
   cp_stack_up cp-platform rg main.bicep '{params}' DenyDelete
 """
     result = subprocess.run(
@@ -1390,7 +1390,7 @@ az() {{
     "deployment operation group") echo '[{{"properties":{{"provisioningState":"Running"}}}}]' ;;
   esac
 }}
-CP_STALL_SECONDS=3 CP_WAIT_INTERVAL=1 cp_stack_settle cp-platform rg
+CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 cp_stack_settle cp-platform rg
 """
     result = subprocess.run(
         ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=10
