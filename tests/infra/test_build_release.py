@@ -1430,6 +1430,9 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
             from pathlib import Path
 
             args = sys.argv[1:]
+            if args[:2] == ["account", "show"]:
+                print(os.environ["AZURE_SUBSCRIPTION_ID"])
+                raise SystemExit(0)
             with Path(os.environ["AZ_COMMAND_LOG"]).open("a", encoding="utf-8") as log:
                 log.write(json.dumps(args) + "\\n")
             if args[:3] == ["stack", "group", "show"]:
@@ -1624,6 +1627,7 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")} | {
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "AZ_COMMAND_LOG": str(log),
+        "AZURE_SUBSCRIPTION_ID": "test",
         "AZURE_RESOURCE_GROUP": "rg-platform",
         "AZURE_LOCATION": "swedencentral",
         "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
@@ -2458,7 +2462,7 @@ def test_build_release_dispatcher_rejects_invalid_version(
 ) -> None:
     build_command_environment["CP_RELEASE_NUMBER"] = ".invalid"
     result = subprocess.run(  # noqa: S603
-        [require_tool("bash"), str(ROOT / "scripts/azure-ops.sh"), "/azure build-release"],
+        [require_tool("bash"), str(ROOT / "deploy.sh"), "build-release"],
         capture_output=True,
         check=False,
         text=True,
@@ -2477,7 +2481,7 @@ def test_build_release_dispatcher_rejects_invalid_repository(
 ) -> None:
     build_command_environment["CP_SOURCE_REPOSITORY"] = "team/project"
     result = subprocess.run(  # noqa: S603
-        [require_tool("bash"), str(ROOT / "scripts/azure-ops.sh"), "/azure build-release"],
+        [require_tool("bash"), str(ROOT / "deploy.sh"), "build-release"],
         capture_output=True,
         check=False,
         text=True,
@@ -2574,7 +2578,7 @@ def test_build_release_source_preflight_with_git_repository(
     environment.pop("CP_RELEASE_NUMBER")
     environment["CP_MAX_MINUTES"] = "0"
     interrupted = subprocess.run(  # noqa: S603
-        [require_tool("bash"), str(ROOT / "scripts/azure-ops.sh"), "/azure build-release"],
+        [require_tool("bash"), str(ROOT / "deploy.sh"), "build-release"],
         capture_output=True,
         check=False,
         text=True,
@@ -2649,17 +2653,29 @@ def test_build_release_resume_preserves_derived_version(
 ) -> None:
     environment = build_command_environment
     environment.pop("CP_RELEASE_NUMBER")
-    environment["CP_MAX_MINUTES"] = "0"
+    environment["CP_MAX_MINUTES"] = "1"
     fake_bin = Path(environment["PATH"].split(os.pathsep)[0])
     real_date = require_tool("date")
     _write_executable(
         fake_bin / "date",
-        f'#!/bin/sh\nif [ "$1" = -u ]; then echo 202612231234; else exec "{real_date}" "$@"; fi\n',
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "if sys.argv[1:] == ['+%s']:\n"
+        "    counter = Path(os.environ['DATE_CALLS'])\n"
+        "    calls = int(counter.read_text()) + 1 if counter.exists() else 1\n"
+        "    counter.write_text(str(calls))\n"
+        "    print(200 if calls >= 5 else 100)\n"
+        "elif sys.argv[1:] == ['-u', '+%Y%m%d%H%M']:\n"
+        "    print('202612231234')\n"
+        "else:\n"
+        f"    os.execv({real_date!r}, [{real_date!r}, *sys.argv[1:]])\n",
     )
+    environment["DATE_CALLS"] = str(fake_bin / "date-calls")
     bash = require_tool("bash")
-    dispatcher = ROOT / "scripts/azure-ops.sh"
+    dispatcher = ROOT / "deploy.sh"
     result = subprocess.run(  # noqa: S603
-        [bash, str(dispatcher), "/azure build-release"],
+        [bash, str(dispatcher), "build-release"],
         capture_output=True,
         check=False,
         text=True,
@@ -2668,11 +2684,11 @@ def test_build_release_resume_preserves_derived_version(
     )
     version = "0123456-202612231234"
     assert result.returncode == 75, result.stdout + result.stderr
+    assert 'RESULT command=build-release status=incomplete exit=75 resume="build-release"' in (
+        result.stdout
+    )
+    assert f"Version: {version}" in result.stdout
     repository = "https://example.org/team/project.git"
-    assert (
-        f'resume="CP_RELEASE_NUMBER={version} CP_SOURCE_COMMIT={COMMIT} '
-        f'CP_SOURCE_REPOSITORY={repository} build-release"'
-    ) in result.stdout
     environment.pop("CP_MAX_MINUTES")
     environment["CP_RELEASE_NUMBER"] = version
     environment["CP_SOURCE_COMMIT"] = COMMIT

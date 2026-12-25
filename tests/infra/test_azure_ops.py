@@ -523,13 +523,27 @@ def test_invalid_release_version_fails_preflight_before_azure(tmp_path: Path, co
     az_log = tmp_path / "az.log"
     fake_az = tmp_path / "az"
     fake_az.write_text(
-        '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >>"$AZ_LOG"\n',
+        "#!/usr/bin/env bash\n"
+        'if [[ "$*" == "account show --query id --output tsv --only-show-errors" ]]; then\n'
+        '  printf "%s\\n" active-subscription\n'
+        "else\n"
+        '  printf \'%s\\n\' "$*" >>"$AZ_LOG"\n'
+        "fi\n",
         encoding="utf-8",
     )
     fake_az.chmod(0o755)
     result = subprocess.run(
-        ["bash", str(DISPATCHER), "--subscription", "active-subscription",
-         "--location", "swedencentral", "--resource-group", "rg-test", *shlex.split(command)],
+        [
+            "bash",
+            str(DISPATCHER),
+            "--subscription",
+            "active-subscription",
+            "--location",
+            "swedencentral",
+            "--resource-group",
+            "rg-test",
+            *shlex.split(command),
+        ],
         env=os.environ
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
