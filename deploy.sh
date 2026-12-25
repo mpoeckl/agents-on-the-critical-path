@@ -114,7 +114,19 @@ fi
 
 mkdir -p -- "$log_dir"
 log_file="$log_dir/$(date -u +%Y%m%dT%H%M%SZ)-$command_name.log"
-exec > >(trap '' INT TERM; exec tee -a "$log_file") 2>&1
+transcript() {
+  trap '' INT TERM
+  {
+    if [ "$output" = markdown ]; then printf '%s\n' '````text'; fi
+    if [ "$mask_identifiers" = true ]; then
+      CP_MASK_IDENTIFIERS=true cp_sanitise
+    else
+      cat
+    fi
+    if [ "$output" = markdown ]; then printf '%s\n' '````'; fi
+  } | tee -a "$log_file"
+}
+exec > >(transcript) 2>&1
 export CP_LOG_DIR="$log_dir"
 
 if [ -f "$config_path" ]; then

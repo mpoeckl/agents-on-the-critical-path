@@ -371,6 +371,31 @@ def test_unknown_option_emits_result(cli_env: dict[str, str]) -> None:
     assert result.stdout.splitlines()[-1] == "RESULT command=command status=usage exit=2"
 
 
+@pytest.mark.parametrize("mask", [True, False])
+@pytest.mark.parametrize("output_format", ["text", "markdown"])
+def test_output_masks_identifiers_and_wraps_markdown(
+    tmp_path: Path, cli_env: dict[str, str], mask: bool, output_format: str
+) -> None:
+    identifier = "12345678-9abc-4def-8123-456789abcdef"
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text(f"#!/bin/bash\nprintf '%s\\n' '{identifier}'\n", encoding="utf-8")
+    fake_bash.chmod(0o755)
+    options = ["--config", str(deployment_config(tmp_path)), "--output", output_format]
+    if not mask:
+        options.append("--no-mask")
+    result = run_deploy([*options, "status"], cli_env)
+    assert result.returncode == 0, result.stdout
+    assert ("<id>" if mask else identifier) in result.stdout
+    assert (identifier in result.stdout) is not mask
+    if output_format == "markdown":
+        assert result.stdout.startswith("````text\n")
+        assert result.stdout.endswith("````\n")
+    else:
+        assert not result.stdout.startswith("````")
+    log = next((tmp_path / "logs").glob("*-status.log")).read_text()
+    assert log == result.stdout
+
+
 def test_help_after_options_needs_no_configuration(cli_env: dict[str, str]) -> None:
     result = run_deploy(["--yes", "help", "site-isolation-check"], cli_env)
     assert result.returncode == 0
