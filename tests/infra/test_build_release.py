@@ -2684,11 +2684,12 @@ def test_build_release_resume_preserves_derived_version(
     )
     version = "0123456-202612231234"
     assert result.returncode == 75, result.stdout + result.stderr
-    assert 'RESULT command=build-release status=incomplete exit=75 resume="build-release"' in (
-        result.stdout
-    )
-    assert f"Version: {version}" in result.stdout
     repository = "https://example.org/team/project.git"
+    assert (
+        f"RESULT command=build-release status=incomplete exit=75 "
+        f'resume="CP_RELEASE_NUMBER={version} CP_SOURCE_COMMIT={COMMIT} '
+        f'CP_SOURCE_REPOSITORY={repository} build-release"'
+    ) in result.stdout
     environment.pop("CP_MAX_MINUTES")
     environment["CP_RELEASE_NUMBER"] = version
     environment["CP_SOURCE_COMMIT"] = COMMIT

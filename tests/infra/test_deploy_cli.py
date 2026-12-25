@@ -116,7 +116,7 @@ def test_up_refuses_dirty_source_before_any_step(tmp_path: Path, cli_env: dict[s
     cli_env["CP_FAKE_SOURCE_CHANGES"] = " M tracked.txt\n"
     result = run_deploy(["--config", str(deployment_config(tmp_path)), "up"], cli_env)
     assert result.returncode == 3
-    assert "Source tree is not clean." in result.stdout
+    assert "Source tree is not clean." in result.stderr
     assert not calls.exists()
 
 
@@ -366,7 +366,7 @@ def test_unknown_config_key_is_rejected_without_sourcing(
     config.write_text(f"UNKNOWN_KEY=$(touch {marker})\n", encoding="utf-8")
     result = run_deploy(["--config", str(config), "status"], cli_env)
     assert result.returncode == 2
-    assert "Unknown configuration key" in result.stdout
+    assert "Unknown configuration key" in result.stderr
     assert not marker.exists()
 
 
@@ -382,7 +382,7 @@ def test_subscription_mismatch_is_preflight_failure(
     )
     result = run_deploy(["--config", str(config), "status"], cli_env)
     assert result.returncode == 3
-    assert "does not match" in result.stdout
+    assert "does not match" in result.stderr
 
 
 def test_mutating_command_refuses_held_resource_group_lock(
@@ -426,7 +426,7 @@ def test_mutating_command_refuses_held_resource_group_lock(
         holder.terminate()
         holder.wait(timeout=5)
     assert result.returncode == 3
-    assert "holds the lock for resource group rg-test" in result.stdout
+    assert "holds the lock for resource group rg-test" in result.stderr
     assert read_only.returncode == 0, read_only.stdout
     assert lock.read_text() == "held-group\n"
 
@@ -441,7 +441,7 @@ def test_max_minutes_rejects_invalid_values(cli_env: dict[str, str]) -> None:
 def test_unknown_option_emits_result(cli_env: dict[str, str]) -> None:
     result = run_deploy(["--unexpected"], cli_env)
     assert result.returncode == 2
-    assert result.stdout.splitlines()[-1] == "RESULT command=command status=usage exit=2"
+    assert result.stdout.splitlines()[-1] == "RESULT command=deploy status=usage exit=2"
 
 
 @pytest.mark.parametrize("mask", [True, False])
@@ -477,8 +477,9 @@ def test_help_after_options_needs_no_configuration(cli_env: dict[str, str]) -> N
 
 
 def test_help_honours_markdown_output(tmp_path: Path, cli_env: dict[str, str]) -> None:
-    result = run_deploy(["--output", "markdown", "help", "up"], cli_env)
+    result = run_deploy(["--output", "markdown", "help"], cli_env)
     assert result.returncode == 0
+    assert "--max-minutes <positive minutes>" in result.stdout
     assert result.stdout.startswith("````text\n")
     assert "RESULT command=help status=ok exit=0\n````\n" in result.stdout
     assert next((tmp_path / "logs").glob("*-help.log")).read_text() == result.stdout

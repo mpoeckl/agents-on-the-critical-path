@@ -75,7 +75,7 @@ def test_command_stop_grace_rejects_invalid_override(tmp_path: Path) -> None:
     )
     assert result.returncode == 2
     assert "Invalid CP_STOP_GRACE_SECONDS." in result.stderr
-    assert _result_lines(result.stdout) == ["RESULT command=command status=usage exit=2"]
+    assert _result_lines(result.stdout) == ["RESULT command=tier-a-run status=usage exit=2"]
     assert not called.exists()
 
 
@@ -136,7 +136,7 @@ def test_dispatcher_rejects_multiple_cloud_zone_arguments(tmp_path: Path) -> Non
         timeout=5,
     )
     assert result.returncode == 2
-    assert "Usage: cloud-zone-up [<release version>]" in result.stdout + result.stderr
+    assert "Usage: cloud-zone-up [<release version>]" in result.stderr
     assert _result_lines(result.stdout) == ["RESULT command=cloud-zone-up status=usage exit=2"]
     assert not called.exists()
 
@@ -230,6 +230,7 @@ def test_dispatcher_honours_stop_grace(
             "AZURE_LOCATION": "swedencentral",
             "AZURE_RESOURCE_GROUP": "rg-test",
             "CP_LOG_DIR": str(tmp_path / "logs"),
+            **({"CP_RUN_ID": "r123abc"} if command == "tier-a-run" else {}),
         },
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -247,6 +248,8 @@ def test_dispatcher_honours_stop_grace(
         stdout, stderr = process.communicate(timeout=6)
         assert process.returncode == 75, stderr
         resume = f"{command} 0123456-42"
+        if command == "tier-a-run":
+            resume = f"CP_RUN_ID=r123abc {resume}"
         assert _result_lines(stdout) == [
             f'RESULT command={command} status=incomplete exit=75 resume="{resume}"'
         ]
@@ -426,7 +429,7 @@ def test_expired_maximum_survives_caller_error(tmp_path: Path) -> None:
             "-c",
             f'source "{LIBRARY}"; cp_command_start example example; az account show || exit 1',
         ],
-        env=env,
+        env=env | {"CP_MAX_MINUTES": "0"},
         capture_output=True,
         text=True,
         check=False,

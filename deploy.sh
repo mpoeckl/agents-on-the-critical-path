@@ -10,7 +10,7 @@ usage() {
   printf 'Usage: ./deploy.sh [options] <command> [arguments]\n'
   printf 'Options: --subscription <id> --location <region> --resource-group <name>\n'
   printf '         --config <path> --output text|markdown --log-dir <path>\n'
-  printf '         --max-minutes <n> --yes --no-mask\n'
+  printf '         --max-minutes <positive minutes> --yes --no-mask\n'
 }
 
 help() {
@@ -55,7 +55,21 @@ help() {
   printf '  prepare, check, up [--tier-b], verify <run>, down [--all [--purge]]\n'
 }
 
-cp_command_start command "${*:-}"
+result_command=deploy
+remaining_args=("$@")
+while [ "${#remaining_args[@]}" -gt 0 ]; do
+  case "${remaining_args[0]}" in
+    --subscription|--location|--resource-group|--config|--output|--log-dir|--max-minutes)
+      [ "${#remaining_args[@]}" -ge 2 ] || break
+      remaining_args=("${remaining_args[@]:2}")
+      ;;
+    --yes|--no-mask) remaining_args=("${remaining_args[@]:1}") ;;
+    --*) break ;;
+    *) result_command="${remaining_args[0]}"; break ;;
+  esac
+done
+cp_command_start "$result_command" "${*:-}"
+CP_COMMAND_RESULT_COMMAND="$result_command"
 
 command_name=""
 config_path="${CP_CONFIG:-$root/deploy.env}"
@@ -69,6 +83,10 @@ declare -A command_config=()
 allowed_keys=" AZURE_SUBSCRIPTION_ID AZURE_LOCATION AZURE_RESOURCE_GROUP TIER_B_INSTANCE_REGION TIER_B_VM_SIZE CP_DEPLOYER_OBJECT_ID CP_STALL_SECONDS CP_IMAGE_STALL_SECONDS CP_VM_RUN_COMMAND_STALL_SECONDS CP_NOTIFICATION_STALL_SECONDS CP_PROVISIONING_STALL_SECONDS CP_RELEASE_VERSION "
 
 usage_error() {
+  if [ -n "$command_name" ]; then
+    CP_COMMAND_RESULT_COMMAND="${command_name//[^A-Za-z0-9_.-]/}"
+    [ -n "$CP_COMMAND_RESULT_COMMAND" ] || CP_COMMAND_RESULT_COMMAND=deploy
+  fi
   printf '%s\n' "$1" >&2
   usage >&2
   exit 2
@@ -100,6 +118,7 @@ done
 [ -n "$command_name" ] || usage_error "A command is required."
 [[ "$command_name" =~ ^[a-z][a-z0-9-]*$ ]] || usage_error "Invalid command name."
 CP_COMMAND_RESULT_COMMAND="$command_name"
+export CP_COMMAND_RESULT_COMMAND
 case "$output" in text|markdown) ;; *) usage_error "--output must be text or markdown." ;; esac
 if [ -n "$max_minutes" ]; then
   [[ "$max_minutes" =~ ^[1-9][0-9]{0,5}$ ]] || usage_error "--max-minutes must be a positive integer."
@@ -112,16 +131,20 @@ log_file="$log_dir/$(date -u +%Y%m%dT%H%M%SZ)-$command_name.log"
 transcript() {
   trap '' INT TERM
   {
-    if [ "$output" = markdown ]; then printf '%s\n' '````text'; fi
+    if [ "$output" = markdown ] && [ "${CP_TRANSCRIPT_STDERR:-false}" != true ]; then
+      printf '%s\n' '````text'
+    fi
     if [ "$mask_identifiers" = true ]; then
       CP_MASK_IDENTIFIERS=true cp_sanitise
     else
       cat
     fi
-    if [ "$output" = markdown ]; then printf '%s\n' '````'; fi
+    if [ "$output" = markdown ] && [ "${CP_TRANSCRIPT_STDERR:-false}" != true ]; then
+      printf '%s\n' '````'
+    fi
   } | tee -a "$log_file"
 }
-exec > >(transcript) 2>&1
+exec > >(transcript) 2> >(CP_TRANSCRIPT_STDERR=true transcript >&2)
 export CP_LOG_DIR="$log_dir"
 
 if [ "$command_name" = help ]; then
@@ -169,6 +192,23 @@ if [ -n "${CP_RELEASE_VERSION:-}" ]; then
   CP_RELEASE_NUMBER="$CP_RELEASE_VERSION"
   export CP_RELEASE_NUMBER
 fi
+
+case "$command_name" in
+  build-release)
+    cp_release_source "$root" || exit $?
+    CP_RELEASE_NUMBER="$(cp_release_default_version)" || exit $?
+    export CP_RELEASE_NUMBER
+    CP_COMMAND_RESULT_RESUME="CP_RELEASE_NUMBER=$CP_RELEASE_NUMBER CP_SOURCE_COMMIT=$CP_SOURCE_COMMIT CP_SOURCE_REPOSITORY=$CP_SOURCE_REPOSITORY build-release"
+    ;;
+  tier-a-run)
+    CP_RUN_ID="${CP_RUN_ID:-$(cp_new_run_id)}"
+    export CP_RUN_ID
+    CP_COMMAND_RESULT_RESUME="CP_RUN_ID=$CP_RUN_ID tier-a-run ${1:-}"
+    ;;
+  *)
+    CP_COMMAND_RESULT_RESUME="$command_name ${*:-}"
+    ;;
+esac
 
 if [ -n "${AZURE_SUBSCRIPTION_ID:-}" ]; then
   if ! account_subscription="$(az account show --query id --output tsv --only-show-errors 2>/dev/null)"; then

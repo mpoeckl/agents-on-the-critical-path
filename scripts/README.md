@@ -64,6 +64,8 @@ increasing progress percentage or downloaded size and treats 1800 seconds withou
 progress as stalled; `CP_IMAGE_STALL_SECONDS` overrides that limit. An optional
 maximum run time can end a wait before its stall limit. At that limit, a resumable
 command exits 75 and prints its continuation in the `RESULT` line.
+`./deploy.sh --max-minutes` accepts a positive number of minutes; zero is invalid
+and exits with a usage error rather than disabling the limit.
 
 In the site stack apply and resume waits, a non-final resource operation in the
 deployment or its nested deployments counts as activity even if its state does
