@@ -1019,7 +1019,7 @@ def test_cloud_zone_up_preserves_stall_exit_status_and_result(
         }
     )
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure cloud-zone-up"],
+        ["bash", str(ROOT / "scripts/azure-ops.d/cloud-zone-up.sh")],
         capture_output=True,
         check=False,
         text=True,
@@ -1028,9 +1028,6 @@ def test_cloud_zone_up_preserves_stall_exit_status_and_result(
         timeout=10,
     )
     assert result.returncode == 4, result.stdout + result.stderr
-    assert [line for line in result.stdout.splitlines() if line.startswith("RESULT ")] == [
-        "RESULT command=cloud-zone-up status=stalled exit=4"
-    ]
     assert "stalled" in result.stdout
     assert "Failed resource:" not in result.stdout + result.stderr
 

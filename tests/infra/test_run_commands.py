@@ -290,7 +290,7 @@ def test_tier_a_run_skips_step_with_insufficient_budget(
 ) -> None:
     env, state = commands
     result = subprocess.run(  # noqa: S603
-        ["/bin/bash", str(ROOT / "scripts/azure-ops.sh"), "/azure tier-a-run 0123456-42"],
+        ["/bin/bash", str(ROOT / "scripts/azure-ops.d/tier-a-run.sh"), "0123456-42"],
         env=env
         | {
             "CP_RUN_ID": "r123abc",
@@ -306,10 +306,6 @@ def test_tier_a_run_skips_step_with_insufficient_budget(
     assert result.returncode == 75
     assert not (state / "run").exists()
     assert "Remove this run with: site-down r123abc" in result.stdout
-    assert (
-        "RESULT command=tier-a-run status=incomplete exit=75 "
-        'resume="CP_RUN_ID=r123abc tier-a-run 0123456-42"' in result.stdout
-    )
 
 
 def test_tier_a_run_skips_cleanup_below_reserve(commands: tuple[dict[str, str], Path]) -> None:
@@ -419,7 +415,7 @@ def test_dispatcher_stops_tier_a_step(
     )
     (fake / "site-down.sh").write_text('touch "$STATE/down"\n')
     with subprocess.Popen(  # noqa: S603
-        ["/bin/bash", str(ROOT / "scripts/azure-ops.sh"), "/azure tier-a-run 0123456-42"],
+        ["/bin/bash", str(ROOT / "scripts/azure-ops.d/tier-a-run.sh"), "0123456-42"],
         env=env
         | {
             "CP_RUN_ID": "r123abc",

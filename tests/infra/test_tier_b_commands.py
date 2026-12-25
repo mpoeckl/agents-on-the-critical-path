@@ -8,6 +8,7 @@ import ast
 import json
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from typing import Any
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+DEPLOY = ROOT / "deploy.sh"
 RUN = "r1a2b3c"
 PROVIDER_ID = "11111111-2222-4333-8444-555555555555"
 RUNTIME_ID = "66666666-7777-4888-9999-aaaaaaaaaaaa"
@@ -57,6 +58,8 @@ def _environment(
     policy_assignments: list[dict[str, Any]] | None = None,
     flux_configurations: list[dict[str, Any]] | None = None,
 ) -> dict[str, str]:
+    config = tmp_path / "deploy.env"
+    config.touch()
     az = tmp_path / "az"
     az.write_text(
         """#!/usr/bin/env python3
@@ -82,7 +85,9 @@ def resources():
 def save_resources(value):
     Path(os.environ["AZ_RESOURCES_FILE"]).write_text(json.dumps(value), encoding="utf-8")
 
-if args[:3] == ["stack", "group", "show"]:
+if args[:2] == ["account", "show"]:
+    print("sub" if option("--query") == "id" else json.dumps({"id": "sub"}))
+elif args[:3] == ["stack", "group", "show"]:
     name = option("--name")
     query = option("--query")
     if name == "cp-platform":
@@ -406,6 +411,9 @@ else:
         "CLOUD_RESOURCE_GROUP": "rg",
         "SITE_RESOURCE_GROUP": "rg",
         "AZURE_LOCATION": "swedencentral",
+        "AZURE_SUBSCRIPTION_ID": "sub",
+        "CP_LOG_DIR": str(tmp_path / "logs"),
+        "CP_CONFIG": str(config),
         "CP_WAIT_INTERVAL": "0",
         "CP_STALL_SECONDS": "3",
         "TIER_B_DELETE_WAIT_SECONDS": "60",
@@ -414,8 +422,19 @@ else:
 
 
 def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    arguments = shlex.split(command)
     return subprocess.run(
-        ["bash", str(DISPATCHER), f"/azure {command}"],
+        [
+            "bash",
+            str(DEPLOY),
+            "--subscription",
+            "sub",
+            "--location",
+            "swedencentral",
+            "--resource-group",
+            "rg",
+            *arguments,
+        ],
         capture_output=True,
         check=False,
         text=True,

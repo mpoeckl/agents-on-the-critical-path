@@ -738,7 +738,7 @@ def test_pipeline_setup_check_runs_real_inspection_without_github(
         "AZURE_LOCATION": "swedencentral",
     }
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure setup-check"],
+        ["bash", str(ROOT / "scripts/azure-ops.d/setup-check.sh")],
         capture_output=True,
         check=False,
         text=True,
@@ -747,10 +747,7 @@ def test_pipeline_setup_check_runs_real_inspection_without_github(
         timeout=30,
     )
     assert result.returncode == 0, _output(result)
-    assert result.stdout.splitlines()[-2:] == [
-        "Result: gaps",
-        "RESULT command=setup-check status=ok exit=0",
-    ]
+    assert result.stdout.splitlines()[-1] == "Result: gaps"
     assert "| Provisioned item | Status |" in result.stdout
     assert "| Capability | Needed | Available | Result |" in result.stdout
     assert not _mutations(_calls(env, "az"))
