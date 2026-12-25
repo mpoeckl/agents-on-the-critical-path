@@ -110,6 +110,9 @@ their site resources.
 
 ## Azure operations command table
 
+`./deploy.sh info <whoami|quota|skus|models|rg|deployments> [arguments]` runs
+the corresponding read-only information command.
+
 | Command | Purpose | Changes Azure | Deadline (minutes) |
 | --- | --- | --- | --- |
 | `/azure help` | Lists available operations commands. | No | |

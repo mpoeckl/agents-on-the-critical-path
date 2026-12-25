@@ -378,6 +378,40 @@ def test_help_after_options_needs_no_configuration(cli_env: dict[str, str]) -> N
     assert result.stdout.splitlines()[-1] == "RESULT command=help status=ok exit=0"
 
 
+@pytest.mark.parametrize(
+    ("arguments", "expected_call"),
+    [
+        (["whoami"], "account show"),
+        (["quota", "eastus"], "vm list-usage"),
+        (["skus", "eastus", "Standard_D2s_v5"], "vm list-skus"),
+        (["models", "eastus"], "cognitiveservices model"),
+        (["rg"], "resource list"),
+        (["deployments"], "deployment group"),
+    ],
+)
+def test_info_runs_existing_read_only_builtin(
+    tmp_path: Path, cli_env: dict[str, str], arguments: list[str], expected_call: str
+) -> None:
+    az = tmp_path / "az"
+    calls = tmp_path / "az-calls"
+    az.write_text(
+        "#!/bin/bash\n"
+        'printf "%s\\n" "$*" >>"$AZ_CALLS"\n'
+        'if [[ "$*" == *"--query id"* ]]; then echo active-subscription;\n'
+        'elif [[ "$*" == *"-o tsv"* ]]; then :;\n'
+        'else echo "[]"; fi\n',
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    cli_env["AZ_CALLS"] = str(calls)
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "info", *arguments], cli_env)
+    assert result.returncode == 0, result.stdout
+    assert expected_call in calls.read_text()
+    assert [line for line in result.stdout.splitlines() if line.startswith("RESULT ")] == [
+        "RESULT command=info status=ok exit=0"
+    ]
+
+
 def test_up_uses_documented_order_and_prints_run_and_version(
     tmp_path: Path, cli_env: dict[str, str]
 ) -> None:

@@ -51,7 +51,7 @@ help() {
     purpose="${command_details[1]:-}"
     [ -n "$command_usage" ] && printf '  %-54s %s\n' "$command_usage" "$purpose"
   done
-  printf '  whoami, quota, skus, models, rg, deployments\n'
+  printf '  info <whoami|quota|skus|models|rg|deployments> [arguments]\n'
   printf '  prepare, check, up [--tier-b], verify <run>, down [--all]\n'
 }
 
@@ -177,7 +177,7 @@ fi
 cd "$root"
 
 case "$command_name" in
-  help|check|whoami|quota|skus|models|rg|deployments|providers|setup-check|status|cloud-events|cloud-provision-logs|extension-versions|file-digests|flow-diagnostics|image-digests|partner-path-logs|site-diagnostics|site-flow-state|tier-b-audit-diagnostics|tier-b-site-diagnostics|vm-image-versions|model-digests|model-profile-tests|evaluate-agents|model-trial|platform-whatif|site-whatif)
+  help|check|info|whoami|quota|skus|models|rg|deployments|providers|setup-check|status|cloud-events|cloud-provision-logs|extension-versions|file-digests|flow-diagnostics|image-digests|partner-path-logs|site-diagnostics|site-flow-state|tier-b-audit-diagnostics|tier-b-site-diagnostics|vm-image-versions|model-digests|model-profile-tests|evaluate-agents|model-trial|platform-whatif|site-whatif)
     mutating=false
     ;;
   *) mutating=true ;;
