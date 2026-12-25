@@ -7,6 +7,5 @@ case "${1:-}" in
   whoami|quota|skus|models|rg|deployments) ;;
   *) printf 'Usage: ./deploy.sh info <whoami|quota|skus|models|rg|deployments> [arguments]\n' >&2; exit 2 ;;
 esac
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-bash "$script_dir/azure-ops.sh" "/azure $*" |
-  sed '/^RESULT command=/d'
+source "$(dirname "${BASH_SOURCE[0]}")/_info.sh"
+cp_info "$@"

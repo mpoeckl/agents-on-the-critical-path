@@ -50,7 +50,8 @@ def test_command_table_lists_every_command_file_usage() -> None:
 def test_command_table_rows_name_existing_commands() -> None:
     dispatcher = DISPATCHER.read_text(encoding="utf-8")
     case_body = dispatcher.split('case "$op" in', 1)[1].split("\nesac", 1)[0]
-    builtins = set(re.findall(r"^  ([a-z][a-z-]*)\)", case_body, re.MULTILINE))
+    builtin_patterns = re.findall(r"^  ([a-z][a-z|-]*)\)", case_body, re.MULTILINE)
+    builtins = {name for pattern in builtin_patterns for name in pattern.split("|")}
     command_files = {
         path.stem
         for path in COMMAND_DIRECTORY.glob("*.sh")

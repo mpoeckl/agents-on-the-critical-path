@@ -11,7 +11,6 @@ line="${input%%$'\n'*}"
 line="${line//$'\r'/}"
 read -r -a words <<< "$line"
 op="${words[1]:-help}"
-rg="${AZURE_RESOURCE_GROUP:-}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/azure-ops.d/lib.sh"
 cp_command_start "$op" "${words[*]:1}"
@@ -27,9 +26,6 @@ if [ "${CP_DISPATCH:-0}" = 1 ]; then
     exit 1
   fi
 fi
-
-region_ok() { [[ "$1" =~ ^[a-z0-9]{3,30}$ ]]; }
-size_ok() { [[ "$1" =~ ^Standard_[A-Za-z0-9_]{2,40}$ ]]; }
 
 echo "Command: \`$(printf '%s' "$line" | tr -cd 'a-zA-Z0-9 _./-')\`"
 echo
@@ -61,84 +57,9 @@ EOF
     done
     ;;
 
-  whoami)
-    echo '```text'
-    az account show --query "{state:state, user:user.type}" -o table
-    echo "Resource group: ${rg:-not set}"
-    echo '```'
-    ;;
-
-  quota)
-    [ "${#words[@]}" -ge 3 ] || { echo "Usage: /azure quota <region> [<region> ...]"; exit 1; }
-    for r in "${words[@]:2}"; do
-      region_ok "$r" || { echo "Invalid region: $r"; exit 1; }
-      echo "### $r"
-      echo
-      echo "| VM family | Used | Limit |"
-      echo "| --- | --- | --- |"
-      az vm list-usage -l "$r" -o json | jq -r '
-        .[] | select(.name.value | test("^(cores|standardDS?v[56]Family|standardDDS?v[56]Family|standardES?v[56]Family|standardEDS?v[56]Family|standardBS?v2Family|standardBasv2Family|standardNC[A-Za-z0-9_]*Family|standardNV[A-Za-z0-9_]*Family)$"; "i"))
-        | "| \(.localName) | \(.currentValue) | \(.limit) |"'
-      echo
-      echo "| Azure OpenAI quota | Used | Limit |"
-      echo "| --- | --- | --- |"
-      (az cognitiveservices usage list -l "$r" -o json 2>/dev/null || echo '[]') | jq -r '
-        [.[] | select(.limit > 0)
-         | select(.name.value | test("^OpenAI\\.(GlobalStandard|DataZoneStandard)\\..*(mini|nano|embedding)"; "i"))]
-        | .[0:40][] | "| \(.name.value) | \(.currentValue) | \(.limit) |"'
-      echo
-    done
-    ;;
-
-  skus)
-    r="${words[2]:-}"
-    region_ok "$r" && [ "${#words[@]}" -ge 4 ] || { echo "Usage: /azure skus <region> <size> [<size> ...]"; exit 1; }
-    echo "| Size | vCPUs | Memory (GB) | Trusted launch | Generations | Restrictions |"
-    echo "| --- | --- | --- | --- | --- | --- |"
-    for s in "${words[@]:3}"; do
-      size_ok "$s" || { echo "Invalid size: $s"; exit 1; }
-      # A size without trusted launch reports the capability TrustedLaunchDisabled as True.
-      az vm list-skus -l "$r" --size "$s" --resource-type virtualMachines -o json | jq -r --arg s "$s" '
-        [.[] | select(.name == $s)] | if length == 0 then "| \($s) | | | | | not offered |" else .[0] |
-        (reduce (.capabilities // [])[] as $c ({}; .[$c.name] = $c.value)) as $cap |
-        "| \(.name) | \($cap.vCPUs // "") | \($cap.MemoryGB // "") | \(if $cap.TrustedLaunchDisabled == "True" then "no" else "yes" end) | \($cap.HyperVGenerations // "") | \([.restrictions[]?.reasonCode] | unique | join(", ")) |" end'
-    done
-    ;;
-
-  models)
-    r="${words[2]:-}"
-    region_ok "$r" || { echo "Usage: /azure models <region>"; exit 1; }
-    az cognitiveservices model list -l "$r" -o json | jq -r '
-      [.[] | select(.kind == "OpenAI") | .model
-       | select(.name | test("mini|nano|embedding"; "i"))
-       | "- \(.name) \(.version) (\([.skus[]?.name] | join(", ")))"]
-      | unique | .[0:100][]'
-    ;;
-
-  rg)
-    [ -n "$rg" ] || { echo "The repository variable AZURE_RESOURCE_GROUP is not set."; exit 1; }
-    echo '```text'
-    az resource list -g "$rg" --query "[].{name:name, type:type, location:location}" -o table
-    echo '```'
-    ;;
-
-  deployments)
-    [ -n "$rg" ] || { echo "The repository variable AZURE_RESOURCE_GROUP is not set."; exit 1; }
-    echo '```text'
-    az deployment group list -g "$rg" --query "[].{name:name, state:properties.provisioningState, time:properties.timestamp}" -o table
-    echo '```'
-    for d in $(az deployment group list -g "$rg" --query "[?properties.provisioningState=='Failed'].name" -o tsv); do
-      echo
-      echo "Errors of ${d}:"
-      # Messages of failed operations with two levels of inner errors (preflight validation
-      # reports its cause only there); GUIDs are replaced.
-      az deployment operation group list -g "$rg" -n "$d" -o json |
-        jq -r '[.[] | select(.properties.provisioningState == "Failed")
-          | ((.properties.statusMessage | objects | .error) // {})
-          | (.message, (.details[]? | .message, (.details[]? | .message)))]
-          | map(select(type == "string" and length > 0)) | unique | .[0:30][]' |
-        sed -u -E 's/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}/<id>/g; s/^/- /'
-    done
+  whoami|quota|skus|models|rg|deployments)
+    source "$script_dir/azure-ops.d/_info.sh"
+    cp_info "$op" "${words[@]:2}"
     ;;
 
   model-profile-tests)
