@@ -742,7 +742,7 @@ from pathlib import Path
 args = sys.argv[1:]
 if args and args[0].endswith("/tier-b-status.sh"):
     if args[-1] == "--wait" and os.environ.get("TEST_HOST_DEADLINE") == "true":
-        raise SystemExit(2)
+        raise SystemExit(75)
     if args[-1] == "--wait" and os.environ.get("TEST_HOST_DEADLINE") == "no-progress":
         raise SystemExit(1)
     if len(args) == 2 and os.environ.get("TEST_SNAPSHOTS"):
@@ -827,51 +827,86 @@ def test_tier_b_up_does_not_continue_without_progress(tmp_path: Path) -> None:
     assert not _has_mutation(_calls(env))
 
 
-def test_tier_b_status_wait_resets_stall_only_on_new_step(tmp_path: Path) -> None:
-    env = _environment(tmp_path)
-    _mock_host_wait(tmp_path)
-    env.update(
-        TEST_SNAPSHOTS="1,2,deployed",
-        CP_STALL_SECONDS="2",
-        CP_HOST_WAIT_SECONDS="15",
+def _host_wait(
+    tmp_path: Path, snapshots: list[str], **settings: str
+) -> subprocess.CompletedProcess[str]:
+    for index, snapshot in enumerate(snapshots):
+        (tmp_path / str(index)).write_text(snapshot, encoding="utf-8")
+    script = """
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-status.sh)
+bash() {
+  local n=0
+  [ ! -f "$TEST_DIR/count" ] || n="$(cat "$TEST_DIR/count")"
+  printf '%s' "$((n + 1))" > "$TEST_DIR/count"
+  [ -f "$TEST_DIR/$n" ] || n=$((TEST_COUNT - 1))
+  cat "$TEST_DIR/$n"
+}
+cp_sleep() { SECONDS=$((SECONDS + 1)); }
+tier_b_status_wait r1a2b3c
+"""
+    return subprocess.run(
+        ["bash", "-c", script],
+        cwd=ROOT,
+        env=os.environ
+        | {
+            "TEST_DIR": str(tmp_path),
+            "TEST_COUNT": str(len(snapshots)),
+            "CP_HOST_STALL_SECONDS": "2",
+            "CP_WAIT_INTERVAL": "0",
+        }
+        | settings,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=10,
     )
-    result = _run(f"tier-b-status {RUN} --wait", env)
+
+
+def test_tier_b_status_wait_tracks_deployment_steps(tmp_path: Path) -> None:
+    snapshots = [
+        f"## Azure Local instance\n| Deployment | Step {i} | Succeeded | |\n"
+        "[Build cluster - Step 1/11]\ndeploying\n"
+        for i in range(7)
+    ] + ["deployed\n"]
+    result = _host_wait(tmp_path, snapshots)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Step 1/11" in result.stdout
-    assert "Step 2/11" in result.stdout
-    assert result.stdout.splitlines()[-2:] == [
-        "deployed",
-        "RESULT command=tier-b-status status=ok exit=0",
+    assert int((tmp_path / "count").read_text()) == 8
+
+
+def test_tier_b_status_wait_tracks_new_step_headers(tmp_path: Path) -> None:
+    snapshots = [f"[Build cluster - Step {i}/11]\ndeploying\n" for i in range(1, 8)] + [
+        "deployed\n"
     ]
+    result = _host_wait(tmp_path, snapshots)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert int((tmp_path / "count").read_text()) == 8
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "| localcluster-deploy | Running | |",
+        "| Deployment | Running |",
+        "| Operation | Updating |",
+    ],
+)
+def test_tier_b_status_wait_active_operation_does_not_stall(tmp_path: Path, row: str) -> None:
+    snapshot = f"## Azure Local instance\n{row}\n[Build cluster - Step 1/11]\ndeploying\n"
+    result = _host_wait(tmp_path, [snapshot] * 7 + ["deployed\n"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert int((tmp_path / "count").read_text()) == 8
 
 
 def test_tier_b_status_wait_distinguishes_stall_and_deadline(tmp_path: Path) -> None:
-    env = _environment(tmp_path)
-    _mock_host_wait(tmp_path)
-    env.update(TEST_SNAPSHOTS="3", CP_STALL_SECONDS="2", CP_HOST_WAIT_SECONDS="15")
-    result = _run(f"tier-b-status {RUN} --wait", env)
-    assert result.returncode != 0
-    assert "stalled" in result.stdout
+    snapshot = "[Build cluster - Step 3/11]\ndeploying\n"
+    result = _host_wait(tmp_path, [snapshot])
+    assert result.returncode == 4
+    assert "stalled" in result.stderr
     assert "Step 3/11" in result.stdout
-    assert "no new step for" in result.stdout
-    env["CP_HOST_WAIT_SECONDS"] = "0"
-    result = _run(f"tier-b-status {RUN} --wait", env)
-    assert result.returncode == 1
-    assert "deadline reached" in result.stdout
-    assert "without observed progress" in result.stdout
-    assert "stalled" not in result.stdout
-
-
-@pytest.mark.parametrize(("snapshots", "expected"), [("1", 1), ("1,2", 2)])
-def test_tier_b_status_deadline_requires_observed_progress(
-    tmp_path: Path, snapshots: str, expected: int
-) -> None:
-    env = _environment(tmp_path)
-    _mock_host_wait(tmp_path)
-    env.update(TEST_SNAPSHOTS=snapshots, CP_STALL_SECONDS="30", CP_HOST_WAIT_SECONDS="4")
-    result = _run(f"tier-b-status {RUN} --wait", env)
-    assert result.returncode == expected, result.stdout + result.stderr
-    assert ("without observed progress" in result.stdout) is (expected == 1)
+    result = _host_wait(tmp_path, [snapshot], CP_MAX_MINUTES="0")
+    assert result.returncode == 75
+    assert "stalled" not in result.stderr
 
 
 def test_tier_b_status_wait_fails_on_terminal_failure(tmp_path: Path) -> None:

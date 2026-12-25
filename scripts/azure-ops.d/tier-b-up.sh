@@ -188,7 +188,6 @@ main() {
   fi
   fi
 
-  local remaining
   if tier_b_wait_bootstrap "$run"; then
     :
   else
@@ -200,14 +199,12 @@ main() {
   rows="$(printf '%s\t%s\t%s\t%s\t%s\n' "$TIER_B_STACK" "$(tier_b_vm_name "$run")" \
     "Succeeded, removed" "$instance_region" "$TIER_B_LOCALBOX_COMMIT")"
   printf '%s\n' "$rows" | cp_table "Stack" "VM" "Bootstrap extension" "Instance region" "LocalBox commit"
-  remaining="$(cp_remaining)"
-  if CP_HOST_WAIT_SECONDS="$remaining" \
-    bash "$(dirname "${BASH_SOURCE[0]}")/tier-b-status.sh" "$run" --wait; then
+  if bash "$(dirname "${BASH_SOURCE[0]}")/tier-b-status.sh" "$run" --wait; then
     return 0
   else
     status=$?
-    if [ "$status" -eq 2 ]; then tier_b_up_continuation "${original[@]}"; return $?; fi
-    return 1
+    if [ "$status" -eq 75 ]; then tier_b_up_continuation "${original[@]}"; return $?; fi
+    return "$status"
   fi
 }
 
