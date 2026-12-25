@@ -316,7 +316,12 @@ if args[:3] == ["cognitiveservices", "usage", "list"]:
              "limit": float(state.get("ai_limit", 100))}
     emit([] if state.get("ai_quota_missing") else [quota])
     sys.exit(0)
-if args[:2] == ["account", "show"]:
+if args[:1] == ["version"]:
+    emit({"azure-cli": "2.70.0"})
+elif args[:3] == ["stack", "group", "show"]:
+    print("(DeploymentStackNotFound) Deployment stack not found.", file=sys.stderr)
+    sys.exit(1)
+elif args[:2] == ["account", "show"]:
     if state.get("account_read_fails"):
         sys.exit(1)
     if option("--query") == "tenantId":
@@ -374,7 +379,8 @@ elif args[:2] == ["group", "show"]:
         sys.exit(1)
     if not state.get("group"):
         sys.exit(3)
-    emit({"id": rg_id, "location": "swedencentral", "tags": state.get("tags", {})})
+    group = {"id": rg_id, "location": "swedencentral", "tags": state.get("tags", {})}
+    emit(group["id"] if option("--query") == "id" else group)
 elif args[:2] == ["group", "exists"]:
     emit(bool(state.get("group")))
 elif args[:2] == ["group", "create"]:
