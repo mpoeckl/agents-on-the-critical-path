@@ -292,6 +292,66 @@ def test_config_is_parsed_with_flag_environment_file_precedence(
     assert "RESULT command=status status=ok exit=0" in logs[0].read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    ("credential_variable", "credential_option"),
+    [("AZURE_CLIENT_SECRET", "--password"), ("AZURE_CLIENT_CERTIFICATE_PATH", "--certificate")],
+)
+def test_service_principal_signs_in_only_when_session_missing(
+    tmp_path: Path, cli_env: dict[str, str], credential_variable: str, credential_option: str
+) -> None:
+    az = tmp_path / "az"
+    session = tmp_path / "signed-in"
+    az.write_text(
+        "#!/bin/bash\n"
+        'if [ "$1 $2" = "account show" ]; then\n'
+        '  [ -f "$AZ_SESSION" ] || exit 1\n'
+        "  echo active-subscription\n"
+        'elif [ "$1" = login ]; then\n'
+        '  for arg in "$@"; do [ "$arg" != "$EXPECTED_OPTION" ] || touch "$AZ_SESSION"; done\n'
+        '  [ -f "$AZ_SESSION" ]\n'
+        "fi\n",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    install_step_fake(tmp_path, cli_env)
+    cli_env.update(
+        {
+            "AZ_SESSION": str(session),
+            "EXPECTED_OPTION": credential_option,
+            "AZURE_CLIENT_ID": "client",
+            "AZURE_TENANT_ID": "tenant",
+            credential_variable: "credential-value",
+        }
+    )
+    cli_env.pop(
+        "AZURE_CLIENT_CERTIFICATE_PATH"
+        if credential_variable == "AZURE_CLIENT_SECRET"
+        else "AZURE_CLIENT_SECRET",
+        None,
+    )
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "status"], cli_env)
+    assert result.returncode == 0, result.stdout
+    assert session.exists()
+    assert "credential-value" not in result.stdout
+
+
+def test_deployer_object_id_is_read_from_config(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    config = deployment_config(tmp_path)
+    with config.open("a", encoding="utf-8") as file:
+        file.write("CP_DEPLOYER_OBJECT_ID=12345678-9abc-4def-8123-456789abcdef\n")
+    observed = tmp_path / "object-id"
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text(
+        '#!/bin/bash\nprintf "%s" "$CP_DEPLOYER_OBJECT_ID" >"$OBSERVED"\n', encoding="utf-8"
+    )
+    fake_bash.chmod(0o755)
+    cli_env["OBSERVED"] = str(observed)
+    cli_env.pop("CP_DEPLOYER_OBJECT_ID", None)
+    result = run_deploy(["--config", str(config), "status"], cli_env)
+    assert result.returncode == 0, result.stdout
+    assert observed.read_text() == "12345678-9abc-4def-8123-456789abcdef"
+
+
 def test_unknown_config_key_is_rejected_without_sourcing(
     tmp_path: Path, cli_env: dict[str, str]
 ) -> None:

@@ -66,7 +66,7 @@ assume_yes=false
 mask_identifiers=true
 declare -A file_config=()
 declare -A command_config=()
-allowed_keys=" AZURE_SUBSCRIPTION_ID AZURE_LOCATION AZURE_RESOURCE_GROUP TIER_B_INSTANCE_REGION TIER_B_VM_SIZE CP_STALL_SECONDS CP_IMAGE_STALL_SECONDS CP_VM_RUN_COMMAND_STALL_SECONDS CP_NOTIFICATION_STALL_SECONDS CP_PROVISIONING_STALL_SECONDS CP_RELEASE_VERSION "
+allowed_keys=" AZURE_SUBSCRIPTION_ID AZURE_LOCATION AZURE_RESOURCE_GROUP TIER_B_INSTANCE_REGION TIER_B_VM_SIZE CP_DEPLOYER_OBJECT_ID CP_STALL_SECONDS CP_IMAGE_STALL_SECONDS CP_VM_RUN_COMMAND_STALL_SECONDS CP_NOTIFICATION_STALL_SECONDS CP_PROVISIONING_STALL_SECONDS CP_RELEASE_VERSION "
 
 usage_error() {
   printf '%s\n' "$1" >&2
@@ -153,7 +153,7 @@ elif [ "$config_path" != "$root/deploy.env" ] || [ -n "${CP_CONFIG:-}" ]; then
 fi
 
 for key in AZURE_SUBSCRIPTION_ID AZURE_LOCATION AZURE_RESOURCE_GROUP \
-  TIER_B_INSTANCE_REGION TIER_B_VM_SIZE CP_STALL_SECONDS CP_IMAGE_STALL_SECONDS \
+  TIER_B_INSTANCE_REGION TIER_B_VM_SIZE CP_DEPLOYER_OBJECT_ID CP_STALL_SECONDS CP_IMAGE_STALL_SECONDS \
   CP_VM_RUN_COMMAND_STALL_SECONDS CP_NOTIFICATION_STALL_SECONDS CP_PROVISIONING_STALL_SECONDS \
   CP_RELEASE_VERSION; do
   if [ -z "${!key:-}" ] && [ "${file_config[$key]+x}" = x ]; then
@@ -171,10 +171,28 @@ if [ -n "${CP_RELEASE_VERSION:-}" ]; then
 fi
 
 if [ -n "${AZURE_SUBSCRIPTION_ID:-}" ]; then
-  account_subscription="$(az account show --query id --output tsv --only-show-errors 2>/dev/null)" || {
-    printf 'Could not read the active Azure subscription.\n' >&2
-    exit 3
-  }
+  if ! account_subscription="$(az account show --query id --output tsv --only-show-errors 2>/dev/null)"; then
+    if [ -n "${AZURE_CLIENT_ID:-}" ] && [ -n "${AZURE_TENANT_ID:-}" ] &&
+      { [ -n "${AZURE_CLIENT_SECRET:-}" ] || [ -n "${AZURE_CLIENT_CERTIFICATE_PATH:-}" ]; }; then
+      if [ -n "${AZURE_CLIENT_SECRET:-}" ]; then
+        credential=(--password "$AZURE_CLIENT_SECRET")
+      else
+        credential=(--certificate "$AZURE_CLIENT_CERTIFICATE_PATH")
+      fi
+      if ! az login --service-principal --username "$AZURE_CLIENT_ID" \
+        --tenant "$AZURE_TENANT_ID" "${credential[@]}" --output none --only-show-errors >/dev/null 2>&1; then
+        printf 'Service principal sign-in failed.\n' >&2
+        exit 3
+      fi
+      account_subscription="$(az account show --query id --output tsv --only-show-errors 2>/dev/null)" || {
+        printf 'Could not read the active Azure subscription.\n' >&2
+        exit 3
+      }
+    else
+      printf 'Could not read the active Azure subscription.\n' >&2
+      exit 3
+    fi
+  fi
   if [ "${account_subscription,,}" != "${AZURE_SUBSCRIPTION_ID,,}" ]; then
     printf 'Active Azure subscription does not match AZURE_SUBSCRIPTION_ID.\n' >&2
     exit 3

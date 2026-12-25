@@ -58,7 +58,7 @@ deployer_principal_id() {
         account_name="$(jq -er '.user.name | select(type == "string" and length > 0)' \
           <<<"$account")" || cp_fail "The signed-in service principal ID is unavailable."
         principal_id="$(az ad sp show --id "$account_name" --query id -o tsv --only-show-errors)" ||
-          cp_fail "Could not read the signed-in service principal object ID."
+          cp_fail "Could not read the signed-in service principal object ID; set CP_DEPLOYER_OBJECT_ID."
         ;;
     esac
   fi

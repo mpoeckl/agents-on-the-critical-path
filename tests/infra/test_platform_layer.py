@@ -993,6 +993,25 @@ def test_platform_up_assigns_deployer_object_without_client_id(
     assert not any(call[:2] == ["identity", "list"] for call in read_az_calls(log_path))
 
 
+def test_platform_up_resolves_service_principal_without_override(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env.pop("AZURE_CLIENT_ID", None)
+    env.pop("CP_DEPLOYER_OBJECT_ID", None)
+    env["AZ_USER_TYPE"] = "servicePrincipal"
+    result = run_azure("platform-up", env)
+    skip_if_avm_registry_blocked(result)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = read_az_calls(log_path)
+    assert any(call[:3] == ["ad", "sp", "show"] for call in calls)
+    roles = [call for call in calls if call[:3] == ["role", "assignment", "create"]]
+    assert roles
+    assert all(
+        call[call.index("--assignee-principal-type") + 1] == "ServicePrincipal" for call in roles
+    )
+
+
 def test_platform_up_uses_user_principal_type(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
