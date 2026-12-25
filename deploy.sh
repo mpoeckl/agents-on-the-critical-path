@@ -214,12 +214,13 @@ case "$command_name" in
 esac
 
 if [ "$mutating" = true ]; then
-  exec 9>"$log_dir/.deploy.lock"
+  exec 9<>"$log_dir/.deploy.lock"
   if ! flock -n 9; then
     printf 'Another deployment command holds the lock for resource group %s.\n' \
       "$AZURE_RESOURCE_GROUP" >&2
     exit 3
   fi
+  : >"$log_dir/.deploy.lock"
   printf '%s\n' "$AZURE_RESOURCE_GROUP" >&9
 fi
 

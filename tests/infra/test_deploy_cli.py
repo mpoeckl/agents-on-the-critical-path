@@ -397,7 +397,7 @@ def test_mutating_command_refuses_held_resource_group_lock(
         [
             "/bin/bash",
             "-c",
-            'exec 9>"$1"; flock -n 9; touch "$2"; sleep 5',
+            'exec 9>"$1"; flock -n 9; printf "held-group\\n" >&9; touch "$2"; sleep 5',
             "lock-holder",
             str(lock),
             str(acquired),
@@ -411,11 +411,18 @@ def test_mutating_command_refuses_held_resource_group_lock(
             time.sleep(0.01)
         assert acquired.exists()
         result = run_deploy(["--config", str(config), "platform-up"], cli_env)
+        assert lock.read_text() == "held-group\n"
+        fake_bash = tmp_path / "bash"
+        fake_bash.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+        fake_bash.chmod(0o755)
+        read_only = run_deploy(["--config", str(config), "status"], cli_env)
     finally:
         holder.terminate()
         holder.wait(timeout=5)
     assert result.returncode == 3
     assert "holds the lock for resource group rg-test" in result.stdout
+    assert read_only.returncode == 0, read_only.stdout
+    assert lock.read_text() == "held-group\n"
 
 
 def test_max_minutes_rejects_invalid_values(cli_env: dict[str, str]) -> None:

@@ -114,6 +114,7 @@ their site resources.
 the corresponding read-only information command.
 `./deploy.sh down [--all [--purge]]` removes deployed runs; `--all` also removes
 the platform and cloud zone, and `--purge` explicitly purges soft-deleted resources.
+Two operators must not run mutating commands against the same resource group.
 
 | Command | Purpose | Changes Azure | Deadline (minutes) |
 | --- | --- | --- | --- |
