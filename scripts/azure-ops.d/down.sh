@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Usage: ./deploy.sh down [--all]
-# Removes deployed runs and stacks in dependency order and checks the resource group is empty.
+# Usage: ./deploy.sh down [--all [--purge]]
+# Removes deployed runs, optionally removes all stacks and purges soft-deleted resources.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -12,10 +12,16 @@ run_step() {
 }
 
 main() {
-  [ "$#" -le 1 ] || cp_fail "Usage: ./deploy.sh down [--all]"
-  if [ "$#" -eq 1 ]; then
-    [ "$1" = --all ] || cp_fail "Usage: ./deploy.sh down [--all]"
-  fi
+  local all=false purge=false
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --all) [ "$all" = false ] || cp_fail "Duplicate --all option."; all=true ;;
+      --purge) [ "$purge" = false ] || cp_fail "Duplicate --purge option."; purge=true ;;
+      *) cp_fail "Usage: ./deploy.sh down [--all [--purge]]" ;;
+    esac
+    shift
+  done
+  [ "$purge" = false ] || [ "$all" = true ] || cp_fail "--purge requires --all."
   cp_init
   local stacks run site_runs tier_b_runs resources count
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" ||
@@ -41,11 +47,12 @@ main() {
     run_step tier-b-down "$run"
   done <<<"$tier_b_runs"
 
+  [ "$all" = true ] || return 0
   run_step cloud-zone-down
   run_step platform-down
   run_step status
   run_step sweep --all
-  if [ "${CP_ASSUME_YES:-false}" = true ]; then
+  if [ "$purge" = true ]; then
     run_step soft-deleted purge
   else
     run_step soft-deleted

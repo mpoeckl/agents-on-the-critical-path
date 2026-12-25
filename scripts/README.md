@@ -112,6 +112,8 @@ their site resources.
 
 `./deploy.sh info <whoami|quota|skus|models|rg|deployments> [arguments]` runs
 the corresponding read-only information command.
+`./deploy.sh down [--all [--purge]]` removes deployed runs; `--all` also removes
+the platform and cloud zone, and `--purge` explicitly purges soft-deleted resources.
 
 | Command | Purpose | Changes Azure | Deadline (minutes) |
 | --- | --- | --- | --- |

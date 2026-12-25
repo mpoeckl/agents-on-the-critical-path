@@ -52,7 +52,7 @@ help() {
     [ -n "$command_usage" ] && printf '  %-54s %s\n' "$command_usage" "$purpose"
   done
   printf '  info <whoami|quota|skus|models|rg|deployments> [arguments]\n'
-  printf '  prepare, check, up [--tier-b], verify <run>, down [--all]\n'
+  printf '  prepare, check, up [--tier-b], verify <run>, down [--all [--purge]]\n'
 }
 
 cp_command_start command "${*:-}"

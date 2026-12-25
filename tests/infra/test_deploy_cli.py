@@ -611,3 +611,60 @@ def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, s
         "site-down",
         "tier-b-down",
     ]
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ([], ["site-down", "tier-b-down"]),
+        (
+            ["--all"],
+            [
+                "site-down",
+                "tier-b-down",
+                "cloud-zone-down",
+                "platform-down",
+                "status",
+                "sweep",
+                "soft-deleted",
+            ],
+        ),
+        (
+            ["--all", "--purge"],
+            [
+                "site-down",
+                "tier-b-down",
+                "cloud-zone-down",
+                "platform-down",
+                "status",
+                "sweep",
+                "soft-deleted\tpurge",
+            ],
+        ),
+    ],
+)
+def test_down_scope_and_explicit_purge(
+    tmp_path: Path, cli_env: dict[str, str], options: list[str], expected: list[str]
+) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    cli_env["AZ_STACKS_JSON"] = (
+        '[{"name":"cp-site-r123456","tags":{"run":"r123456"}},'
+        '{"name":"cp-tierb-r123456","tags":{}}]'
+    )
+    result = run_deploy(
+        ["--yes", "--config", str(deployment_config(tmp_path)), "down", *options], cli_env
+    )
+    assert result.returncode == 0, result.stdout
+    actual = calls.read_text().splitlines()
+    assert [
+        line.rstrip("\t") if line.startswith("soft-deleted") else line.split("\t", 1)[0]
+        for line in actual
+    ] == expected
+
+
+def test_down_rejects_purge_without_all(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "down", "--purge"], cli_env)
+    assert result.returncode != 0
+    assert "--purge requires --all" in result.stdout
+    assert not calls.exists()
