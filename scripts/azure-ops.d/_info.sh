@@ -75,7 +75,7 @@ cp_info() {
             | ((.properties.statusMessage | objects | .error) // {})
             | (.message, (.details[]? | .message, (.details[]? | .message)))]
             | map(select(type == "string" and length > 0)) | unique | .[0:30][]' |
-          sed -u -E 's/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}/<id>/g; s/^/- /'
+          cp_sanitise | sed -u 's/^/- /'
       done
       ;;
     *) echo "Unknown information command."; return 2 ;;
