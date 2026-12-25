@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# shellcheck source=scripts/azure-ops.d/lib.sh
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script_dir="$root/scripts/azure-ops.d"
+source "$script_dir/lib.sh"
+
+usage() {
+  printf 'Usage: ./deploy.sh [options] <command> [arguments]\n'
+  printf 'Options: --subscription <id> --location <region> --resource-group <name>\n'
+  printf '         --config <path> --output text|markdown --log-dir <path>\n'
+  printf '         --max-minutes <n> --yes --no-mask\n'
+}
+
+help() {
+  local command_file command_usage purpose
+  if [ "$#" -gt 1 ]; then
+    usage >&2
+    return 2
+  fi
+  if [ "$#" -eq 1 ]; then
+    command="$1"
+    [[ "$command" =~ ^[a-z][a-z0-9-]*$ ]] || {
+      printf 'Unknown command: %s\n' "$command" >&2
+      return 2
+    }
+    command_file="$script_dir/$command.sh"
+    [ -f "$command_file" ] || {
+      printf 'Unknown command: %s\n' "$command" >&2
+      return 2
+    }
+    mapfile -t command_details < <(cp_command_usage "$command_file")
+    command_usage="${command_details[0]:-}"
+    purpose="${command_details[1]:-}"
+    [ -n "$command_usage" ] || {
+      printf 'No usage declaration found for %s.\n' "$command" >&2
+      return 2
+    }
+    printf '%s\n%s\n' "$command_usage" "$purpose"
+    return 0
+  fi
+  usage
+  printf '\nCommands:\n'
+  for command_file in "$script_dir"/*.sh; do
+    [ -f "$command_file" ] || continue
+    command="$(basename "$command_file" .sh)"
+    [[ "$command" == _* || "$command" == lib ]] && continue
+    mapfile -t command_details < <(cp_command_usage "$command_file")
+    command_usage="${command_details[0]:-}"
+    purpose="${command_details[1]:-}"
+    [ -n "$command_usage" ] && printf '  %-54s %s\n' "$command_usage" "$purpose"
+  done
+  printf '  whoami, quota, skus, models, rg, deployments\n'
+  printf '  prepare, check, up [--tier-b], verify <run>, down [--all]\n'
+}
+
+if [ "${1:-}" = help ]; then
+  shift
+  cp_command_start help "help ${*:-}"
+  help "$@"
+  exit $?
+fi
+
+command_name=""
+config_path="${CP_CONFIG:-$root/deploy.env}"
+output=text
+log_dir="${CP_LOG_DIR:-${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/critical-path}"
+max_minutes=""
+assume_yes=false
+mask_identifiers=true
+declare -A file_config=()
+declare -A command_config=()
+allowed_keys=" AZURE_SUBSCRIPTION_ID AZURE_LOCATION AZURE_RESOURCE_GROUP TIER_B_INSTANCE_REGION TIER_B_VM_SIZE CP_STALL_SECONDS CP_IMAGE_STALL_SECONDS CP_VM_RUN_COMMAND_STALL_SECONDS CP_NOTIFICATION_STALL_SECONDS CP_PROVISIONING_STALL_SECONDS CP_RELEASE_VERSION "
+
+usage_error() {
+  printf '%s\n' "$1" >&2
+  usage >&2
+  exit 2
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --subscription|--location|--resource-group|--config|--output|--log-dir|--max-minutes)
+      [ "$#" -ge 2 ] || usage_error "Missing value for $1."
+      value="$2"
+      case "$1" in
+        --subscription) command_config[AZURE_SUBSCRIPTION_ID]="$value" ;;
+        --location) command_config[AZURE_LOCATION]="$value" ;;
+        --resource-group) command_config[AZURE_RESOURCE_GROUP]="$value" ;;
+        --config) config_path="$value" ;;
+        --output) output="$value" ;;
+        --log-dir) log_dir="$value" ;;
+        --max-minutes) max_minutes="$value" ;;
+      esac
+      shift 2
+      ;;
+    --yes) assume_yes=true; shift ;;
+    --no-mask) mask_identifiers=false; shift ;;
+    --*) usage_error "Unknown option: $1." ;;
+    *) command_name="$1"; shift; break ;;
+  esac
+done
+
+[ -n "$command_name" ] || usage_error "A command is required."
+[[ "$command_name" =~ ^[a-z][a-z0-9-]*$ ]] || usage_error "Invalid command name."
+case "$output" in text|markdown) ;; *) usage_error "--output must be text or markdown." ;; esac
+if [ -n "$max_minutes" ]; then
+  [[ "$max_minutes" =~ ^[1-9][0-9]{0,5}$ ]] || usage_error "--max-minutes must be a positive integer."
+  export CP_MAX_MINUTES="$max_minutes"
+fi
+
+cp_command_start "$command_name" "$command_name ${*:-}"
+mkdir -p -- "$log_dir"
+log_file="$log_dir/$(date -u +%Y%m%dT%H%M%SZ)-$command_name.log"
+exec > >(tee -a "$log_file") 2>&1
+
+if [ -f "$config_path" ]; then
+  line_number=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line_number=$((line_number + 1))
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*$ || "$line" =~ ^[[:space:]]*# ]] && continue
+    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || {
+      printf 'Invalid configuration at %s:%s.\n' "$config_path" "$line_number" >&2
+      exit 2
+    }
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    [[ "$allowed_keys" == *" $key "* ]] || {
+      printf 'Unknown configuration key at %s:%s: %s\n' "$config_path" "$line_number" "$key" >&2
+      exit 2
+    }
+    file_config["$key"]="$value"
+  done < "$config_path"
+elif [ "$config_path" != "$root/deploy.env" ] || [ -n "${CP_CONFIG:-}" ]; then
+  printf 'Configuration file does not exist: %s\n' "$config_path" >&2
+  exit 2
+fi
+
+for key in AZURE_SUBSCRIPTION_ID AZURE_LOCATION AZURE_RESOURCE_GROUP \
+  TIER_B_INSTANCE_REGION TIER_B_VM_SIZE CP_STALL_SECONDS CP_IMAGE_STALL_SECONDS \
+  CP_VM_RUN_COMMAND_STALL_SECONDS CP_NOTIFICATION_STALL_SECONDS CP_PROVISIONING_STALL_SECONDS \
+  CP_RELEASE_VERSION; do
+  if [ -z "${!key:-}" ] && [ "${file_config[$key]+x}" = x ]; then
+    printf -v "$key" '%s' "${file_config[$key]}"
+    declare -gx "$key"
+  fi
+done
+for key in "${!command_config[@]}"; do
+  printf -v "$key" '%s' "${command_config[$key]}"
+  declare -gx "$key"
+done
+
+if [ -n "${AZURE_SUBSCRIPTION_ID:-}" ]; then
+  account_subscription="$(az account show --query id --output tsv --only-show-errors 2>/dev/null)" || {
+    printf 'Could not read the active Azure subscription.\n' >&2
+    exit 3
+  }
+  if [ "${account_subscription,,}" != "${AZURE_SUBSCRIPTION_ID,,}" ]; then
+    printf 'Active Azure subscription does not match AZURE_SUBSCRIPTION_ID.\n' >&2
+    exit 3
+  fi
+else
+  printf 'AZURE_SUBSCRIPTION_ID is required.\n' >&2
+  exit 2
+fi
+[ -n "${AZURE_LOCATION:-}" ] || { printf 'AZURE_LOCATION is required.\n' >&2; exit 2; }
+[ -n "${AZURE_RESOURCE_GROUP:-}" ] || { printf 'AZURE_RESOURCE_GROUP is required.\n' >&2; exit 2; }
+
+cd "$root"
+
+case "$command_name" in
+  help|whoami|quota|skus|models|rg|deployments|providers|setup-check|status|cloud-events|cloud-provision-logs|extension-versions|file-digests|flow-diagnostics|image-digests|partner-path-logs|site-diagnostics|site-flow-state|tier-b-audit-diagnostics|tier-b-site-diagnostics|vm-image-versions|model-digests|model-profile-tests|evaluate-agents|model-trial|platform-whatif|site-whatif)
+    mutating=false
+    ;;
+  *) mutating=true ;;
+esac
+
+if [ "$mutating" = true ]; then
+  exec 9>"$log_dir/.deploy.lock"
+  if ! flock -n 9; then
+    printf 'Another deployment command holds the lock for resource group %s.\n' \
+      "$AZURE_RESOURCE_GROUP" >&2
+    exit 3
+  fi
+  printf '%s\n' "$AZURE_RESOURCE_GROUP" >&9
+fi
+
+export CP_ASSUME_YES="$assume_yes" CP_MASK_IDENTIFIERS="$mask_identifiers"
+if [ -f "$script_dir/$command_name.sh" ]; then
+  bash "$script_dir/$command_name.sh" "$@"
+else
+  printf 'Unknown command: %s\n' "$command_name" >&2
+  exit 2
+fi

@@ -54,8 +54,9 @@ EOF
     for command_file in "$script_dir"/azure-ops.d/*.sh; do
       [ -f "$command_file" ] || continue
       [ "$(basename "$command_file")" = "lib.sh" ] && continue
-      usage="$(awk '/^# Usage: / {sub(/^# Usage: /, ""); print; exit}' "$command_file")"
-      purpose="$(awk '/^# Usage: / {getline; sub(/^# /, ""); print; exit}' "$command_file")"
+      mapfile -t usage_details < <(cp_command_usage "$command_file")
+      usage="${usage_details[0]:-}"
+      purpose="${usage_details[1]:-}"
       [ -n "$usage" ] && printf -- '- `%s`: %s\n' "$usage" "$purpose"
     done
     ;;

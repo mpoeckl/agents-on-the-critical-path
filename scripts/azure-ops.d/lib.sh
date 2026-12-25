@@ -29,6 +29,22 @@ cp_command_start() {
   cp_max_init || return $?
 }
 
+cp_command_usage() {
+  awk '
+    /^# Usage: / {
+      sub(/^# Usage: /, "")
+      usage = $0
+      if (getline > 0) {
+        sub(/^# /, "")
+        purpose = $0
+      }
+      print usage
+      print purpose
+      exit
+    }
+  ' "$1"
+}
+
 cp_command_stop_grace() {
   local command="${1:-}" grace="${CP_STOP_GRACE_SECONDS:-}"
   if [ -z "$grace" ]; then
