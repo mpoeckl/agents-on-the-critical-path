@@ -470,6 +470,14 @@ def test_help_after_options_needs_no_configuration(cli_env: dict[str, str]) -> N
     assert result.stdout.splitlines()[-1] == "RESULT command=help status=ok exit=0"
 
 
+def test_help_honours_markdown_output(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    result = run_deploy(["--output", "markdown", "help", "up"], cli_env)
+    assert result.returncode == 0
+    assert result.stdout.startswith("````text\n")
+    assert "RESULT command=help status=ok exit=0\n````\n" in result.stdout
+    assert next((tmp_path / "logs").glob("*-help.log")).read_text() == result.stdout
+
+
 @pytest.mark.parametrize(
     ("arguments", "expected_call"),
     [

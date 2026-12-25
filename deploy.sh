@@ -107,11 +107,6 @@ if [ -n "$max_minutes" ]; then
   cp_max_init || exit $?
 fi
 
-if [ "$command_name" = help ]; then
-  help "$@"
-  exit $?
-fi
-
 mkdir -p -- "$log_dir"
 log_file="$log_dir/$(date -u +%Y%m%dT%H%M%SZ)-$command_name.log"
 transcript() {
@@ -128,6 +123,11 @@ transcript() {
 }
 exec > >(transcript) 2>&1
 export CP_LOG_DIR="$log_dir"
+
+if [ "$command_name" = help ]; then
+  help "$@"
+  exit $?
+fi
 
 if [ -f "$config_path" ]; then
   line_number=0
