@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+DISPATCHER = ROOT / "scripts/azure-ops.d/tier-b-audit-diagnostics.sh"
 RUN = "r1a2b3c"
 CLUSTER_ID = (
     "/subscriptions/test/resourceGroups/rg-(test)/providers/"
@@ -302,7 +302,7 @@ else:
 
 def _run(arguments: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(DISPATCHER), f"/azure tier-b-audit-diagnostics {RUN}{arguments}"],
+        ["bash", str(DISPATCHER), RUN, *arguments.split()],
         cwd=ROOT,
         capture_output=True,
         check=False,

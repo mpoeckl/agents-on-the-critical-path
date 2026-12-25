@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -120,7 +121,7 @@ def test_setup_reports_provider_query_timeout(tmp_path: Path) -> None:
         [
             "bash",
             "-c",
-            "set -euo pipefail\nSUBSCRIPTION=test-subscription\n"
+            "set -euo pipefail\nSUBSCRIPTION=test-subscription\nNO_FEDERATION=0\n"
             + source
             + "\npreflight() { :; }\nget_repo_subjects() { :; }\n"
             + "role_condition() { :; }\nproviders=(Example)\nsetup\n",
@@ -315,7 +316,12 @@ if args[:3] == ["cognitiveservices", "usage", "list"]:
              "limit": float(state.get("ai_limit", 100))}
     emit([] if state.get("ai_quota_missing") else [quota])
     sys.exit(0)
-if args[:2] == ["account", "show"]:
+if args[:1] == ["version"]:
+    emit({"azure-cli": "2.70.0"})
+elif args[:3] == ["stack", "group", "show"]:
+    print("(DeploymentStackNotFound) Deployment stack not found.", file=sys.stderr)
+    sys.exit(1)
+elif args[:2] == ["account", "show"]:
     if state.get("account_read_fails"):
         sys.exit(1)
     if option("--query") == "tenantId":
@@ -373,7 +379,8 @@ elif args[:2] == ["group", "show"]:
         sys.exit(1)
     if not state.get("group"):
         sys.exit(3)
-    emit({"id": rg_id, "location": "swedencentral", "tags": state.get("tags", {})})
+    group = {"id": rg_id, "location": "swedencentral", "tags": state.get("tags", {})}
+    emit(group["id"] if option("--query") == "id" else group)
 elif args[:2] == ["group", "exists"]:
     emit(bool(state.get("group")))
 elif args[:2] == ["group", "create"]:
@@ -448,6 +455,117 @@ def _update_state(env: dict[str, str], **values: object) -> None:
     state = json.loads(path.read_text(encoding="utf-8"))
     state.update(values)
     path.write_text(json.dumps(state), encoding="utf-8")
+
+
+def test_no_federation_prepares_resources_without_github(environment: dict[str, str]) -> None:
+    result = _run(environment, "--no-federation")
+    assert result.returncode == 0, _output(result)
+    calls = _calls(environment, "az")
+    assert any(call[:2] == ["group", "create"] for call in calls)
+    assert any(call[:2] == ["group", "update"] for call in calls)
+    assert not any(call[:2] == ["identity", "create"] for call in calls)
+    assert not any(call[:3] == ["identity", "federated-credential", "create"] for call in calls)
+    assert not any(call[:2] == ["role", "assignment"] and call[2:3] == ["create"] for call in calls)
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
+def test_no_federation_check_does_not_call_github(environment: dict[str, str]) -> None:
+    setup = _run(environment, "--no-federation")
+    assert setup.returncode == 0, _output(setup)
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 0, _output(result)
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
+def test_no_federation_preflight_uses_deployer_override(environment: dict[str, str]) -> None:
+    environment["CP_DEPLOYER_OBJECT_ID"] = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    _update_state(environment, principal_type="servicePrincipal", principal_read_fails=True)
+    result = _run(environment, "--no-federation")
+    assert result.returncode == 0, _output(result)
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 0, _output(result)
+    assert not any(call[:3] == ["ad", "sp", "show"] for call in _calls(environment, "az"))
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
+def _run_cli_step(environment: dict[str, str], step: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["/bin/bash", str(ROOT / f"scripts/azure-ops.d/{step}.sh")],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+        env=environment
+        | {
+            "AZURE_SUBSCRIPTION_ID": SUBSCRIPTION,
+            "AZURE_RESOURCE_GROUP": RESOURCE_GROUP,
+            "AZURE_LOCATION": "swedencentral",
+        },
+        cwd=ROOT,
+    )
+
+
+def test_prepare_and_check_use_no_federation(environment: dict[str, str]) -> None:
+    prepare = _run_cli_step(environment, "prepare")
+    assert prepare.returncode == 0, _output(prepare)
+    before_check = len(_calls(environment, "az"))
+    check = _run_cli_step(environment, "check")
+    assert check.returncode == 0, _output(check)
+    assert not _mutations(_calls(environment, "az")[before_check:])
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+    assert not any(call[:2] == ["identity", "create"] for call in _calls(environment, "az"))
+
+
+def test_check_refuses_unregistered_provider(environment: dict[str, str]) -> None:
+    assert _run_cli_step(environment, "prepare").returncode == 0
+    state_path = Path(environment["FAKE_STATE"])
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["providers"] = []
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    result = _run_cli_step(environment, "check")
+    assert result.returncode == 3, _output(result)
+    assert "NotRegistered" in _output(result)
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        {"owner": False},
+        {"quota_gap": True},
+        {"restrictions": [{"type": "Location", "reasonCode": "NotAvailableForSubscription"}]},
+    ],
+)
+def test_check_refuses_permission_quota_and_region_gaps(
+    environment: dict[str, str], gap: dict[str, object]
+) -> None:
+    assert _run_cli_step(environment, "prepare").returncode == 0
+    _update_state(environment, **gap)
+    result = _run_cli_step(environment, "check")
+    assert result.returncode == 3, _output(result)
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
+def test_check_refuses_missing_tool(environment: dict[str, str], tmp_path: Path) -> None:
+    fake_bin = tmp_path / "limited-bin"
+    fake_bin.mkdir()
+    for name in ("bash", "date", "dirname", "sed", "jq", "python3"):
+        executable = shutil.which(name)
+        assert executable
+        (fake_bin / name).symlink_to(executable)
+    (fake_bin / "az").symlink_to(tmp_path / "az")
+    environment["PATH"] = str(fake_bin)
+    result = _run_cli_step(environment, "check")
+    assert result.returncode == 3, _output(result)
+    assert "Tool git: missing" in _output(result)
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
 
 
 def test_full_setup_and_second_run_are_idempotent(environment: dict[str, str]) -> None:
@@ -620,7 +738,7 @@ def test_pipeline_setup_check_runs_real_inspection_without_github(
         "AZURE_LOCATION": "swedencentral",
     }
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure setup-check"],
+        ["bash", str(ROOT / "scripts/azure-ops.d/setup-check.sh")],
         capture_output=True,
         check=False,
         text=True,
@@ -629,10 +747,7 @@ def test_pipeline_setup_check_runs_real_inspection_without_github(
         timeout=30,
     )
     assert result.returncode == 0, _output(result)
-    assert result.stdout.splitlines()[-2:] == [
-        "Result: gaps",
-        "RESULT command=setup-check status=ok exit=0",
-    ]
+    assert result.stdout.splitlines()[-1] == "Result: gaps"
     assert "| Provisioned item | Status |" in result.stdout
     assert "| Capability | Needed | Available | Result |" in result.stdout
     assert not _mutations(_calls(env, "az"))

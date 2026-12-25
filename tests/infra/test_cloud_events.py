@@ -7,13 +7,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
 EVENT = (
     "Error creating container: mkdir /app/config/models/profiles: read-only file system"
     " | pod 9f0e1d2c-1111-2222-3333-444455556666"
@@ -63,7 +64,11 @@ esac
 
 def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(DISPATCHER), command],
+        [
+            "bash",
+            str(COMMAND_DIRECTORY / f"{shlex.split(command)[1]}.sh"),
+            *shlex.split(command)[2:],
+        ],
         capture_output=True,
         check=False,
         text=True,
@@ -74,7 +79,7 @@ def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 def test_lists_the_platform_events_of_an_app(tmp_path: Path) -> None:
     env = _environment(tmp_path)
-    result = _run("/azure cloud-events workflow-host 2", env)
+    result = _run("./deploy.sh cloud-events workflow-host 2", env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "| 12-03 16:01:02 | cp-workflow-host--abc | replica-1 | Failed |" in result.stdout
     assert "read-only file system" in result.stdout
@@ -86,7 +91,7 @@ def test_lists_the_platform_events_of_an_app(tmp_path: Path) -> None:
 
 def test_lists_the_platform_events_of_the_telemetry_collector(tmp_path: Path) -> None:
     env = _environment(tmp_path)
-    result = _run("/azure cloud-events telemetry-collector", env)
+    result = _run("./deploy.sh cloud-events telemetry-collector", env)
     assert result.returncode == 0, result.stdout + result.stderr
     query = json.loads((tmp_path / "query.json").read_text(encoding="utf-8"))["query"]
     assert "ContainerAppName == 'cp-telemetry-collector'" in query
@@ -96,13 +101,13 @@ def test_lists_the_platform_events_of_the_telemetry_collector(tmp_path: Path) ->
 @pytest.mark.parametrize(
     "command",
     [
-        "/azure cloud-events",
-        "/azure cloud-events unknown-app",
-        "/azure cloud-events model-smoke 25",
+        "./deploy.sh cloud-events",
+        "./deploy.sh cloud-events unknown-app",
+        "./deploy.sh cloud-events model-smoke 25",
     ],
 )
 def test_refuses_unknown_names_and_hours(tmp_path: Path, command: str) -> None:
     result = _run(command, _environment(tmp_path))
     assert result.returncode == 1
-    assert "Usage: /azure cloud-events <app or job> [<hours>]" in result.stdout
+    assert "Usage: ./deploy.sh cloud-events <app or job> [<hours>]" in result.stdout
     assert not (tmp_path / "az.log").exists()

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure cloud-events <app or job> [<hours>]
+# Usage: ./deploy.sh cloud-events <app or job> [<hours>]
 # Lists the platform events of a cloud worker app or job from the platform workspace: revisions, replicas, image pulls, probes, container starts and exits
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -9,7 +9,7 @@ names='^(workflow-host|exchange-relay|notification-service|partner-exchange|tele
 main() {
   [ "$#" -ge 1 ] && [ "$#" -le 2 ] && [[ "$1" =~ $names ]] &&
     [[ "${2:-6}" =~ ^([1-9]|1[0-9]|2[0-4])$ ]] || {
-    echo "Usage: /azure cloud-events <app or job> [<hours>]"
+    echo "Usage: ./deploy.sh cloud-events <app or job> [<hours>]"
     echo "Apps and jobs: workflow-host, exchange-relay, notification-service, partner-exchange, telemetry-collector, provision-cloud, model-smoke, site-probe; hours: 1 to 24 (default 6)."
     return 1
   }

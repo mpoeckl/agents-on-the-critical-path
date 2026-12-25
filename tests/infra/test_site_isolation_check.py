@@ -159,5 +159,5 @@ def test_site_isolation_check_refuses_missing_or_wrong_arguments(
     env, log = fake_az
     result = _run(COMMAND, env, *arguments)
     assert result.returncode == 1
-    assert "Usage: /azure site-isolation-check <run>" in result.stdout
+    assert "Usage: ./deploy.sh site-isolation-check <run>" in result.stdout
     assert not log.exists() or "stack group show" not in log.read_text(encoding="utf-8")

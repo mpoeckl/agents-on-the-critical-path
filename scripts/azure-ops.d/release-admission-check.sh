@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure release-admission-check <run>
+# Usage: ./deploy.sh release-admission-check <run>
 # Confirms admission refuses another unit's image and workload changes to an admission policy.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
@@ -203,7 +203,7 @@ main() {
   trap admission_on_exit EXIT
   trap 'exit 1' INT TERM
   [ "$#" -eq 1 ] || {
-    echo "Usage: /azure release-admission-check <run>"
+    echo "Usage: ./deploy.sh release-admission-check <run>"
     return 1
   }
   cp_run_id_ok "$1" || {

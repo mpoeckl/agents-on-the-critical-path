@@ -7,13 +7,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
 ROWS = [
     [
         "2026-12-03T18:01:02.1234567Z",
@@ -82,7 +83,11 @@ esac
 
 def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(DISPATCHER), command],
+        [
+            "bash",
+            str(COMMAND_DIRECTORY / f"{shlex.split(command)[1]}.sh"),
+            *shlex.split(command)[2:],
+        ],
         capture_output=True,
         check=False,
         text=True,
@@ -93,7 +98,7 @@ def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 def test_lists_gateway_firewall_and_api_management_records(tmp_path: Path) -> None:
     env = _environment(tmp_path)
-    result = _run("/azure partner-path-logs 3", env)
+    result = _run("./deploy.sh partner-path-logs 3", env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (
         "| 12-03 18:01:02 | gateway | POST /partner/v1/messages | 401 |"
@@ -117,17 +122,21 @@ def test_lists_gateway_firewall_and_api_management_records(tmp_path: Path) -> No
 def test_reports_a_failed_query_without_details(tmp_path: Path) -> None:
     env = _environment(tmp_path)
     env["AZ_QUERY_FAIL"] = "1"
-    result = _run("/azure partner-path-logs", env)
+    result = _run("./deploy.sh partner-path-logs", env)
     assert result.returncode == 1
     assert "The platform workspace could not be queried." in result.stdout
 
 
 @pytest.mark.parametrize(
     "command",
-    ["/azure partner-path-logs 0", "/azure partner-path-logs 25", "/azure partner-path-logs 1 2"],
+    [
+        "./deploy.sh partner-path-logs 0",
+        "./deploy.sh partner-path-logs 25",
+        "./deploy.sh partner-path-logs 1 2",
+    ],
 )
 def test_refuses_invalid_hours(tmp_path: Path, command: str) -> None:
     result = _run(command, _environment(tmp_path))
     assert result.returncode == 1
-    assert "Usage: /azure partner-path-logs [<hours>]" in result.stdout
+    assert "Usage: ./deploy.sh partner-path-logs [<hours>]" in result.stdout
     assert not (tmp_path / "az.log").exists()

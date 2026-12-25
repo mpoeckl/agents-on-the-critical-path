@@ -207,7 +207,7 @@ tier_b_load_platform() {
   local state workspace_id
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
   [ "$state" = succeeded ] || {
-    echo "The platform stack must have succeeded. Run /azure platform-up first."
+    echo "The platform stack must have succeeded. Run ./deploy.sh platform-up first."
     return 1
   }
   TIER_B_PLATFORM_VNET_ID="$(cp_stack_output cp-platform "$RG_PLATFORM" platformVnetId |
@@ -281,7 +281,7 @@ tier_b_require_empty_environment() {
   local stacks resources
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   if jq -e '.[] | select(.name | startswith("cp-tierb-"))' <<<"$stacks" >/dev/null; then
-    echo "A Tier B stack already exists in the resource group. Remove it with /azure tier-b-down first."
+    echo "A Tier B stack already exists in the resource group. Remove it with ./deploy.sh tier-b-down first."
     return 1
   fi
   resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
@@ -388,7 +388,7 @@ tier_b_require_template_deployment() {
   enabled="$(az keyvault show --name "${TIER_B_KEY_VAULT_ID##*/}" --resource-group "$RG_PLATFORM" \
     --query properties.enabledForTemplateDeployment -o json --only-show-errors 2>/dev/null || true)"
   [ "$enabled" = true ] || {
-    echo "The platform vault must allow template deployment. Run /azure platform-up first."
+    echo "The platform vault must allow template deployment. Run ./deploy.sh platform-up first."
     return 1
   }
 }

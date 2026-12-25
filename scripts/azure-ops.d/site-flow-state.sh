@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure site-flow-state <run>
+# Usage: ./deploy.sh site-flow-state <run>
 # Prints the newest inbox entries, decision log records and workflow cases of a cloud site's
 # database as codes and times only, to locate where a message flow stopped on the site, and the
 # events and failure lines of the decision service as kinds and counts.
@@ -13,7 +13,7 @@ flow_state_rows() {
 
 main() {
   if [ "$#" -ne 1 ] || ! cp_run_id_ok "$1"; then
-    echo "Usage: /azure site-flow-state <run>"
+    echo "Usage: ./deploy.sh site-flow-state <run>"
     return 1
   fi
   cp_init || return 1

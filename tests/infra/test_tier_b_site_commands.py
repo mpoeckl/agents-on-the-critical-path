@@ -3309,7 +3309,7 @@ else:
         check=False,
     )
     assert result.returncode == 0, result.stderr + result.stdout
-    assert "Continue with /azure" not in result.stdout
+    assert "Continue with ./deploy.sh" not in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -3572,7 +3572,7 @@ def test_sql_step_maximum_run_time_marks_resumable_before_configuration(tmp_path
     )
     assert result.returncode == 0, result.stderr + result.stdout
     assert "configure SQL Server" in result.stdout
-    assert "Continue with /azure" not in result.stdout
+    assert "Continue with ./deploy.sh" not in result.stdout
 
 
 def test_release_check_has_no_running_build_machine_precondition() -> None:
@@ -5031,8 +5031,20 @@ def test_platform_flux_deadline_reports_diagnostics_before_resumable_result(
     result = subprocess.run(
         [
             "bash",
-            str(ROOT / "scripts/azure-ops.sh"),
-            f"/azure tier-b-site-up {RUN} abcdef0-1",
+            str(ROOT / "deploy.sh"),
+            "--subscription",
+            "sub",
+            "--location",
+            "westeurope",
+            "--resource-group",
+            "rg-test",
+            "--log-dir",
+            str(tmp_path / "logs"),
+            "--max-minutes",
+            "110",
+            "tier-b-site-up",
+            RUN,
+            "abcdef0-1",
         ],
         env=env,
         capture_output=True,

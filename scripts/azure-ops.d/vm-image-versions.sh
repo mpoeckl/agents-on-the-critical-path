@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure vm-image-versions <publisher> <offer> <sku>
+# Usage: ./deploy.sh vm-image-versions <publisher> <offer> <sku>
 # Lists the five newest versions of a marketplace virtual machine image in the region of the test environment, for pinning in parameter files and the bill of materials
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 part_pattern='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
 
 main() {
-  [ "$#" -eq 3 ] || cp_fail "Usage: /azure vm-image-versions <publisher> <offer> <sku>"
+  [ "$#" -eq 3 ] || cp_fail "Usage: ./deploy.sh vm-image-versions <publisher> <offer> <sku>"
   local part images rows
   for part in "$@"; do
     [[ "$part" =~ $part_pattern ]] || cp_fail "Invalid image name part."

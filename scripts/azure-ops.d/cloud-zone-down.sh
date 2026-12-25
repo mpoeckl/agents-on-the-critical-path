@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure cloud-zone-down
+# Usage: ./deploy.sh cloud-zone-down
 # Removes the cloud zone stack cp-cloud at the end of a test session
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -26,7 +26,7 @@ main() {
   site_stack="$(jq -r '[.[] | select(.name | startswith("cp-site-")) | .name][0] // ""' \
     <<<"$stacks")" || return 1
   [ -z "$site_stack" ] || {
-    echo "A site stack is still present. Run /azure sweep --all first."
+    echo "A site stack is still present. Run ./deploy.sh sweep --all first."
     return 1
   }
 
@@ -52,7 +52,7 @@ main() {
       (.scheduledPurgeDate // .properties.scheduledPurgeDate // "unknown")] | @tsv' \
     <<<"$deleted")"
   printf '%s' "$rows" | cp_table "Name" "Deletion date" "Scheduled purge date"
-  echo "For soft-deleted resources in the test location, run /azure soft-deleted."
+  echo "For soft-deleted resources in the test location, run ./deploy.sh soft-deleted."
   echo "The next cloud-zone deployment creates a new generation."
 }
 

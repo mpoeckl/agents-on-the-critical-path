@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure flow-diagnostics <minutes>
+# Usage: ./deploy.sh flow-diagnostics <minutes>
 # Locates where a message flow stopped, without content: the message counts and last access of
 # each exchange queue, and the allowlisted spans and log events of the units in the platform
 # workspace for the last given minutes.
@@ -58,7 +58,7 @@ flow_query() {
 
 main() {
   [ "$#" -eq 1 ] && [[ "$1" =~ ^[0-9]{1,4}$ ]] && (( 10#$1 >= 5 && 10#$1 <= 1440 )) || {
-    echo "Usage: /azure flow-diagnostics <minutes>, with 5 to 1440 minutes."
+    echo "Usage: ./deploy.sh flow-diagnostics <minutes>, with 5 to 1440 minutes."
     return 1
   }
   trap flow_on_exit EXIT

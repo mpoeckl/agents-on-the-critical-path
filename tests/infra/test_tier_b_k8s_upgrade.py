@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-COMMAND = ROOT / "scripts/azure-ops.sh"
+COMMAND = ROOT / "scripts/azure-ops.d/tier-b-k8s-upgrade.sh"
 CANARY = "private-error-message-canary"
 
 
@@ -130,7 +130,7 @@ else:
 
 def _run(env: dict[str, str], arguments: str = "r1a2b3c") -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(COMMAND), f"/azure tier-b-k8s-upgrade {arguments}"],
+        ["bash", str(COMMAND), *arguments.split()],
         env=env,
         capture_output=True,
         text=True,

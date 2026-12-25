@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Usage: /azure partner-path-logs [<hours>]
+# Usage: ./deploy.sh partner-path-logs [<hours>]
 # Lists the partner path requests from the platform workspace: Application Gateway access and firewall records and API Management gateway records, without content
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 main() {
   [ "$#" -le 1 ] && [[ "${1:-2}" =~ ^([1-9]|1[0-9]|2[0-4])$ ]] || {
-    echo "Usage: /azure partner-path-logs [<hours>]"
+    echo "Usage: ./deploy.sh partner-path-logs [<hours>]"
     echo "Hours: 1 to 24 (default 2)."
     return 1
   }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure platform-up
+# Usage: ./deploy.sh platform-up
 # Creates or updates the platform layer stack cp-platform
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -36,25 +36,54 @@ cleanup_platform_files() {
   done
 }
 
-pipeline_principal_id() {
-  local client_id="${AZURE_CLIENT_ID:-}" principal_id
-  [ -n "$client_id" ] || cp_fail "Required Azure environment setting is missing: AZURE_CLIENT_ID"
-  principal_id="$(az identity list --resource-group "$RG_PLATFORM" \
-    --query "[?clientId=='$client_id'].principalId | [0]" -o tsv --only-show-errors)"
-  [ -n "$principal_id" ] && [ "$principal_id" != "None" ] ||
-    cp_fail "The pipeline identity was not found in the platform resource group."
-  printf '%s\n' "$principal_id"
+deployer_principal_id() {
+  local account user_type account_name principal_id
+  account="$(az account show -o json --only-show-errors)" ||
+    cp_fail "Could not read the signed-in Azure principal."
+  user_type="$(jq -er '.user.type | select(. == "user" or . == "servicePrincipal")' \
+    <<<"$account")" || cp_fail "The signed-in Azure principal type is unavailable."
+  case "$user_type" in
+    user) DEPLOYER_PRINCIPAL_TYPE=User ;;
+    servicePrincipal) DEPLOYER_PRINCIPAL_TYPE=ServicePrincipal ;;
+  esac
+  if [ -n "${CP_DEPLOYER_OBJECT_ID:-}" ]; then
+    principal_id="$CP_DEPLOYER_OBJECT_ID"
+  else
+    case "$user_type" in
+      user)
+        principal_id="$(az ad signed-in-user show --query id -o tsv --only-show-errors)" ||
+          cp_fail "Could not read the signed-in user object ID."
+        ;;
+      servicePrincipal)
+        account_name="$(jq -er '.user.name | select(type == "string" and length > 0)' \
+          <<<"$account")" || cp_fail "The signed-in service principal ID is unavailable."
+        principal_id="$(az ad sp show --id "$account_name" --query id -o tsv --only-show-errors)" ||
+          cp_fail "Could not read the signed-in service principal object ID; set CP_DEPLOYER_OBJECT_ID."
+        ;;
+    esac
+  fi
+  [[ "$principal_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
+    cp_fail "The signed-in Azure principal object ID is invalid."
+  printf '%s\t%s\n' "$principal_id" "$DEPLOYER_PRINCIPAL_TYPE"
 }
 
 ensure_role() {
-  local principal_id="$1" group_id="$2" role="$3" exists
+  local principal_id="$1" principal_type="$2" group_id="$3" role="$4" exists
   exists="$(az role assignment list --assignee-object-id "$principal_id" --scope "$group_id" \
     --query "[?roleDefinitionName=='$role'].id | [0]" -o tsv --only-show-errors)"
   if [ -z "$exists" ] || [ "$exists" = "None" ]; then
     az role assignment create --assignee-object-id "$principal_id" \
-      --assignee-principal-type ServicePrincipal --role "$role" --scope "$group_id" \
+      --assignee-principal-type "$principal_type" --role "$role" --scope "$group_id" \
       --output none --only-show-errors
   fi
+}
+
+deployer_is_owner() {
+  local owner_assignment
+  owner_assignment="$(az role assignment list --assignee-object-id "$1" --scope "$2" \
+    --include-inherited --query "[?roleDefinitionName=='Owner'].id | [0]" \
+    -o tsv --only-show-errors)" || cp_fail "Could not check the deployer's Owner role."
+  [ -n "$owner_assignment" ] && [ "$owner_assignment" != "None" ]
 }
 
 update_stack() {
@@ -212,17 +241,23 @@ deallocate_build_machine() {
 }
 
 main() {
-  [ "$#" -eq 0 ] || cp_fail "Usage: /azure platform-up"
+  [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh platform-up"
   cp_init
   cp_deadline 75
-  local started="$SECONDS" group_id principal_id generation outputs output_names rows
+  local started="$SECONDS" group_id principal_id principal_type principal_info
+  local generation outputs output_names rows
   group_id="$(az group show --name "$RG_PLATFORM" --query id -o tsv --only-show-errors)"
   [ -n "$group_id" ] && [ "$group_id" != "None" ] ||
     cp_fail "The platform resource group could not be read."
-  principal_id="$(pipeline_principal_id)"
-  ensure_role "$principal_id" "$group_id" "Azure Deployment Stack Owner"
-  ensure_role "$principal_id" "$group_id" "Resource Policy Contributor"
-  ensure_role "$principal_id" "$group_id" "Monitoring Data Reader"
+  principal_info="$(deployer_principal_id)" || return $?
+  IFS=$'\t' read -r principal_id principal_type <<<"$principal_info"
+  if deployer_is_owner "$principal_id" "$group_id"; then
+    echo "Deployer is Owner; resource role assignments are not required."
+  else
+    ensure_role "$principal_id" "$principal_type" "$group_id" "Azure Deployment Stack Owner"
+    ensure_role "$principal_id" "$principal_type" "$group_id" "Resource Policy Contributor"
+    ensure_role "$principal_id" "$principal_type" "$group_id" "Monitoring Data Reader"
+  fi
 
   generation="$(cp_generation cp-platform "$RG_PLATFORM")"
   [[ "$generation" =~ ^g[0-9a-f]{6}$ ]] || cp_fail "The platform generation is invalid."

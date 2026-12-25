@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Usage: /azure platform-down
+# Usage: ./deploy.sh platform-down
 # Removes the platform layer after dependent stacks have been removed
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 main() {
-  [ "$#" -eq 0 ] || cp_fail "Usage: /azure platform-down"
+  [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh platform-down"
   cp_init
   local group stacks dependent resources rows state cleanup_ids managed_ids
   local application_id="" rules='{"value":[]}' own_rule=""
@@ -19,7 +19,7 @@ main() {
     ' <<<"$stacks")"
     if [ -n "$dependent" ]; then
       printf 'Cannot remove the platform while dependent stacks remain:\n%s\n' "$dependent"
-      echo "Run /azure sweep --all and /azure cloud-zone-down first."
+      echo "Run ./deploy.sh sweep --all and ./deploy.sh cloud-zone-down first."
       return 1
     fi
   done

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure incident-drill <run>
+# Usage: ./deploy.sh incident-drill <run>
 # Runs the content-free incident drill on the Tier A cloud site.
 set -euo pipefail
 # shellcheck disable=SC1091
@@ -549,7 +549,7 @@ cleanup() {
 
 main() {
   if [ "$#" -ne 1 ] || ! cp_run_id_ok "$1"; then
-    echo "Usage: /azure incident-drill <run>"
+    echo "Usage: ./deploy.sh incident-drill <run>"
     return 1
   fi
   cp_init || return 1

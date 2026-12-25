@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Usage: ./deploy.sh up [--tier-b]
+# Deploys the platform, release, cloud zone and Tier A site in order.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+interrupted=false
+trap 'interrupted=true; cp_interrupt_request' INT TERM
+
+run_step() {
+  local step="$1" status
+  shift
+  while :; do
+    printf '\nStep: %s\n' "$step"
+    if bash "$(dirname "${BASH_SOURCE[0]}")/$step.sh" "$@"; then
+      return 0
+    else
+      status=$?
+    fi
+    if [ "$interrupted" = true ] || cp_interrupted; then
+      return 75
+    fi
+    if [ "$status" -eq 75 ] && [ -z "${CP_MAX_MINUTES:-}" ]; then
+      printf 'Step %s is resumable; retrying from Azure state.\n' "$step"
+      continue
+    fi
+    return "$status"
+  done
+}
+
+main() {
+  local tier_b=false run version
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --tier-b) [ "$tier_b" = false ] || cp_fail "Duplicate --tier-b option."; tier_b=true ;;
+      *) cp_fail "Usage: ./deploy.sh up [--tier-b]" ;;
+    esac
+    shift
+  done
+  cp_init
+  cp_release_source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return $?
+  if [ -n "${CP_RELEASE_NUMBER:-}" ]; then
+    version="$CP_RELEASE_NUMBER"
+    cp_release_version_check "$version" || return $?
+  else
+    version="$(cp_release_default_version)" || return $?
+    CP_RELEASE_NUMBER="$version"
+    export CP_RELEASE_NUMBER
+  fi
+  if [ -n "${CP_RUN_ID:-}" ]; then
+    run="$CP_RUN_ID"
+  else
+    run="r$(printf '%s\n' "$AZURE_SUBSCRIPTION_ID/$AZURE_RESOURCE_GROUP/$CP_SOURCE_COMMIT/$version" |
+      sha256sum | cut -c1-6)"
+  fi
+  cp_run_id_ok "$run" || cp_fail "Invalid run ID."
+  export CP_RUN_ID="$run"
+  cp_release_preflight "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return $?
+  run_step check
+  run_step platform-up
+  run_step mirror-images
+  run_step registry-check
+  run_step build-release
+  run_step cloud-zone-up "$version"
+  run_step cloud-smoke
+  printf 'Run ID: %s\nRelease version: %s\n' "$run" "$version"
+  run_step site-up "$run" "$version"
+  if [ "$tier_b" = true ]; then
+    if [ -n "${TIER_B_INSTANCE_REGION:-}" ]; then
+      run_step tier-b-up "$run" "$TIER_B_INSTANCE_REGION"
+    else
+      run_step tier-b-up "$run"
+    fi
+    run_step tier-b-site-up "$run" "$version"
+  fi
+}
+
+main "$@"

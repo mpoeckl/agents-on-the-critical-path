@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-b-policy-check <run>
+# Usage: ./deploy.sh tier-b-policy-check <run>
 # Checks the stable Azure Policy extension and its Gatekeeper admission on the Tier B cluster.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
@@ -146,7 +146,7 @@ main() {
   trap policy_on_exit EXIT
   trap 'exit 1' INT TERM
   if [ "$#" -ne 1 ] || ! cp_run_id_ok "$1"; then
-    echo "Usage: /azure tier-b-policy-check <run>"
+    echo "Usage: ./deploy.sh tier-b-policy-check <run>"
     return 1
   fi
   cp_init || return 1

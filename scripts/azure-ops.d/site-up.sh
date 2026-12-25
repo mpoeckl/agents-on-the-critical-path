@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure site-up <run> [<release version>] [<profile>]
+# Usage: ./deploy.sh site-up <run> [<release version>] [<profile>]
 # Creates the cloud site for a Tier A run.
 set -euo pipefail
 SITE_UP_STARTED="$SECONDS"
@@ -99,7 +99,7 @@ main() {
     return 1
   fi
   [ "$#" -ge 1 ] && [ "$#" -le 3 ] || {
-    echo "Usage: /azure site-up <run> [<release version>] [<profile>]"
+    echo "Usage: ./deploy.sh site-up <run> [<release version>] [<profile>]"
     return 1
   }
   cp_run_id_ok "$1" || {

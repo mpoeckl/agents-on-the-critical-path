@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-report_directory="${EVALUATION_REPORT_DIRECTORY:-${RUNNER_TEMP:-/tmp}/critical-path-evaluation}"
+report_directory="${EVALUATION_REPORT_DIRECTORY:-${TMPDIR:-/tmp}/critical-path-evaluation}"
 cases=""
 repeats=""
 trace_enabled=false
@@ -36,7 +36,7 @@ report="$report_directory/hello-v1.hello-explorer.report.json"
 if [ "$diagnostic" = true ]; then report="$report_directory/hello-v1.hello-explorer.diagnostic.json"; fi
 trace="$report_directory/hello-v1.hello-explorer.trace.jsonl"
 baseline="$root/samples/hello-world/evaluation/hello-v1.rules-only.report.json"
-log_directory="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+log_directory="${TMPDIR:-/tmp}"
 mkdir -p "$log_directory"
 log="$(mktemp "$log_directory/evaluate-agents.XXXXXX.log")"
 

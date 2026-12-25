@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure link-loss-check <run>
+# Usage: ./deploy.sh link-loss-check <run>
 # Verify the Tier A exchange during and after a Service Bus link interruption.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
@@ -1070,7 +1070,7 @@ load_settings() {
 
 main() {
   [ "$#" -eq 1 ] && cp_run_id_ok "$1" || {
-    echo "Usage: /azure link-loss-check <run>" >&2
+    echo "Usage: ./deploy.sh link-loss-check <run>" >&2
     return 1
   }
   cp_init

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-b-site-down <run>
+# Usage: ./deploy.sh tier-b-site-down <run>
 # Removes the Azure Local site while retaining its reusable SQL image.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
@@ -67,7 +67,7 @@ tier_b_site_remove_sql_instances() {
 
 main() {
   [ "$#" -eq 1 ] || {
-    echo "Usage: /azure tier-b-site-down <run>"
+    echo "Usage: ./deploy.sh tier-b-site-down <run>"
     return 1
   }
   cp_run_id_ok "$1" || {

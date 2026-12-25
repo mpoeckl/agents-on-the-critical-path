@@ -13,6 +13,16 @@ run_part() {
   local name="$1"
   shift
   : > "$log_file"
+  if [ "$name" = "Infrastructure tests" ]; then
+    if "$@" 2>&1 | tee "$log_file"; then
+      return
+    else
+      local status=$?
+      printf 'failed: %s (exit %s)\n' "$name" "$status"
+      failures=1
+      return
+    fi
+  fi
   if "$@" >"$log_file" 2>&1; then
     if [ "$name" = "Infrastructure tests" ] || grep -q '^skipped:' "$log_file"; then
       cat "$log_file"
@@ -94,7 +104,7 @@ check_kustomize() {
 }
 
 check_shell() {
-  local -a files=()
+  local -a files=(deploy.sh)
   local directory file
   for directory in scripts/azure-ops.d scripts/build scripts/tier-a infra; do
     [ -d "$directory" ] || continue
@@ -114,6 +124,6 @@ run_part "Bicep build and lint" check_bicep
 run_part "Kustomize build and kubeconform" check_kustomize
 run_part "ShellCheck" check_shell
 run_part "Infrastructure tests" env INFRA_TOOLS_REQUIRED=1 uv run pytest tests/infra -q \
-  -n auto --dist loadgroup --durations=15
+  -n auto --dist loadgroup --durations=15 -o faulthandler_timeout=300
 
 exit "$failures"

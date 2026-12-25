@@ -559,7 +559,7 @@ def test_missing_platform_service_outputs_refuse_deployment(
     env["AZ_MISSING_OUTPUT"] = output
     result = _run_up(env)
     assert result.returncode == 1
-    assert "/azure platform-up" in result.stdout
+    assert "./deploy.sh platform-up" in result.stdout
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 

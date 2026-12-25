@@ -7,11 +7,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
 BOOTSTRAP = ROOT / "scripts/bootstrap-test-subscription.sh"
 
 
@@ -44,7 +45,11 @@ printf '%s\\n' "$AZ_PROVIDERS"
 
 def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(DISPATCHER), command],
+        [
+            "bash",
+            str(COMMAND_DIRECTORY / f"{shlex.split(command)[1]}.sh"),
+            *shlex.split(command)[2:],
+        ],
         capture_output=True,
         check=False,
         text=True,
@@ -69,7 +74,7 @@ def test_lists_the_state_of_every_required_provider(tmp_path: Path) -> None:
     states.append({"namespace": "Microsoft.Web", "state": "NotRegistered"})
     states.append({"namespace": "Microsoft.Unrelated", "state": "Registered"})
     env = _environment(tmp_path, states)
-    result = _run("/azure providers", env)
+    result = _run("./deploy.sh providers", env)
     assert result.returncode == 0, result.stdout
     rows = {
         line.split("|")[1].strip(): line.split("|")[2].strip()
@@ -87,6 +92,6 @@ def test_lists_the_state_of_every_required_provider(tmp_path: Path) -> None:
 
 def test_refuses_arguments(tmp_path: Path) -> None:
     env = _environment(tmp_path, [])
-    result = _run("/azure providers Microsoft.Web", env)
+    result = _run("./deploy.sh providers Microsoft.Web", env)
     assert result.returncode != 0
     assert not (tmp_path / "az-arguments.txt").exists()

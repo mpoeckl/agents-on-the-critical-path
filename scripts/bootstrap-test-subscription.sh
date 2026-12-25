@@ -4,8 +4,8 @@
 #
 # Prerequisites: subscription Owner, or Contributor together with User Access
 # Administrator or Role Based Access Control Administrator; directory read access
-# to service principals; az, jq and curl; and the GitHub CLI signed in with
-# repository administration rights, or use --skip-github.
+# to service principals; az and jq. Federation setup also needs curl and the
+# GitHub CLI signed in with repository administration rights, or use --skip-github.
 #
 # Setup registers the deployment providers, creates the resource group with project,
 # purpose and Azure Local and Kubernetes runtime service principal object ID tags,
@@ -17,6 +17,8 @@
 # and Role Based Access Control Administrator, and Reader on the subscription.
 # It sets five repository variables and, if both webhook options are supplied,
 # the optional supervisor webhook secrets. --skip-github prints the variables.
+# --no-federation only registers providers and prepares the tagged resource group.
+# It creates no deployment identity, federated credential or repository setting.
 # A second setup run changes nothing when the existing setup is correct.
 #
 # --check changes nothing and reports the setup and capabilities. --remove previews
@@ -27,6 +29,7 @@
 # Every mode reports capabilities; the table never requests quota.
 #
 #   bash scripts/bootstrap-test-subscription.sh --subscription <id>
+#   bash scripts/bootstrap-test-subscription.sh --subscription <id> --no-federation
 #   bash scripts/bootstrap-test-subscription.sh --subscription <id> --check
 #   bash scripts/bootstrap-test-subscription.sh --subscription <id> --remove --yes
 #
@@ -50,12 +53,13 @@ MODE=setup
 YES=0
 FORCE=0
 SKIP_GITHUB=0
+NO_FEDERATION=0
 AZURE_LOCAL_APP_ID="1412d89f-b8a8-4111-b4fd-e82905cbd85d"
 KUBERNETES_RUNTIME_APP_ID="087fca6e-4606-4d41-b3f6-5ebdf75b8b4c"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-  echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--repo <owner/repo>] [--webhook-url <url> --webhook-secret <secret>] [--skip-github] [--check | --remove [--yes] [--force]]"
+  echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--repo <owner/repo>] [--webhook-url <url> --webhook-secret <secret>] [--skip-github | --no-federation] [--check | --remove [--yes] [--force]]"
   echo "Default: set up the subscription. --check: inspect without changes. --remove: preview removal; add --yes to remove."
 }
 while [ "$#" -gt 0 ]; do
@@ -77,12 +81,15 @@ while [ "$#" -gt 0 ]; do
     --yes) YES=1; shift ;;
     --force) FORCE=1; shift ;;
     --skip-github) SKIP_GITHUB=1; shift ;;
+    --no-federation) NO_FEDERATION=1; SKIP_GITHUB=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) usage >&2; exit 1 ;;
   esac
 done
 [ -n "$SUBSCRIPTION" ] || { echo "--subscription is required" >&2; exit 1; }
-[[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Invalid repository." >&2; exit 1; }
+if [ "$NO_FEDERATION" -eq 0 ]; then
+  [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Invalid repository." >&2; exit 1; }
+fi
 if [ "$MODE" != remove ] && { [ "$YES" -eq 1 ] || [ "$FORCE" -eq 1 ]; }; then
   echo "--yes and --force require --remove." >&2; exit 1
 fi
@@ -94,7 +101,9 @@ if [ "$MODE" = check ]; then
   set -E
   trap 'exit 2' ERR
 fi
-for tool in az jq curl; do
+tools=(az jq)
+[ "$NO_FEDERATION" -eq 1 ] || tools+=(curl)
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || { echo "$tool is required." >&2; [ "$MODE" = check ] && exit 2 || exit 1; }
 done
 
@@ -141,14 +150,18 @@ report() {
 
 preflight() {
   local principal type app_id assignments
-  type=$(jq -r '.user.type // ""' <<<"$account")
-  case "$type" in
-    user) principal=$(az ad signed-in-user show --query id -o tsv) || principal="" ;;
-    servicePrincipal)
-      app_id=$(jq -r '.user.name // ""' <<<"$account")
-      principal=$(az ad sp show --id "$app_id" --query id -o tsv) || principal="" ;;
-    *) principal="" ;;
-  esac
+  if [ "$NO_FEDERATION" -eq 1 ] && [ -n "${CP_DEPLOYER_OBJECT_ID:-}" ]; then
+    principal="$CP_DEPLOYER_OBJECT_ID"
+  else
+    type=$(jq -r '.user.type // ""' <<<"$account")
+    case "$type" in
+      user) principal=$(az ad signed-in-user show --query id -o tsv) || principal="" ;;
+      servicePrincipal)
+        app_id=$(jq -r '.user.name // ""' <<<"$account")
+        principal=$(az ad sp show --id "$app_id" --query id -o tsv) || principal="" ;;
+      *) principal="" ;;
+    esac
+  fi
   if [[ ! "$principal" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
     echo "Could not read the signed-in principal object ID." >&2; return 1
   fi
@@ -385,6 +398,9 @@ wait_for_providers() {
 inspect() {
   local provider state group identity principal client tags expected actual roles cred name subject var value variables
   GAPS=0
+  if [ "$NO_FEDERATION" -eq 1 ]; then
+    preflight || exit 2
+  fi
   printf '| Provisioned item | Status |\n| --- | --- |\n'
   for provider in "${providers[@]}"; do
     state=$(az provider show --namespace "$provider" --subscription "$SUBSCRIPTION" --query registrationState -o tsv 2>/dev/null) || state=""
@@ -404,6 +420,12 @@ inspect() {
     elif [ "${actual,,}" = "${expected,,}" ]; then report "Tag $name" OK
     else report "Tag $name" missing-or-incorrect; fi
   done
+  if [ "$NO_FEDERATION" -eq 1 ]; then
+    printf '| Federated deployment identity | not required |\n'
+    capabilities
+    if [ "$GAPS" -ne 0 ]; then exit 1; fi
+    return
+  fi
   identity=$(az identity show --name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || identity='{}'
   principal=$(jq -r '.principalId // ""' <<<"$identity")
   client=$(jq -r '.clientId // ""' <<<"$identity")
@@ -449,8 +471,10 @@ setup() {
   local group_exists group identities credentials variables variable value secrets
   local -a args
   preflight
-  get_repo_subjects
-  role_condition
+  if [ "$NO_FEDERATION" -eq 0 ]; then
+    get_repo_subjects
+    role_condition
+  fi
   echo "Registering resource providers"
   for provider in "${providers[@]}"; do
     state=$(az provider show --namespace "$provider" --subscription "$SUBSCRIPTION" --query registrationState -o tsv --only-show-errors)
@@ -478,6 +502,13 @@ setup() {
     az group update --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" \
       --set "tags.project=agents-on-the-critical-path" "tags.purpose=test" \
       "tags.cpAzureLocalProviderObjectId=$local_id" "tags.cpKubernetesRuntimeObjectId=$runtime_id" --output none
+  fi
+  if [ "$NO_FEDERATION" -eq 1 ]; then
+    echo "Federation and deployment identity setup skipped."
+    GAPS=0
+    capabilities
+    if [ "$GAPS" -ne 0 ]; then echo "Some capabilities could not be verified; review the table before deployment." >&2; fi
+    return
   fi
   identities=$(az identity list --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json)
   jq -e 'type == "array"' <<<"$identities" >/dev/null

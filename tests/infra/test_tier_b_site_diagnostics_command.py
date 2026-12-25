@@ -415,8 +415,8 @@ def test_diagnostics_reports_model_log_after_cluster_state(tmp_path: Path) -> No
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
-        ([], "Usage: /azure tier-b-site-diagnostics <run>"),
-        ([RUN, "extra"], "Usage: /azure tier-b-site-diagnostics <run>"),
+        ([], "Usage: ./deploy.sh tier-b-site-diagnostics <run>"),
+        ([RUN, "extra"], "Usage: ./deploy.sh tier-b-site-diagnostics <run>"),
         (["R1A2B3C"], "Invalid run ID"),
         (["r1a2b3"], "Invalid run ID"),
     ],

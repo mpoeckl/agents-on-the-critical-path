@@ -1028,7 +1028,7 @@ def test_site_up_rejects_bad_run_and_release_without_azure_calls(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     assert UP.read_text(encoding="utf-8").splitlines()[1] == (
-        "# Usage: /azure site-up <run> [<release version>] [<profile>]"
+        "# Usage: ./deploy.sh site-up <run> [<release version>] [<profile>]"
     )
     env, log = fake_az
     invalid_run = run_command(UP, env, "bad")
@@ -1069,7 +1069,7 @@ def test_site_up_requires_platform_data_collection_endpoint_output(
     result = run_command(UP, env, RUN)
     assert result.returncode == 1
     assert "Platform output telemetryDataCollectionEndpointId is missing." in result.stdout
-    assert "Run /azure platform-up." in result.stdout
+    assert "Run ./deploy.sh platform-up." in result.stdout
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
@@ -1089,7 +1089,7 @@ def test_site_up_requires_each_telemetry_platform_output(
     env[environment] = "1"
     result = run_command(UP, env, RUN)
     assert result.returncode == 1
-    assert f"Platform output {output} is missing. Run /azure platform-up." in (
+    assert f"Platform output {output} is missing. Run ./deploy.sh platform-up." in (
         result.stdout + result.stderr
     )
     assert "stack group create" not in log.read_text(encoding="utf-8")

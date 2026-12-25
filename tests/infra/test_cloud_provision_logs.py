@@ -7,11 +7,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
 HELPERS = ROOT / "scripts/azure-ops.d/_provisioning.sh"
 FAILURE = "failed:provisioning step=unit:workflow-host:user error=ProgrammingError sql=33134"
 LOG = "\n".join(
@@ -82,7 +83,11 @@ esac
 
 def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(DISPATCHER), command],
+        [
+            "bash",
+            str(COMMAND_DIRECTORY / f"{shlex.split(command)[1]}.sh"),
+            *shlex.split(command)[2:],
+        ],
         capture_output=True,
         check=False,
         text=True,
@@ -104,7 +109,7 @@ def test_filter_keeps_only_allowlisted_provisioning_lines() -> None:
 
 def test_reports_lines_and_events_of_the_latest_execution(tmp_path: Path) -> None:
     env = _environment(tmp_path)
-    result = _run("/azure cloud-provision-logs", env)
+    result = _run("./deploy.sh cloud-provision-logs", env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "| cp-provision-cloud-new5678 | Failed |" in result.stdout
     assert "Provisioning log lines read: 6" in result.stdout
@@ -127,12 +132,14 @@ def test_reports_lines_and_events_of_the_latest_execution(tmp_path: Path) -> Non
 
 
 def test_refuses_an_invalid_execution_name(tmp_path: Path) -> None:
-    result = _run("/azure cloud-provision-logs Bad/Name", _environment(tmp_path))
+    result = _run("./deploy.sh cloud-provision-logs Bad/Name", _environment(tmp_path))
     assert result.returncode == 1
     assert "Invalid execution name." in result.stdout
 
 
 def test_reports_an_unknown_execution(tmp_path: Path) -> None:
-    result = _run("/azure cloud-provision-logs cp-provision-cloud-none000", _environment(tmp_path))
+    result = _run(
+        "./deploy.sh cloud-provision-logs cp-provision-cloud-none000", _environment(tmp_path)
+    )
     assert result.returncode == 1
     assert "No execution of the cloud provisioning job was found." in result.stdout

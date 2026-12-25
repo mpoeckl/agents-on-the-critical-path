@@ -674,6 +674,14 @@ for ((index = 1; index <= $#; index++)); do
   fi
 done
 case "$1 $2 $3" in
+  "account show "*)
+    printf '{"user":{"type":"%s","name":"%s"}}\\n' \
+      "${AZ_USER_TYPE:-servicePrincipal}" "${AZ_USER_NAME:-pipeline-client-id}"
+    ;;
+  "ad signed-in-user"*)
+    printf '%s\\n' "${AZ_DEPLOYER_ID:-12345678-9abc-4def-8123-456789abcdef}"
+    ;;
+  "ad sp"*) printf '%s\\n' "${AZ_DEPLOYER_ID:-12345678-9abc-4def-8123-456789abcdef}" ;;
   "group show "*)
     if [ "$query" = "id" ]; then
       printf '%s\\n' "$AZ_GROUP_ID"
@@ -683,6 +691,8 @@ case "$1 $2 $3" in
   "role assignment list")
     if [[ "$query" == *"Azure Deployment Stack Owner"* ]]; then
       printf '%s\\n' "${AZ_ROLE_OWNER:-None}"
+    elif [[ "$query" == *"roleDefinitionName=='Owner'"* ]]; then
+      printf '%s\\n' "${AZ_DEPLOYER_OWNER:-None}"
     elif [[ "$query" == *"Monitoring Data Reader"* ]]; then
       printf '%s\\n' "${AZ_ROLE_MONITORING:-None}"
     else
@@ -821,6 +831,8 @@ esac
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
         "AZURE_CLIENT_ID": "pipeline-client-id",
+        "AZ_USER_TYPE": "servicePrincipal",
+        "AZ_USER_NAME": "pipeline-client-id",
         "CP_BICEP_BIN": str(bicep_path),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
@@ -955,6 +967,80 @@ def test_platform_up_generates_a_generation_and_grants_all_missing_roles(
     assert GUID not in result.stdout.lower()
 
 
+def test_platform_up_assigns_deployer_object_without_client_id(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env.pop("AZURE_CLIENT_ID")
+    env.update(
+        {
+            "CP_DEPLOYER_OBJECT_ID": GUID,
+            "AZ_USER_TYPE": "servicePrincipal",
+        }
+    )
+    result = run_azure("platform-up", env)
+    skip_if_avm_registry_blocked(result)
+    assert result.returncode == 0, result.stderr
+    role_creates = [
+        call for call in read_az_calls(log_path) if call[:3] == ["role", "assignment", "create"]
+    ]
+    assert len(role_creates) == 3
+    assert all(
+        call[call.index("--assignee-object-id") + 1] == GUID
+        and call[call.index("--assignee-principal-type") + 1] == "ServicePrincipal"
+        for call in role_creates
+    )
+    assert not any(call[:2] == ["identity", "list"] for call in read_az_calls(log_path))
+
+
+def test_platform_up_resolves_service_principal_without_override(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env.pop("AZURE_CLIENT_ID", None)
+    env.pop("CP_DEPLOYER_OBJECT_ID", None)
+    env["AZ_USER_TYPE"] = "servicePrincipal"
+    result = run_azure("platform-up", env)
+    skip_if_avm_registry_blocked(result)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = read_az_calls(log_path)
+    assert any(call[:3] == ["ad", "sp", "show"] for call in calls)
+    roles = [call for call in calls if call[:3] == ["role", "assignment", "create"]]
+    assert roles
+    assert all(
+        call[call.index("--assignee-principal-type") + 1] == "ServicePrincipal" for call in roles
+    )
+
+
+def test_platform_up_uses_user_principal_type(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env.pop("AZURE_CLIENT_ID")
+    env["AZ_USER_TYPE"] = "user"
+    result = run_azure("platform-up", env)
+    skip_if_avm_registry_blocked(result)
+    assert result.returncode == 0, result.stderr
+    role_creates = [
+        call for call in read_az_calls(log_path) if call[:3] == ["role", "assignment", "create"]
+    ]
+    assert len(role_creates) == 3
+    assert all(call[call.index("--assignee-principal-type") + 1] == "User" for call in role_creates)
+
+
+def test_platform_up_skips_role_assignments_for_owner(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env.pop("AZURE_CLIENT_ID")
+    env.update({"CP_DEPLOYER_OBJECT_ID": GUID, "AZ_DEPLOYER_OWNER": "owner-assignment"})
+    result = run_azure("platform-up", env)
+    skip_if_avm_registry_blocked(result)
+    assert result.returncode == 0, result.stderr
+    assert "Deployer is Owner" in result.stdout
+    assert not any(call[:3] == ["role", "assignment", "create"] for call in read_az_calls(log_path))
+
+
 @pytest.mark.parametrize(
     "stacks",
     [
@@ -969,8 +1055,8 @@ def test_platform_down_refuses_while_dependent_stacks_exist(
     env["AZ_STACKS_rg_test"] = stacks
     result = run_azure("platform-down", env)
     assert result.returncode == 1
-    assert "/azure sweep --all" in result.stdout
-    assert "/azure cloud-zone-down" in result.stdout
+    assert "./deploy.sh sweep --all" in result.stdout
+    assert "./deploy.sh cloud-zone-down" in result.stdout
     assert not any(call[:3] == ["stack", "group", "delete"] for call in read_az_calls(log_path))
 
 
@@ -1389,7 +1475,7 @@ def test_platform_whatif_rejects_unknown_profile(
     env, log_path = fake_az
     result = run_azure("platform-whatif", env, "unknown")
     assert result.returncode == 1
-    assert "Usage: /azure platform-whatif [fidelity]" in result.stdout
+    assert "Usage: ./deploy.sh platform-whatif [fidelity]" in result.stdout
     assert not log_path.exists()
 
 
@@ -1399,7 +1485,7 @@ def test_platform_up_refuses_profile_argument(
     env, log_path = fake_az
     result = run_azure("platform-up", env, "fidelity")
     assert result.returncode == 1
-    assert "Usage: /azure platform-up" in result.stdout
+    assert "Usage: ./deploy.sh platform-up" in result.stdout
     assert not log_path.exists()
 
 

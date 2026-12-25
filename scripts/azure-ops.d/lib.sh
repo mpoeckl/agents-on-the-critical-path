@@ -29,6 +29,22 @@ cp_command_start() {
   cp_max_init || return $?
 }
 
+cp_command_usage() {
+  awk '
+    /^# Usage: / {
+      sub(/^# Usage: /, "")
+      usage = $0
+      if (getline > 0) {
+        sub(/^# /, "")
+        purpose = $0
+      }
+      print usage
+      print purpose
+      exit
+    }
+  ' "$1"
+}
+
 cp_command_stop_grace() {
   local command="${1:-}" grace="${CP_STOP_GRACE_SECONDS:-}"
   if [ -z "$grace" ]; then
@@ -163,7 +179,11 @@ CP_JQ_TIME='def cp_epoch:
        end));'
 
 cp_sanitise() {
-  sed -u -E 's/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}/<id>/g'
+  if [ "${CP_MASK_IDENTIFIERS:-true}" = false ]; then
+    cat
+  else
+    sed -u -E 's/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}/<id>/g'
+  fi
 }
 
 cp_run_id_ok() {
@@ -220,7 +240,7 @@ cp_az_error_code() {
 }
 
 cp_generation() {
-  local stack="$1" resource_group="$2" generation response
+  local stack="$1" resource_group="$2" known_only="${3:-false}" generation response
   if response="$(az stack group show --name "$stack" --resource-group "$resource_group" \
     --query tags.generation -o tsv --only-show-errors 2>&1)"; then
     generation="$response"
@@ -233,6 +253,8 @@ cp_generation() {
   fi
   if [ -n "$generation" ] && [ "$generation" != "None" ]; then
     printf '%s\n' "$generation"
+  elif [ "$known_only" = true ] && [ -z "${CP_NEW_GENERATION:-}" ]; then
+    printf '\n'
   else
     printf 'g%s\n' "${CP_NEW_GENERATION:-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')}"
   fi
@@ -697,6 +719,47 @@ cp_release_default_version() {
   fi
   cp_release_version_check "$version" || return $?
   printf '%s\n' "$version"
+}
+
+cp_release_preflight() {
+  local root="$1" commit="$CP_SOURCE_COMMIT" repository_url="$CP_SOURCE_REPOSITORY"
+  local changes refs remote_commit _remote_ref remote_match=false error_file attempt remaining
+  changes="$(git -C "$root" status --porcelain 2>/dev/null)" &&
+    [ -z "$changes" ] || {
+    echo "Source tree is not clean." >&2
+    return 3
+  }
+  (( $(cp_remaining) > 0 )) || return 75
+  error_file="$(mktemp)" || return 1
+  for attempt in 1 2 3 4; do
+    remaining="$(cp_remaining)"
+    if refs="$(GIT_TERMINAL_PROMPT=0 timeout "$remaining" git ls-remote "$repository_url" 2>"$error_file")"; then
+      break
+    fi
+    if (( $(cp_remaining) <= 0 )); then rm -f "$error_file"; return 75; fi
+    if (( attempt == 4 )) || ! cp_wait_transient_error "$(<"$error_file")"; then
+      rm -f "$error_file"
+      echo "The source remote could not be read." >&2
+      return 1
+    fi
+    cp_az_retry_delay "$attempt" || {
+      rm -f "$error_file"
+      (( $(cp_remaining) > 0 )) && return 1 || return 75
+    }
+  done
+  rm -f "$error_file"
+  while read -r remote_commit _remote_ref; do
+    [[ "$remote_commit" =~ ^[0-9a-f]{40}$ ]] || continue
+    if [ "$remote_commit" = "$commit" ] ||
+      git -C "$root" merge-base --is-ancestor "$commit" "$remote_commit" 2>/dev/null; then
+      remote_match=true
+      break
+    fi
+  done <<<"$refs"
+  if [ "$remote_match" != true ]; then
+    echo "Source commit is not available on the remote. Push it, or fetch the remote and run the command again." >&2
+    return 3
+  fi
 }
 
 cp_release_parse_markers() {

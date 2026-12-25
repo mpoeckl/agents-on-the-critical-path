@@ -221,7 +221,7 @@ def test_wrong_arguments_are_rejected_without_cloud_or_node_calls(tmp_path: Path
     result = _run_harness(tmp_path, "bad")
 
     assert result.returncode != 0
-    assert "Usage: /azure incident-drill" in result.stdout
+    assert "Usage: ./deploy.sh incident-drill" in result.stdout
     assert _events(tmp_path) == []
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure platform-whatif [fidelity]
+# Usage: ./deploy.sh platform-whatif [fidelity]
 # Shows the proposed changes to the platform layer
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -39,10 +39,10 @@ build_parameters() {
 }
 
 main() {
-  [ "$#" -le 1 ] || cp_fail "Usage: /azure platform-whatif [fidelity]"
+  [ "$#" -le 1 ] || cp_fail "Usage: ./deploy.sh platform-whatif [fidelity]"
   local parameter_file="$root/infra/platform/test.bicepparam"
   if [ "$#" -eq 1 ]; then
-    [ "$1" = "fidelity" ] || cp_fail "Usage: /azure platform-whatif [fidelity]"
+    [ "$1" = "fidelity" ] || cp_fail "Usage: ./deploy.sh platform-whatif [fidelity]"
     parameter_file="$root/infra/platform/fidelity.bicepparam"
   fi
   cp_init

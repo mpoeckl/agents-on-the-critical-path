@@ -7,6 +7,7 @@ import json
 import os
 import re
 import select
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -15,7 +16,7 @@ import pytest
 from critical_path.core.ids import IdPrefix, is_generated_id
 
 ROOT = Path(__file__).resolve().parents[2]
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+DISPATCHER = ROOT / "deploy.sh"
 LIBRARY = ROOT / "scripts/azure-ops.d/lib.sh"
 GUID = "12345678-9ABC-4def-8123-456789abcdef"
 
@@ -99,6 +100,12 @@ def test_managed_vm_run_command_preserves_local_signal(stage: str, tmp_path: Pat
 source "$CP_LIBRARY"
 az() {
   case "$1 $2 $3" in
+    "account show --query")
+      printf 'active-subscription\\n'
+      ;;
+    "version --output json")
+      printf '{"azure-cli":"2.70.0"}\\n'
+      ;;
     "vm run-command show")
       if [ "$STAGE" = initial-show ] || { [ "$STAGE" = poll-show ] && [ -f "$CREATED" ]; }; then
         return 143
@@ -461,7 +468,7 @@ def test_invalid_wait_interval_fails_before_azure(tmp_path: Path) -> None:
     az.chmod(0o755)
     marker = tmp_path / "called"
     result = subprocess.run(
-        ["bash", str(DISPATCHER), "/azure whoami"],
+        ["bash", str(DISPATCHER), "info", "whoami"],
         env=os.environ
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
@@ -516,12 +523,27 @@ def test_invalid_release_version_fails_preflight_before_azure(tmp_path: Path, co
     az_log = tmp_path / "az.log"
     fake_az = tmp_path / "az"
     fake_az.write_text(
-        '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >>"$AZ_LOG"\n',
+        "#!/usr/bin/env bash\n"
+        'if [[ "$*" == "account show --query id --output tsv --only-show-errors" ]]; then\n'
+        '  printf "%s\\n" active-subscription\n'
+        "else\n"
+        '  printf \'%s\\n\' "$*" >>"$AZ_LOG"\n'
+        "fi\n",
         encoding="utf-8",
     )
     fake_az.chmod(0o755)
     result = subprocess.run(
-        ["bash", str(DISPATCHER), f"/azure {command}"],
+        [
+            "bash",
+            str(DISPATCHER),
+            "--subscription",
+            "active-subscription",
+            "--location",
+            "swedencentral",
+            "--resource-group",
+            "rg-test",
+            *shlex.split(command),
+        ],
         env=os.environ
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
@@ -683,6 +705,9 @@ for ((index = 1; index <= $#; index++)); do
   fi
 done
 case "$1 $2 $3" in
+  "account show --query")
+    printf 'active-subscription\\n'
+    ;;
   "stack group show")
     if [ -n "${AZ_STACK_ERROR:-}" ]; then
       printf '%s\\n' "$AZ_STACK_ERROR" >&2
@@ -726,16 +751,31 @@ esac
     az_path.chmod(0o755)
     env = os.environ | {
         "AZ_LOG": str(log_path),
+        "AZURE_SUBSCRIPTION_ID": "active-subscription",
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
+        "CP_CONFIG": str(tmp_path / "deploy.env"),
+        "CP_LOG_DIR": str(tmp_path / "logs"),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
+    (tmp_path / "deploy.env").touch()
     return env, log_path
 
 
 def run_azure(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    arguments = shlex.split(command)
     return subprocess.run(
-        ["bash", str(DISPATCHER), command],
+        [
+            "bash",
+            str(DISPATCHER),
+            "--subscription",
+            "active-subscription",
+            "--location",
+            "swedencentral",
+            "--resource-group",
+            "rg-test",
+            *arguments,
+        ],
         capture_output=True,
         check=False,
         text=True,
@@ -744,18 +784,26 @@ def run_azure(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[
 
 
 def test_help_lists_command_file_usage(fake_az: tuple[dict[str, str], Path]) -> None:
-    output = run_azure("/azure help", fake_az[0]).stdout
-    assert "Deployment, test and removal" in output
-    assert "`/azure status`" in output
+    output = run_azure("help", fake_az[0]).stdout
+    assert "Usage: ./deploy.sh [options]" in output
+    for path in sorted((ROOT / "scripts/azure-ops.d").glob("*.sh")):
+        if path.name.startswith("_") or path.name == "lib.sh":
+            continue
+        usage = next(
+            line.removeprefix("# Usage: ")
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("# Usage: ")
+        )
+        assert usage in output
 
 
 @pytest.mark.parametrize("word", ["missing", "bad/name", "..", "unknown-command"])
 def test_dispatcher_refuses_unknown_and_invalid_words(
     fake_az: tuple[dict[str, str], Path], word: str
 ) -> None:
-    result = run_azure(f"/azure {word}", fake_az[0])
-    assert result.returncode == 1
-    assert "Unknown command" in result.stdout
+    result = run_azure(word, fake_az[0])
+    assert result.returncode in {2, 3}
+    assert "Unknown command" in result.stderr or "Invalid command" in result.stderr
 
 
 def test_skus_reports_trusted_launch_and_generations(
@@ -784,7 +832,7 @@ def test_skus_reports_trusted_launch_and_generations(
         ]
     )
     result = run_azure(
-        "/azure skus swedencentral Standard_NC24ads_A100_v4 Standard_NC4as_T4_v3 Standard_X1", env
+        "info skus swedencentral Standard_NC24ads_A100_v4 Standard_NC4as_T4_v3 Standard_X1", env
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "| Trusted launch | Generations | Restrictions |" in result.stdout
@@ -833,7 +881,7 @@ def test_status_outputs_tables_without_identifiers(
         '{"id":"/subscriptions/' + GUID + '/resourceGroups/rg-test/providers/example/c",'
         '"name":"' + GUID + '","type":"Example/unmanaged"}]'
     )
-    result = run_azure("/azure status", env)
+    result = run_azure("status", env)
     assert result.returncode == 0, result.stdout
     assert "## Deployment stacks" in result.stdout
     assert "## Site runs" in result.stdout
@@ -871,7 +919,7 @@ def test_status_lists_a_shared_group_once_and_skips_endpoint_interfaces(
         '"name":"pe-kv-cp-abc.nic.' + GUID + '","type":"Microsoft.Network/networkInterfaces"},'
         '{"id":"' + group + '/Example/leftover","name":"leftover","type":"Example/leftover"}]'
     )
-    result = run_azure("/azure status", env)
+    result = run_azure("status", env)
     assert result.returncode == 0, result.stdout
     assert result.stdout.count("| leftover | Example/leftover |") == 1
     assert "networkInterfaces" not in result.stdout
@@ -903,7 +951,7 @@ def test_status_reads_stack_lists_larger_than_one_argument(
             {"id": f"{group}/leftover", "name": "leftover", "type": "Example/leftover"},
         ]
     )
-    result = run_azure("/azure status", env)
+    result = run_azure("status", env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Argument list too long" not in result.stdout
     assert result.stdout.count("| leftover | Example/leftover |") == 1
@@ -1449,7 +1497,7 @@ def test_cloud_down_missing_resource_group_reports_failed_result(
 ) -> None:
     env, _ = fake_az
     env["AZ_STACK_ERROR"] = "ERROR: (ResourceGroupNotFound) missing"
-    result = run_azure("/azure cloud-zone-down", env)
+    result = run_azure("cloud-zone-down", env)
     assert result.returncode == 1
     assert "Resource group rg-test was not found." in result.stdout
     assert [line for line in result.stdout.splitlines() if line.startswith("RESULT ")] == [
@@ -1670,7 +1718,7 @@ def test_unbounded_azure_call_reports_expired_maximum(
 
 
 def test_azure_ops_commands_do_not_reference_github_credentials() -> None:
-    paths = [ROOT / "scripts" / "azure-ops.sh", *(ROOT / "scripts" / "azure-ops.d").rglob("*")]
+    paths = [ROOT / "deploy.sh", *(ROOT / "scripts" / "azure-ops.d").rglob("*")]
     for path in paths:
         if path.is_file() and "__pycache__" not in path.parts:
             contents = path.read_text(encoding="utf-8")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure mirror-images
+# Usage: ./deploy.sh mirror-images
 # Imports the pinned site images and charts into the private platform registry
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -79,7 +79,7 @@ PY
 }
 
 main() {
-  [ "$#" -eq 0 ] || cp_fail "Usage: /azure mirror-images"
+  [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh mirror-images"
   cp_init
   cp_deadline 90
   local entries outputs registry client state remaining payload result response index count run_status

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -20,7 +21,6 @@ def environment(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     scripts = tmp_path / "scripts"
     commands = scripts / "azure-ops.d"
     commands.mkdir(parents=True)
-    shutil.copy(ROOT / "scripts/azure-ops.sh", scripts)
     for name in ("setup-check.sh", "lib.sh"):
         shutil.copy(ROOT / "scripts/azure-ops.d" / name, commands)
     (scripts / "bootstrap-test-subscription.sh").write_text(
@@ -44,14 +44,18 @@ exit "$CHECK_STATUS"
         "GH_LOG": str(tmp_path / "gh-log"),
         "TEST_GUID": GUID,
     }
-    return scripts / "azure-ops.sh", env
+    return commands / "setup-check.sh", env
 
 
 def run_command(
     dispatcher: Path, env: dict[str, str], command: str
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(dispatcher), command], env=env, text=True, capture_output=True, check=False
+        ["bash", str(dispatcher), *shlex.split(command)[1:]],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
     )
 
 
@@ -61,12 +65,9 @@ def test_setup_check_reports_sanitised_tables(
 ) -> None:
     dispatcher, env = environment
     env["CHECK_STATUS"] = str(status)
-    response = run_command(dispatcher, env, "/azure setup-check")
+    response = run_command(dispatcher, env, "setup-check")
     assert response.returncode == 0, response.stdout + response.stderr
-    assert response.stdout.splitlines()[-2:] == [
-        f"Result: {result}",
-        "RESULT command=setup-check status=ok exit=0",
-    ]
+    assert response.stdout.splitlines()[-1] == f"Result: {result}"
     assert "| Provisioned item | Status |" in response.stdout
     assert "| Capability | Needed | Available | Result |" in response.stdout
     assert GUID not in response.stdout
@@ -86,7 +87,7 @@ def test_setup_check_reports_sanitised_tables(
 
 def test_setup_check_rejects_arguments(environment: tuple[Path, dict[str, str]]) -> None:
     dispatcher, env = environment
-    response = run_command(dispatcher, env, "/azure setup-check unexpected")
+    response = run_command(dispatcher, env, "setup-check unexpected")
     assert response.returncode != 0
     assert not Path(env["ARGUMENT_LOG"]).exists()
 
@@ -97,7 +98,7 @@ def test_setup_check_fails_when_script_cannot_run(
 ) -> None:
     dispatcher, env = environment
     env["CHECK_STATUS"] = str(status)
-    response = run_command(dispatcher, env, "/azure setup-check")
+    response = run_command(dispatcher, env, "setup-check")
     assert response.returncode != 0
     assert "could not run to completion" in response.stdout
     assert all(not line.startswith("Result:") for line in response.stdout.splitlines())
@@ -106,6 +107,6 @@ def test_setup_check_fails_when_script_cannot_run(
 def test_setup_check_requires_environment(environment: tuple[Path, dict[str, str]]) -> None:
     dispatcher, env = environment
     del env["AZURE_SUBSCRIPTION_ID"]
-    response = run_command(dispatcher, env, "/azure setup-check")
+    response = run_command(dispatcher, env, "setup-check")
     assert response.returncode != 0
     assert not Path(env["ARGUMENT_LOG"]).exists()

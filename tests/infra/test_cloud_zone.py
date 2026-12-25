@@ -1001,7 +1001,7 @@ def test_cloud_zone_up_requires_platform_success(fake_az: tuple[dict[str, str], 
     env["AZ_PLATFORM_STATE"] = "Failed"
     result = run_command(UP, env)
     assert result.returncode == 1
-    assert "Run /azure platform-up first" in result.stdout
+    assert "Run ./deploy.sh platform-up first" in result.stdout
     assert "unbound variable" not in result.stdout + result.stderr
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
@@ -1019,7 +1019,7 @@ def test_cloud_zone_up_preserves_stall_exit_status_and_result(
         }
     )
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure cloud-zone-up"],
+        ["bash", str(ROOT / "scripts/azure-ops.d/cloud-zone-up.sh")],
         capture_output=True,
         check=False,
         text=True,
@@ -1028,9 +1028,6 @@ def test_cloud_zone_up_preserves_stall_exit_status_and_result(
         timeout=10,
     )
     assert result.returncode == 4, result.stdout + result.stderr
-    assert [line for line in result.stdout.splitlines() if line.startswith("RESULT ")] == [
-        "RESULT command=cloud-zone-up status=stalled exit=4"
-    ]
     assert "stalled" in result.stdout
     assert "Failed resource:" not in result.stdout + result.stderr
 
@@ -1163,7 +1160,7 @@ def test_cloud_zone_down_refuses_site_stack(fake_az: tuple[dict[str, str], Path]
     env["AZ_SITE_STACKS"] = '[{"name":"cp-site-r1a2b3c"}]'
     result = run_command(DOWN, env)
     assert result.returncode == 1
-    assert "Run /azure sweep --all first" in result.stdout
+    assert "Run ./deploy.sh sweep --all first" in result.stdout
     assert "stack group delete" not in log.read_text(encoding="utf-8")
 
 

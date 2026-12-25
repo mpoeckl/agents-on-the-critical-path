@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-b-k8s-upgrade <run> [<version>]
+# Usage: ./deploy.sh tier-b-k8s-upgrade <run> [<version>]
 # Upgrades the Kubernetes control plane and node pools of the Tier B site.
 set -euo pipefail
 # shellcheck source=scripts/azure-ops.d/_tier_b_site.sh
@@ -110,7 +110,7 @@ upgrade_report_final() {
 
 main() {
   if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || ! cp_run_id_ok "$1"; then
-    echo "Usage: /azure tier-b-k8s-upgrade <run> [<version>]"
+    echo "Usage: ./deploy.sh tier-b-k8s-upgrade <run> [<version>]"
     return 1
   fi
   if [ "$#" -eq 2 ] && [[ ! "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then

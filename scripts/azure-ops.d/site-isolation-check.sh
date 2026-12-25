@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # shellcheck source=scripts/azure-ops.d/lib.sh
-# Usage: /azure site-isolation-check <run>
+# Usage: ./deploy.sh site-isolation-check <run>
 # Checks that the cloud site's network security group drops cloud-zone connections.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -57,7 +57,7 @@ site_private_addresses() {
 
 main() {
   if [ "$#" -ne 1 ] || ! cp_run_id_ok "$1"; then
-    echo "Usage: /azure site-isolation-check <run>"
+    echo "Usage: ./deploy.sh site-isolation-check <run>"
     return 1
   fi
   cp_init || return 1

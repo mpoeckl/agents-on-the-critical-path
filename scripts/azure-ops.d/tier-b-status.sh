@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-b-status <run>
+# Usage: ./deploy.sh tier-b-status <run>
 # Reports the LocalBox deployment progress and host state without exposing logs or credentials.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
@@ -277,7 +277,7 @@ tier_b_storage_policy_rows() {
 
 tier_b_status_snapshot() {
   [ "$#" -eq 1 ] || {
-    echo "Usage: /azure tier-b-status <run>"
+    echo "Usage: ./deploy.sh tier-b-status <run>"
     return 1
   }
   cp_run_id_ok "$1" || {

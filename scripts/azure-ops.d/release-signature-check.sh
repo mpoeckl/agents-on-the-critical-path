@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure release-signature-check <run>
+# Usage: ./deploy.sh release-signature-check <run>
 # Confirms that Flux rejects an invalidly signed release without applying it.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
@@ -144,7 +144,7 @@ main() {
   trap signature_on_exit EXIT
   trap 'exit 1' INT TERM
   [ "$#" -eq 1 ] || {
-    echo "Usage: /azure release-signature-check <run>"
+    echo "Usage: ./deploy.sh release-signature-check <run>"
     return 1
   }
   cp_run_id_ok "$1" || {

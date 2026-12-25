@@ -7,5 +7,6 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 .tools/
+/deploy.env
 deploy/inner-loop/.env
 deploy/inner-loop/collector-output/

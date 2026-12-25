@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-a-e2e <run>
+# Usage: ./deploy.sh tier-a-e2e <run>
 # Runs the hello-world partner message through approval, commit, read-back and ledger verification.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
@@ -405,7 +405,7 @@ run_flow() {
 
 main() {
   [ "$#" -eq 1 ] || {
-    echo "Usage: /azure tier-a-e2e <run>"
+    echo "Usage: ./deploy.sh tier-a-e2e <run>"
     return 1
   }
   cp_run_id_ok "$1" || {

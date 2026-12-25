@@ -38,11 +38,30 @@ def test_command_stop_grace(command: str, override: str, expected: str) -> None:
 
 def test_command_stop_grace_rejects_invalid_override(tmp_path: Path) -> None:
     az = tmp_path / "az"
-    az.write_text('#!/bin/sh\ntouch "$AZ_CALLED"\n', encoding="utf-8")
+    az.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = account ] && [ "$2" = show ]; then\n'
+        "  echo active-subscription\n"
+        "else\n"
+        '  touch "$AZ_CALLED"\n'
+        "fi\n",
+        encoding="utf-8",
+    )
     az.chmod(0o755)
     called = tmp_path / "called"
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure tier-a-run 0123456-42"],
+        [
+            "bash",
+            str(ROOT / "deploy.sh"),
+            "--subscription",
+            "active-subscription",
+            "--location",
+            "swedencentral",
+            "--resource-group",
+            "rg-test",
+            "tier-a-run",
+            "0123456-42",
+        ],
         env=os.environ
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
@@ -81,14 +100,30 @@ def test_site_profile_validator_accepts_fixed_profiles() -> None:
 
 def test_dispatcher_rejects_multiple_cloud_zone_arguments(tmp_path: Path) -> None:
     az = tmp_path / "az"
-    az.write_text('#!/bin/sh\ntouch "$AZ_CALLED"\n', encoding="utf-8")
+    az.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = account ] && [ "$2" = show ]; then\n'
+        "  echo active-subscription\n"
+        "else\n"
+        '  touch "$AZ_CALLED"\n'
+        "fi\n",
+        encoding="utf-8",
+    )
     az.chmod(0o755)
     called = tmp_path / "called"
     result = subprocess.run(
         [
             "bash",
-            str(ROOT / "scripts/azure-ops.sh"),
-            "/azure cloud-zone-up release_candidate-1 extra",
+            str(ROOT / "deploy.sh"),
+            "--subscription",
+            "active-subscription",
+            "--location",
+            "swedencentral",
+            "--resource-group",
+            "rg-test",
+            "cloud-zone-up",
+            "release_candidate-1",
+            "extra",
         ],
         env=os.environ
         | {
@@ -108,16 +143,36 @@ def test_dispatcher_rejects_multiple_cloud_zone_arguments(tmp_path: Path) -> Non
 
 def test_dispatcher_rejects_invalid_tier_a_run_id(tmp_path: Path) -> None:
     az = tmp_path / "az"
-    az.write_text('#!/bin/sh\ntouch "$AZ_CALLED"\n', encoding="utf-8")
+    az.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = account ] && [ "$2" = show ]; then\n'
+        "  echo active-subscription\n"
+        "else\n"
+        '  touch "$AZ_CALLED"\n'
+        "fi\n",
+        encoding="utf-8",
+    )
     az.chmod(0o755)
     called = tmp_path / "called"
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure tier-a-run 0123456-42"],
+        [
+            "bash",
+            str(ROOT / "deploy.sh"),
+            "--subscription",
+            "active-subscription",
+            "--location",
+            "swedencentral",
+            "--resource-group",
+            "rg-test",
+            "tier-a-run",
+            "0123456-42",
+        ],
         env=os.environ
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "AZ_CALLED": str(called),
             "CP_RUN_ID": "bad",
+            "CP_LOG_DIR": str(tmp_path / "logs"),
         },
         capture_output=True,
         text=True,
@@ -137,10 +192,11 @@ def test_dispatcher_rejects_invalid_tier_a_run_id(tmp_path: Path) -> None:
 def test_dispatcher_honours_stop_grace(
     tmp_path: Path, command: str, ignore_term: bool, override: str, minimum: float
 ) -> None:
-    scripts = tmp_path / "scripts"
+    repository = tmp_path / "repository"
+    scripts = repository / "scripts"
     commands = scripts / "azure-ops.d"
     commands.mkdir(parents=True)
-    shutil.copy(ROOT / "scripts/azure-ops.sh", scripts)
+    shutil.copy(ROOT / "deploy.sh", repository)
     shutil.copy(LIBRARY, commands)
     handler = "''" if ignore_term else "'echo handled > \"$HANDLED\"; exit 0'"
     (commands / f"{command}.sh").write_text(
@@ -149,14 +205,33 @@ def test_dispatcher_honours_stop_grace(
     )
     ready = tmp_path / "ready"
     handled = tmp_path / "handled"
+    az = tmp_path / "az"
+    az.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = account ] && [ "$2" = show ]; then\n'
+        "  echo active-subscription\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
     process = subprocess.Popen(
-        ["bash", str(scripts / "azure-ops.sh"), f"/azure {command} 0123456-42"],
+        [
+            "bash",
+            str(repository / "deploy.sh"),
+            command,
+            "0123456-42",
+        ],
         env=os.environ
         | {
             "READY_FILE": str(ready),
             "HANDLED": str(handled),
             "CP_STOP_GRACE_SECONDS": override,
-            "CP_RUN_ID": "r123abc",
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "AZURE_SUBSCRIPTION_ID": "active-subscription",
+            "AZURE_LOCATION": "swedencentral",
+            "AZURE_RESOURCE_GROUP": "rg-test",
+            "CP_LOG_DIR": str(tmp_path / "logs"),
+            **({"CP_RUN_ID": "r123abc"} if command == "tier-a-run" else {}),
         },
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -294,14 +369,48 @@ def test_command_interrupt_directory_is_removed_by_owner(tmp_path: Path) -> None
 
 def test_expired_maximum_survives_caller_error(tmp_path: Path) -> None:
     az = tmp_path / "az"
-    az.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+    az.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = account ] && [ "$2" = show ]; then\n'
+        "  echo active-subscription\n"
+        "else\n"
+        "  sleep 30\n"
+        "fi\n",
+        encoding="utf-8",
+    )
     az.chmod(0o755)
+    real_date = shutil.which("date")
+    assert real_date is not None
+    (tmp_path / "date").write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "if sys.argv[1:] == ['+%s']:\n"
+        "    counter = Path(os.environ['DATE_CALLS'])\n"
+        "    calls = int(counter.read_text()) + 1 if counter.exists() else 1\n"
+        "    counter.write_text(str(calls))\n"
+        "    print(200 if calls >= 5 else 100)\n"
+        "else:\n"
+        f"    os.execv({real_date!r}, [{real_date!r}, *sys.argv[1:]])\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "date").chmod(0o755)
     env = os.environ | {
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
-        "CP_MAX_MINUTES": "0",
+        "CP_MAX_MINUTES": "1",
+        "AZURE_SUBSCRIPTION_ID": "active-subscription",
+        "AZURE_LOCATION": "swedencentral",
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "CP_LOG_DIR": str(tmp_path / "logs"),
+        "DATE_CALLS": str(tmp_path / "date-calls"),
     }
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure whoami"],
+        [
+            "bash",
+            str(ROOT / "deploy.sh"),
+            "info",
+            "whoami",
+        ],
         cwd=ROOT,
         env=env,
         capture_output=True,
@@ -311,9 +420,9 @@ def test_expired_maximum_survives_caller_error(tmp_path: Path) -> None:
     )
     assert result.returncode == 75
     assert _result_lines(result.stdout) == [
-        'RESULT command=whoami status=incomplete exit=75 resume="whoami"'
+        'RESULT command=info status=incomplete exit=75 resume="info whoami"'
     ]
-    assert "whoami: maximum run time reached" in result.stderr
+    assert "info: maximum run time reached" in result.stderr
 
     swallowed = subprocess.run(
         [
@@ -321,7 +430,7 @@ def test_expired_maximum_survives_caller_error(tmp_path: Path) -> None:
             "-c",
             f'source "{LIBRARY}"; cp_command_start example example; az account show || exit 1',
         ],
-        env=env,
+        env=env | {"CP_MAX_MINUTES": "0"},
         capture_output=True,
         text=True,
         check=False,
@@ -338,26 +447,63 @@ def test_expired_maximum_survives_caller_error(tmp_path: Path) -> None:
 def test_signal_to_dispatcher_stops_running_step(
     tmp_path: Path, signum: int, hide_setsid: bool
 ) -> None:
-    scripts = tmp_path / "scripts"
+    repository = tmp_path / "repository"
+    scripts = repository / "scripts"
     commands = scripts / "azure-ops.d"
     commands.mkdir(parents=True)
-    shutil.copy(ROOT / "scripts/azure-ops.sh", scripts)
+    shutil.copy(ROOT / "deploy.sh", repository)
     shutil.copy(LIBRARY, commands)
     (commands / "sleep-test.sh").write_text(
         'sleep 30 &\necho "$$ $!" > "$READY_FILE"\nwait\n', encoding="utf-8"
     )
     ready = tmp_path / "ready"
-    env = os.environ | {"READY_FILE": str(ready)}
+    az = tmp_path / "az"
+    az.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = account ] && [ "$2" = show ]; then\n'
+        "  echo active-subscription\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    env = os.environ | {
+        "READY_FILE": str(ready),
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "AZURE_SUBSCRIPTION_ID": "active-subscription",
+        "AZURE_LOCATION": "swedencentral",
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "CP_LOG_DIR": str(tmp_path / "logs"),
+    }
     if hide_setsid:
         path = tmp_path / "path"
         path.mkdir()
-        for name in ("bash", "date", "dirname", "sleep", "pkill", "mktemp", "rm"):
+        for name in (
+            "bash",
+            "basename",
+            "cat",
+            "date",
+            "dirname",
+            "flock",
+            "mkdir",
+            "mktemp",
+            "pkill",
+            "rm",
+            "sed",
+            "sleep",
+            "tee",
+        ):
             executable = shutil.which(name)
             if executable is not None:
                 (path / name).symlink_to(executable)
+        (path / "az").symlink_to(az)
         env["PATH"] = str(path)
     process = subprocess.Popen(
-        ["bash", str(scripts / "azure-ops.sh"), "/azure sleep-test r123abc"],
+        [
+            "bash",
+            str(repository / "deploy.sh"),
+            "sleep-test",
+            "r123abc",
+        ],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -369,7 +515,10 @@ def test_signal_to_dispatcher_stops_running_step(
         deadline = time.monotonic() + 10
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert ready.exists()
+        if not ready.exists():
+            process.terminate()
+            stdout, stderr = process.communicate(timeout=5)
+            pytest.fail(f"command did not start: {stdout}{stderr}")
         child, sleeper = map(int, ready.read_text(encoding="utf-8").split())
         os.kill(process.pid, signum)
         stdout, stderr = process.communicate(timeout=5)

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Usage: /azure site-diagnostics <run>
+# Usage: ./deploy.sh site-diagnostics <run>
 # Reports the state of an existing cloud site run without changing it: its stack and connection, every Flux configuration and the node diagnostics.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
 main() {
   [ "$#" -eq 1 ] || {
-    echo "Usage: /azure site-diagnostics <run>"
+    echo "Usage: ./deploy.sh site-diagnostics <run>"
     return 1
   }
   cp_run_id_ok "$1" || {

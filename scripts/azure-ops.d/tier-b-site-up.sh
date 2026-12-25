@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-b-site-up <run> <release version>
+# Usage: ./deploy.sh tier-b-site-up <run> <release version>
 # Deploys the Azure Local site in resumable infrastructure, staging and configuration phases.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
@@ -39,7 +39,7 @@ tier_b_site_credentials() {
   (umask 077; : >"$token_password_file")
   chmod 600 "$token_password_file"
   # The command returns the generated passwords at the top level of its response, as
-  # /azure platform-up reads them; only password1 is regenerated.
+  # ./deploy.sh platform-up reads them; only password1 is regenerated.
   if ! az acr token credential generate --name "$TIER_B_SITE_TOKEN" --registry "$registry" \
     --password1 --expiration-in-days 3 \
     --resource-group "$RG_PLATFORM" --query "passwords[?name=='password1'].value | [0]" \
@@ -181,7 +181,7 @@ tier_b_site_stage_secrets() {
 
 main() {
   [ "$#" -eq 2 ] || {
-    echo "Usage: /azure tier-b-site-up <run> <release version>"
+    echo "Usage: ./deploy.sh tier-b-site-up <run> <release version>"
     return 1
   }
   cp_run_id_ok "$1" || {
@@ -211,24 +211,24 @@ main() {
   TIER_B_SITE_FAILED_STEP="platform and cloud-zone stacks"
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
   [ "$state" = succeeded ] || {
-    echo "The platform stack must have succeeded. Run /azure platform-up first."
+    echo "The platform stack must have succeeded. Run ./deploy.sh platform-up first."
     return 1
   }
   state="$(cp_stack_state cp-cloud "$RG_CLOUD")" || return 1
   [ "$state" = succeeded ] || {
-    echo "The cloud-zone stack must have succeeded. Run /azure cloud-zone-up first."
+    echo "The cloud-zone stack must have succeeded. Run ./deploy.sh cloud-zone-up first."
     return 1
   }
   TIER_B_STACK="$(tier_b_stack_name "$CP_RUN_ID")"
   state="$(cp_stack_state "$TIER_B_STACK" "$RG_SITE")" || return 1
   [ "$state" = succeeded ] || {
-    echo "The Tier B host stack must have succeeded. Run /azure tier-b-up first."
+    echo "The Tier B host stack must have succeeded. Run ./deploy.sh tier-b-up first."
     return 1
   }
   tier_b_site_load_platform || return 1
   if [ "$(az keyvault show --name "$TIER_B_SITE_KEY_VAULT_NAME" --resource-group "$RG_PLATFORM" \
     --query properties.enabledForTemplateDeployment -o json --only-show-errors)" != true ]; then
-    echo "The platform vault must allow template deployment. Run /azure platform-up first."
+    echo "The platform vault must allow template deployment. Run ./deploy.sh platform-up first."
     return 1
   fi
   tier_b_prerequisite_ids || return 1
