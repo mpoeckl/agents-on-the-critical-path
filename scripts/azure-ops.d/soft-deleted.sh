@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure soft-deleted [purge]
+# Usage: ./deploy.sh soft-deleted [purge]
 # Lists matching soft-deleted resources in the test location and optionally purges them.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -18,7 +18,7 @@ main() {
     set --
   fi
   if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "purge" ]; }; then
-    cp_fail "Usage: ./deploy.sh info soft-deleted [purge]"
+    cp_fail "Usage: ./deploy.sh soft-deleted [purge]"
   fi
   cp_init
   cp_deadline 30 || return 1

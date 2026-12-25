@@ -520,9 +520,11 @@ def test_info_runs_existing_read_only_builtin(
 
 def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict[str, str]) -> None:
     group_id = "/subscriptions/active-subscription/resourceGroups/rg-test"
-    planned_suffix = runpy.run_path(str(ROOT / "scripts/azure-ops.d/_planned_resource_names.py"))[
+    unique_string = runpy.run_path(str(ROOT / "scripts/azure-ops.d/_planned_resource_names.py"))[
         "_unique_string"
-    ](group_id, "platform", "g123abc")[:8]
+    ]
+    assert unique_string("hello-world") == "a7wkljktk6wne"
+    planned_suffix = unique_string(group_id, "platform", "g123abc")[:8]
     expected_name = f"kv-cp-{planned_suffix}"
     az = tmp_path / "az"
     az.write_text(
@@ -552,7 +554,20 @@ def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict
         {
             "AZ_GROUP_ID": group_id,
             "AZ_DELETED_KV": json.dumps(
-                [{"name": expected_name, "location": "eastus", "deletionDate": "yesterday"}]
+                [
+                    {
+                        "name": expected_name,
+                        "id": (
+                            "/subscriptions/active-subscription/providers/"
+                            f"Microsoft.KeyVault/locations/eastus/deletedVaults/{expected_name}"
+                        ),
+                        "location": "eastus",
+                        "properties": {
+                            "deletionDate": "yesterday",
+                            "scheduledPurgeDate": "tomorrow",
+                        },
+                    }
+                ]
             ),
         }
     )

@@ -62,7 +62,7 @@ main() {
         while IFS=$'\t' read -r resource_type resource_name state; do
           [ -n "$resource_name" ] || continue
           if [ "$state" = conflict ]; then
-            printf 'Soft-deleted %s resource %s conflicts with this deployment. Run ./deploy.sh down --all --purge or ./deploy.sh info soft-deleted purge.\n' \
+          printf 'Soft-deleted %s resource %s conflicts with this deployment. Run ./deploy.sh down --all --purge or ./deploy.sh soft-deleted purge.\n' \
               "$resource_type" "$resource_name"
             failed=1
           else
