@@ -471,6 +471,10 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                     "/subscriptions/sub/resourceGroups/rg-site/providers/"
                     "Microsoft.Kubernetes/connectedClusters/arc-cp-r1a2b3c"
                 )
+            elif args[:2] == ["vm", "list"]:
+                print(json.dumps([{"name": "vm-cp-site-r1a2b3c-0"}]))
+            elif args[:3] == ["vm", "get-instance-view"]:
+                print(os.environ.get("AZ_NODE_POWER_STATE", "PowerState/running"))
             elif args[:3] == ["vm", "run-command", "show"]:
                 state_path = Path(os.environ["AZ_RUN_COMMAND_STATE"])
                 if not state_path.exists():
@@ -692,6 +696,23 @@ def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
     assert "union isfuzzy=true" in query
     assert "tolower(_ResourceId) == cluster" in query
     assert "LogMessage" not in query
+
+
+def test_tier_a_test_stops_when_site_node_is_deallocated(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    environment["AZ_NODE_POWER_STATE"] = "PowerState/deallocated"
+
+    result = _run_command(environment, SITE_RUN)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        "ERROR: node vm-cp-site-r1a2b3c-0 is PowerState/deallocated "
+        "(stopped outside the pipeline)." in result.stdout
+    )
+    assert "| Node | Power state |" in result.stdout
+    assert "Tier A test configuration: compliant" not in result.stdout
 
 
 def test_tier_a_test_can_retain_configuration_for_parent_flow(

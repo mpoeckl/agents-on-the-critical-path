@@ -2,7 +2,9 @@
 # Usage: ./deploy.sh tier-a-test <run>
 # Applies the signed Tier A test job to an existing cloud site and collects its results.
 set -euo pipefail
+export CP_AZ_RETRY=true
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
+cp_enable_az_retries
 
 TIER_TEST_RUN=""
 TIER_RELEASE_JSON=""
@@ -22,6 +24,7 @@ tier_new_run_id() {
 }
 
 tier_configuration_terminal() {
+  site_nodes_running || return $?
   local resource
   resource="$(az k8s-configuration flux show --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters \
@@ -41,6 +44,7 @@ tier_configuration_terminal() {
       return 0
       ;;
     *)
+      printf '%s\n' "$state"
       return 1
       ;;
   esac
@@ -111,7 +115,13 @@ tier_query_logs() {
 }
 
 tier_logs_ready() {
-  tier_query_logs
+  site_nodes_running || return $?
+  if tier_query_logs; then
+    printf 'result logs ready\n'
+    return 0
+  fi
+  printf 'result logs pending\n'
+  return 1
 }
 
 # Prints the records of the Container insights tables in the platform workspace over the last two
@@ -165,6 +175,7 @@ tier_report_failure() {
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors \
     2>/dev/null || echo '[]')"
   site_flux_summary <<<"$flux" || true
+  site_node_power_states | cp_table "Node" "Power state" || true
   tier_report_workspace || echo "Workspace records: unavailable"
   site_monitoring_state || echo "Monitoring state: unavailable"
   site_node_diagnostics "$(site_node_name)"
@@ -264,7 +275,7 @@ main() {
   cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" none ||
     return 1
 
-  local job_wait=900 remaining
+  local job_wait=900 remaining wait_status
   remaining="$(cp_remaining)"
   if (( remaining > TIER_REPORT_RESERVE_SECONDS )); then
     (( job_wait <= remaining - TIER_REPORT_RESERVE_SECONDS )) ||
@@ -272,9 +283,19 @@ main() {
   else
     job_wait=0
   fi
-  if ! cp_wait "Tier A test Job" "$job_wait" tier_configuration_terminal; then
+  local CP_WAIT_LIMIT_END=$((SECONDS + job_wait))
+  if cp_wait_progress "Tier A test Job" 900 tier_configuration_terminal; then
+    :
+  else
+    wait_status=$?
+    if (( wait_status == 1 && SECONDS >= CP_WAIT_LIMIT_END )); then
+      printf 'Timed out waiting for Tier A test Job after %ss.\n' "$job_wait"
+    fi
     tier_report_failure
-    return 1
+    case "$wait_status" in
+      4|75) return "$wait_status" ;;
+      *) return 1 ;;
+    esac
   fi
   echo "Tier A test configuration: ${TIER_CONFIGURATION_STATE}"
   local log_wait
@@ -287,9 +308,19 @@ main() {
   else
     log_wait=0
   fi
-  if ! cp_wait "Tier A result logs" "$log_wait" tier_logs_ready; then
+  CP_WAIT_LIMIT_END=$((SECONDS + log_wait))
+  if cp_wait_progress "Tier A result logs" 900 tier_logs_ready; then
+    :
+  else
+    wait_status=$?
+    if (( wait_status == 1 && SECONDS >= CP_WAIT_LIMIT_END )); then
+      printf 'Timed out waiting for Tier A result logs after %ss.\n' "$log_wait"
+    fi
     tier_report_failure
-    return 1
+    case "$wait_status" in
+      4|75) return "$wait_status" ;;
+      *) return 1 ;;
+    esac
   fi
 
   printf '%s' "$TIER_LOG_LINES" | cp_table "Check" "Outcome" "Code"

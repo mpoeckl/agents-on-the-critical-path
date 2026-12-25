@@ -34,12 +34,16 @@ name or scope is tied to the run-specific identity or run ID.
 
 ## Deploy and remove
 
-`/azure site-up <run> [<release version>] [<profile>]` first installs the pinned
+`./deploy.sh site-up <run> [<release version>] [<profile>]` first installs the pinned
 `connectedk8s` and `k8s-configuration` Azure CLI extensions, removes stale runs, verifies
 that `cp-platform` and `cp-cloud` succeeded, and refuses to start while another
 site stack is deploying. It requires the first-boot renderer at
 `infra/sites/cloud/first-boot/render.sh`; tests can set
 `CP_FIRST_BOOT_RENDERER` to a fake executable.
+Before writing run secrets or creating the site stack, it checks the profile's
+VM quota and SKU availability, Trusted Launch support, pinned image
+availability and required resource-provider registration. A failed check stops
+before any secret PUT or resource creation.
 
 When cluster configuration is enabled, `CP_RELEASE_ARTEFACT_OVERRIDES` may
 select a non-empty tag for an application namespace. The value is an object
@@ -161,10 +165,11 @@ reports it (provisioning state, installed version, the names of its
 configuration settings and the code and level of each status, without values or
 messages) with the data collection rule associations of the cluster, and the
 last content-free `first-boot:` lines from the node serial log. When the
-cluster is connected, it also runs seven fixed scripts on the node through Run
-Command (`_site-node-states.sh`, `_site-node-flux.sh`,
-`_site-node-workloads.sh`, `_site-node-verify.sh`,
-`_site-node-logs.sh`, `_site-node-monitoring.sh` and `_site-node-agent.sh`):
+cluster is connected, it runs one combined read-only diagnostic script on each
+existing run-tagged site node, including worker pools, through Azure Run
+Command. Each invocation is bounded by the smaller of 300 seconds and the
+remaining reporting budget, without a separate fixed diagnostic deadline. It
+reports:
 the init containers and
 containers of every namespace that are not ready or have restarted, repeated
 lines once with their count, the pods that cannot be scheduled and the messages
@@ -220,7 +225,7 @@ never printed. It then attempts the same cleanup as `site-down`. The extension
 operations of the shared cluster configuration can take more than the deadline
 before Azure reports a failure.
 
-`/azure site-diagnostics <run>` prints the same report for an existing run
+`./deploy.sh site-diagnostics <run>` prints the same report for an existing run
 without changing it, for example when a check leaves a Flux configuration
 that does not recover.
 
@@ -232,9 +237,9 @@ Ready condition, the Arc namespace and ready deployment count, and the recorded
 boot exit status when available. For the registry, fixed Arc endpoints and the
 Entra login hosts, it reports private, public or absent DNS resolution and
 HTTPS response as yes, no or timeout within 10 seconds, without host values,
-addresses or log content. Each call is capped at five minutes and the remaining
-reporting deadline; unavailable evidence is explicit. The same boot table is
-available through `/azure site-diagnostics <run>` when Arc is absent or
+addresses or log content. Each call is bounded by the smaller of 300 seconds
+and the remaining reporting budget; unavailable evidence is explicit. The same boot table is
+available through `./deploy.sh site-diagnostics <run>` when Arc is absent or
 disconnected, without changing the site.
 
 At deployment, the site configures the platform and application namespaces
@@ -301,31 +306,32 @@ site belongs to one run, and only test commands use the partner path.
 The link-loss idle check is a sanity check scoped to the `sample` unit, which
 contains the prepared record and Tier A cases. It does not prove exclusivity.
 
-`/azure site-down <run>` first updates a configured stack without the shared
-cluster configuration, so the node can remove its extensions and Flux
-configurations cleanly; if that update fails, the removal continues. It then
-deletes the run-tagged Arc-connected cluster, deletes the stack with
-`deleteAll`, and checks all three resource groups for resources tagged with the
-run ID. A remaining resource is listed by name and type and makes the command
-fail. The command has a 25-minute deadline. A failed deployment leaves the
-stack without outputs, so `site-down` and `sweep` then read the identity mode,
-the OIDC issuer and whether the cluster configuration was applied from the
-parameters of that deployment.
+`./deploy.sh site-down <run>` does not redeploy the site stack. It removes
+run-scoped role assignments and federated credentials while their identities
+exist, directly deletes the run's Flux configurations and force-removes the
+Flux extension through Azure Arc, then deletes the Arc-connected cluster and
+the stack. It removes detached resources and run secrets, and verifies
+remaining resources, role assignments and peerings across the site, platform
+and cloud-zone resource groups. Any remaining item is listed by name and type
+and makes the command fail. A failed deployment leaves the stack without
+outputs, so `site-down` and `sweep` read the identity mode, OIDC issuer and
+cluster-configuration state from the parameters of that deployment.
 
-Before making a change, removal waits for any site stack operation in progress
-within the command's deadline and prints the state it is waiting for. Terminal
+Before deletion, removal waits for any site stack operation in progress within
+the command's available budget and prints the state it is waiting for. Terminal
 states are `succeeded`, `failed` and `canceled`; an absent stack also ends the
 wait. If the stack disappears, removal still deletes the connected cluster and
 verifies that no resources tagged with the run ID remain. If the deadline
 expires, removal fails and names the stack state. This wait also applies to the
 automatic cleanup after a failed `site-up` and to the sweep.
 
-`/azure sweep` removes runs whose `createdAt` tag is older than 24 hours, or
+`./deploy.sh sweep` removes runs whose `createdAt` tag is older than 24 hours, or
 whose stack has remained in `deploying` for more than 130 minutes. It waits for
 an active Resource Manager deployment before removing that run, and removes
-orphaned `layer=site` Arc-connected clusters without a stack. `/azure sweep
---all` selects every `cp-site-*` stack. The site-up command performs the stale
-sweep before creating a new run.
+orphaned `layer=site` Arc-connected clusters without a stack. `./deploy.sh
+sweep <run>` targets one run, and `./deploy.sh sweep --all` selects every
+`cp-site-*` stack. The site-up command performs the stale sweep before creating
+a new run.
 
 Neither `site-down` nor `sweep` deletes the join secret; it is left to expire.
 On a retry of an existing run, `site-up` retains its unexpired run secrets so
@@ -337,7 +343,7 @@ that an update to a new release does not delete the extensions, the Flux
 configurations and with them the workloads before phase two applies the new
 release.
 
-`/azure cancel-check <version>` proves the cancellation cleanup required by
+`./deploy.sh cancel-check <version>` proves the cancellation cleanup required by
 section 15.7. Within a 75-minute deadline it starts a new deployment, waits up
 to 20 minutes for a deploying site stack and a run-tagged resource, then kills
 the entire child process group with `SIGKILL`, without running its exit trap.
@@ -347,10 +353,11 @@ for Resource Manager to finish deploying before removal, and verifies that
 the stack, connected cluster and all run-tagged resources are gone. Its step
 table fails if anything remains. Failure or a signal also triggers cleanup.
 
-`/azure tier-a-run <version>` creates a new run and runs `site-up`,
-`tier-a-test` and `site-down` in one job, printing each command's output in a
-section and a final `Step | Result | Minutes` table. Tests run only after a
-successful deployment. Teardown runs after success, failure or a signal.
+`./deploy.sh tier-a-run <version>` creates a new run, sweeps abandoned Tier A
+runs, then runs `site-up`, `tier-a-test` and `site-down` in one job, printing
+each command's output in a section and a final `Step | Result | Minutes` table.
+The run ID is shown unmasked for resuming or removing the run. Tests run only
+after a successful deployment. Teardown runs after success, failure or a signal.
 The deployment step sets `CP_SITE_REMOVE_ON_FAILURE=false`, so a failed
 deployment prints its failure report but leaves removal to the run's
 `site-down` step, using the reserved teardown time rather than removing the
@@ -368,15 +375,16 @@ interrupt the report. A site that needs longer is deployed and tested with the
 separate commands.
 
 A real job cancellation can kill the runner before its cleanup finishes.
-After such a cancellation, `/azure sweep` or the stale-run sweep of the next
-deploying command removes the remains when eligible under the age limits
-above; `/azure sweep --all` selects them immediately. The supervisor runs
+After such a cancellation, `./deploy.sh sweep` or the stale-run sweep of the
+next deploying command removes the remains when eligible under the age limits
+above; `./deploy.sh sweep --all` selects them immediately. The supervisor runs
 `sweep` and `status` at the end of each test session; there is no scheduled
-sweep. Both new commands redact run IDs and pass output through `cp_sanitise`.
+sweep. Run IDs are unmasked for `tier-a-run`; `cancel-check` and other
+identifiers remain sanitised.
 Offline tests substitute child scripts with `CP_COMMAND_DIR` and set
 `CP_WAIT_INTERVAL=0` to avoid polling delays.
 
-`/azure site-whatif lean`, `/azure site-whatif gpu` and `/azure site-whatif fidelity` compile their respective
+`./deploy.sh site-whatif lean`, `./deploy.sh site-whatif gpu` and `./deploy.sh site-whatif fidelity` compile their respective
 site parameters for the placeholder run `r000000` and report counts by resource
 type and change type. They do not write a join secret or deploy resources. A
 failed preview reports the outer and inner error codes of the what-if, never its
@@ -580,7 +588,11 @@ is the reachable control. No site address is printed.
 The test address space is `10.44.0.0/22`, with `10.44.0.0/24` for the node.
 It does not overlap the platform (`10.40.0.0/22`), cloud zone
 (`10.41.0.0/22`), K3s pod (`10.42.0.0/16`) or service (`10.43.0.0/16`)
-ranges.
+ranges. Each profile has one fixed address slot and supports only one active
+site run at a time. Preflight checks address overlap with the hub networks,
+conflicting hub peerings and names already used by another run. There is no
+address allocator; a rebuild beside a running site is not supported when both
+would use the same profile slot. Remove the existing site before rebuilding.
 
 ## Bill of materials and cost
 

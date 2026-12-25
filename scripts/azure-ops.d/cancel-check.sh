@@ -8,11 +8,26 @@ source "$command_dir/_site.sh"
 az() {
   local remaining
   remaining="$(cp_remaining)"
-  if [ "${observe_deadline:-0}" -gt 0 ] && (( observe_deadline - SECONDS < remaining )); then
-    remaining=$((observe_deadline - SECONDS))
-  fi
   (( remaining > 0 )) || return 124
   timeout --kill-after=1 "$remaining" az "$@"
+}
+
+deployment_started_probe() {
+  local state resources count
+  if ! kill -0 "$child" 2>/dev/null; then
+    echo "ERROR: deployment child exited before resources were ready." >&2
+    return 2
+  fi
+  state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return $?
+  resources="$(site_tagged_resources)" || return $?
+  count="$(grep -c . <<<"$resources" || true)"
+  if [ "$state" = deploying ] && [ -n "$resources" ]; then
+    started=passed
+    printf 'deployment started with %s tagged resources\n' "$count"
+    return 0
+  fi
+  printf '%s\t%s\n' "$state" "$count"
+  return 1
 }
 
 kill_child() {
@@ -58,7 +73,6 @@ finish() {
     kill -KILL -- "-$worker" 2>/dev/null || true
     wait "$worker" 2>/dev/null || true
   fi
-  observe_deadline=0
   if [ "$status" -ne 0 ]; then
     if sweep_run; then swept=passed; else swept=failed; fi
     if nothing_left; then empty=passed; else empty=failed; fi
@@ -79,32 +93,26 @@ main() {
   cp_deadline 75
   CP_RUN_ID="$(cp_new_run_id)"
   export CP_RUN_ID
+  CP_SITE_ORIGIN=tier-a-run
+  export CP_SITE_ORIGIN
   SITE_STACK="cp-site-$CP_RUN_ID"
   CP_COMMAND_DIR="${CP_COMMAND_DIR:-$command_dir}"
   child="" worker="" started=failed interrupted=skipped swept=skipped empty=skipped
   deployment_log="$(mktemp)"
   trap finish EXIT
   trap 'exit 1' INT TERM
-  local began="$SECONDS" resources state
-  observe_deadline=$((SECONDS + 1200))
+  local began="$SECONDS" wait_status=0
   setsid bash "$CP_COMMAND_DIR/site-up.sh" "$CP_RUN_ID" "$1" >"$deployment_log" 2>&1 &
   child=$!
-  while kill -0 "$child" 2>/dev/null && (( SECONDS < observe_deadline )); do
-    state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
-    resources="$(site_tagged_resources)" || return 1
-    if [ "$state" = deploying ] && [ -n "$resources" ]; then
-      started=passed
-      break
-    fi
-    cp_sleep "${CP_WAIT_INTERVAL:-15}"
-  done
+  cp_wait_progress "site deployment start" "${CP_STALL_SECONDS:-1200}" \
+    deployment_started_probe || wait_status=$?
+  [ "$wait_status" -eq 0 ] || return "$wait_status"
   [ "$started" = passed ] || return 1
   kill -KILL -- "-$child" 2>/dev/null || return 1
   wait "$child" 2>/dev/null || true
   child=""
   interrupted=passed
   printf 'Deployment ran for %s minutes before interruption.\n' "$(((SECONDS - began) / 60))"
-  observe_deadline=0
   if sweep_run; then swept=passed; else swept=failed; return 1; fi
   if nothing_left; then empty=passed; else empty=failed; return 1; fi
 }

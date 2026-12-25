@@ -18,6 +18,104 @@ site_profile_valid() {
   esac
 }
 
+site_address_space_available() {
+  local address="$1" vnet group peerings peering remote prefixes run response
+  for vnet in "$CP_PLATFORM_VNET_ID" "$CP_CLOUD_VNET_ID"; do
+    [ -n "$vnet" ] || continue
+    group="${vnet#*/resourceGroups/}"
+    group="${group%%/*}"
+    peerings="$(az network vnet peering list --resource-group "$group" \
+      --vnet-name "${vnet##*/}" -o json --only-show-errors)" || return $?
+    while IFS=$'\t' read -r peering remote prefixes; do
+      [ -n "$peering" ] || continue
+      [[ "$peering" != *"-site-$CP_RUN_ID" ]] || continue
+      if [ "$prefixes" = "[]" ] && [ "$remote" != "-" ]; then
+        if response="$(az network vnet show --ids "$remote" --query addressSpace.addressPrefixes \
+          -o json --only-show-errors 2>&1)"; then
+          prefixes="$response"
+        elif cp_is_not_found "$response"; then
+          continue
+        else
+          cp_wait_error_message "$response" >&2
+          return 1
+        fi
+      fi
+      if python3 - "$address" "$prefixes" <<'PY'
+import ipaddress
+import json
+import sys
+
+network = ipaddress.ip_network(sys.argv[1])
+sys.exit(0 if any(network.overlaps(ipaddress.ip_network(prefix))
+                  for prefix in json.loads(sys.argv[2])) else 1)
+PY
+      then
+        run="${peering##*-site-}"
+        printf 'Site preflight: address space %s in use by run %s (%s).\n' "$address" "$run" "$peering" >&2
+        return 1
+      fi
+    done < <(jq -r '.[] | [.name, (.remoteVirtualNetwork.id // "-"),
+      ((.remoteAddressSpace.addressPrefixes // .remoteVirtualNetworkAddressSpace.addressPrefixes // []) | tojson)] | @tsv' <<<"$peerings")
+  done
+}
+
+site_preflight() {
+  local parameters profile_file address image usage sizes size count skus family cores provider state machines existing
+  local required='{}' total=0
+  case "$CP_SITE_PROFILE" in
+    fidelity) profile_file=infra/sites/cloud/fidelity.bicepparam ;;
+    gpu) profile_file=infra/sites/cloud/gpu.bicepparam ;;
+    *) profile_file=infra/sites/cloud/test.bicepparam ;;
+  esac
+  site_build_parameters false "" '{}' "$SITE_PARAMETERS" "$profile_file" || return $?
+  parameters="$(jq -c '(.parameters // .) | with_entries(.value |=
+    if type == "object" and has("value") then .value else . end)' "$SITE_PARAMETERS")" || return 1
+  address="$(jq -er '.addressSpace' <<<"$parameters")" || return 1
+  site_address_space_available "$address" || return $?
+  for provider in Microsoft.Kubernetes Microsoft.KubernetesConfiguration Microsoft.ExtendedLocation; do
+    state="$(az provider show --namespace "$provider" --query registrationState -o tsv --only-show-errors)" || return $?
+    [ "$state" = Registered ] || {
+      printf 'Site preflight: provider %s is not registered (%s).\n' "$provider" "$state" >&2
+      return 1
+    }
+  done
+  image="$(jq -er '.nodeImage | [.publisher, .offer, .sku, .version] | join(":")' <<<"$parameters")" || return 1
+  az vm image show --location "$CP_LOCATION" --urn "$image" -o none --only-show-errors || {
+    printf 'Site preflight: node image %s is unavailable in %s.\n' "$image" "$CP_LOCATION" >&2
+    return 1
+  }
+  sizes="$(jq -r '[{size:.nodeSize,count:1}] + (.agentPools // []) |
+    group_by(.size)[] | [.[0].size, (map(.count) | add)] | @tsv' <<<"$parameters")" || return 1
+  machines="$(az vm list --resource-group "$RG_SITE" -o json --only-show-errors)" || return $?
+  while IFS=$'\t' read -r size count; do
+    skus="$(az vm list-skus --location "$CP_LOCATION" --size "$size" --all -o json --only-show-errors)" || return $?
+    family="$(jq -er --arg size "$size" '.[] | select(.name == $size and (.restrictions | length) == 0) |
+      select(any(.capabilities[]; .name == "HyperVGenerations" and (.value | contains("V2")))) |
+      select(all(.capabilities[]; .name != "TrustedLaunchDisabled" or .value != "True")) | .family' <<<"$skus")" || {
+      printf 'Site preflight: %s with Trusted Launch is unavailable in %s.\n' "$size" "$CP_LOCATION" >&2
+      return 1
+    }
+    cores="$(jq -er --arg size "$size" '.[] | select(.name == $size) |
+      .capabilities[] | select(.name == "vCPUs") | .value | tonumber' <<<"$skus")" || return 1
+    existing="$(jq -r --arg size "$size" --arg prefix "vm-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-" '
+      [.[] | select(type == "object") | select(.name | startswith($prefix)) |
+        select(.hardwareProfile.vmSize == $size)] | length' <<<"$machines")" || return 1
+    count=$((count - existing))
+    (( count > 0 )) || count=0
+    total=$((total + cores * count))
+    required="$(jq -c --arg family "${family,,}" --argjson count "$((cores * count))" \
+      '.[$family] = ((.[$family] // 0) + $count)' <<<"$required")" || return 1
+  done <<<"$sizes"
+  required="$(jq -c --argjson total "$total" '.cores = $total' <<<"$required")"
+  usage="$(az vm list-usage --location "$CP_LOCATION" -o json --only-show-errors)" || return $?
+  jq -e --argjson required "$required" '. as $usage | $required | to_entries |
+    all(.[]; . as $need | any($usage[]; (.name.value | ascii_downcase) == $need.key and
+      ((.limit | tonumber) - (.currentValue | tonumber)) >= $need.value))' <<<"$usage" >/dev/null || {
+    printf 'Site preflight: insufficient regional or VM family quota in %s (%s vCPUs required).\n' "$CP_LOCATION" "$total" >&2
+    return 1
+  }
+}
+
 site_json_value() {
   jq -er 'if type == "string" then select(length > 0) else tostring end' <<<"$1"
 }
@@ -508,14 +606,37 @@ site_stack_up() {
   esac
   site_build_parameters "$configure" "$issuer" "$release_json" "$SITE_PARAMETERS" \
     "$parameter_file" "$releases_suspended" || return 1
-  cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" \
+  CP_STACK_NO_WAIT=true cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" \
     none
 }
 
 site_cluster_connected() {
-  local state
-  state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
-    --query connectivityStatus -o tsv --only-show-errors 2>/dev/null)" || return 1
+  local state serial vm
+  site_nodes_running || return $?
+  SITE_ARC_POLLS=$((${SITE_ARC_POLLS:-0} + 1))
+  if (( SITE_ARC_POLLS % 3 == 1 )); then
+    vm="$(site_node_name)"
+    serial="$(az vm boot-diagnostics get-boot-log --resource-group "$RG_SITE" --name "$vm" \
+      --only-show-errors 2>/dev/null || true)"
+    if grep -Eq '^first-boot: [a-z-]+ failed' <<<"$serial"; then
+      printf 'ERROR: Azure Arc wait: node %s first-boot step failed: %s\n' "$vm" \
+        "$(grep -Eo '^first-boot: [a-z-]+ failed' <<<"$serial" | tail -1)" >&2
+      return 2
+    fi
+    SITE_FIRST_BOOT_PROGRESS="$(grep -Eo '^first-boot: [a-z-]+($| failed)' <<<"$serial" | tail -1 || true)"
+  fi
+  printf '%s\n' "${SITE_FIRST_BOOT_PROGRESS:-first-boot: unknown}"
+  if state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
+    --query connectivityStatus -o tsv --only-show-errors 2>&1)"; then
+    :
+  elif cp_is_not_found "$state"; then
+    echo "Arc connectivity: not-found"
+    return 1
+  else
+    cp_wait_error_message "$state" >&2
+    return 2
+  fi
+  printf 'Arc connectivity: %s\n' "$state"
   [ "$state" = "Connected" ]
 }
 
@@ -529,8 +650,10 @@ site_cluster_absent() {
 
 site_flux_compliant() {
   local configurations
+  site_nodes_running || return $?
   configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors)" || return 1
+  site_flux_summary <<<"$configurations"
   jq -e 'length > 0 and all(.[]; .complianceState == "Compliant")' <<<"$configurations" >/dev/null
 }
 
@@ -541,8 +664,10 @@ site_flux_compliant() {
 # SITE_FLUX_VERIFICATION_FAILED set to true.
 site_flux_settled() {
   local configurations
+  site_nodes_running || return $?
   configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors)" || return 1
+  site_flux_summary <<<"$configurations"
   if jq -e 'length > 0 and all(.[]; .complianceState == "Compliant")' <<<"$configurations" >/dev/null; then
     return 0
   fi
@@ -563,8 +688,10 @@ site_flux_settled() {
 # Ends the platform Flux wait: only the cluster-scoped platform configuration must be Compliant.
 site_flux_platform_settled() {
   local configurations
+  site_nodes_running || return $?
   configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors)" || return 1
+  site_flux_summary <<<"$configurations"
   if jq -e '[.[] | select(.name == "platform")] |
     length == 1 and .[0].complianceState == "Compliant"' <<<"$configurations" >/dev/null; then
     return 0
@@ -615,6 +742,39 @@ site_report_failure() {
   site_report_state
 }
 
+site_node_power_states() {
+  local machines vm state response
+  machines="$(az vm list --resource-group "$RG_SITE" -o json --only-show-errors)" || return $?
+  while IFS= read -r vm; do
+    [ -n "$vm" ] || continue
+    if response="$(az vm get-instance-view --resource-group "$RG_SITE" --name "$vm" \
+      --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
+      -o tsv --only-show-errors 2>&1)"; then
+      state="$response"
+    elif cp_is_not_found "$response"; then
+      state=not-found
+    else
+      cp_wait_error_message "$response" >&2
+      return 2
+    fi
+    printf '%s\t%s\n' "$vm" "$state"
+  done < <(jq -r --arg prefix "vm-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-" '
+    .[] | (if type == "string" then . else .name end) | select(startswith($prefix))' <<<"$machines")
+}
+
+site_nodes_running() {
+  local states vm state
+  states="$(site_node_power_states)" || return $?
+  while IFS=$'\t' read -r vm state; do
+    case "$state" in
+      PowerState/stopped|PowerState/deallocated|PowerState/stopping|PowerState/deallocating)
+        printf 'ERROR: node %s is %s (stopped outside the pipeline).\n' "$vm" "$state" >&2
+        return 2
+        ;;
+    esac
+  done <<<"$states"
+}
+
 # Prints the stack and connection state, the compliance of every Flux configuration, the first
 # boot lines and node diagnostics of a site run. Without a connection, reads only the
 # fixed first-boot report, which does not need the cluster to exist.
@@ -624,6 +784,7 @@ site_report_state() {
   cluster_state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
     --query connectivityStatus -o tsv --only-show-errors 2>/dev/null || echo unknown)"
   printf 'Site stack state: %s\nConnected cluster state: %s\n' "$stack_state" "$cluster_state"
+  site_node_power_states | cp_table "Node" "Power state" || true
   if [ "$cluster_state" != Connected ] && [ "${SITE_BOOT_REPORTED:-false}" != true ]; then
     site_node_boot_diagnostics || true
   fi
@@ -635,7 +796,9 @@ site_report_state() {
   serial="$(az vm boot-diagnostics get-boot-log --resource-group "$RG_SITE" --name "$vm_name" \
     --only-show-errors 2>/dev/null || true)"
   grep '^first-boot:' <<<"$serial" | tail -n 20 || true
-  [ "$cluster_state" != Connected ] || site_node_diagnostics "$vm_name"
+  [ "$cluster_state" != Connected ] || {
+    site_nodes_running && site_node_diagnostics "$vm_name"
+  }
 }
 
 # Prints the Azure side of the Container insights setup of the site cluster with
@@ -650,7 +813,10 @@ site_monitoring_state() {
 # Prints the output of a fixed diagnostic script that Run Command runs on a site node. The
 # scripts print container states, Warning event reasons and masked error lines only.
 site_node_script() {
-  local vm_name="$1" script="$2" limit="${3:-300}" response operation
+  local vm_name="$1" script="$2" limit="${3:-300}" response operation remaining
+  remaining="$(cp_remaining)"
+  (( remaining >= limit )) || limit="$remaining"
+  (( limit > 0 )) || return 75
   operation="$(basename "$script" .sh)"
   operation="${operation#_site-node-}"
   response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$limit" cp_vm_run_command \
@@ -679,7 +845,7 @@ site_node_boot_diagnostics() {
     remaining="$(cp_remaining)"
     (( remaining < 300 )) || remaining=300
     found=false
-    if (( remaining > 0 )) &&
+    if (( remaining > 0 )) && site_nodes_running &&
       output="$(site_node_script "$vm_name" "$directory/_site-node-boot.sh" "$remaining")"; then
       while IFS=$'\t' read -r kind check value extra; do
         if [ "$kind" = boot ] && [ -z "$extra" ] &&
@@ -701,90 +867,440 @@ site_node_boot_diagnostics() {
 }
 
 site_node_diagnostics() {
-  local vm_name="$1" directory part output
+  local vm_name="$1" directory part output script="" limit
   directory="$(dirname "${BASH_SOURCE[0]}")"
+  site_nodes_running || return $?
   for part in states flux workloads verify logs monitoring agent; do
-    if output="$(site_node_script "$vm_name" "$directory/_site-node-$part.sh")"; then
-      printf 'Node %s:\n%s\n' "$part" "$output"
-    else
-      printf 'Node %s: unavailable\n' "$part"
-    fi
+    script+="printf 'Node $part:\\n'"$'\n'
+    script+="( $(cat "$directory/_site-node-$part.sh") )"$'\n'
   done
+  limit="$(cp_remaining)"
+  (( limit < 300 )) || limit=300
+  (( limit > 0 )) || return 75
+  output="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$limit" cp_vm_run_command \
+    "$RG_SITE" "$vm_name" site-node-diagnostics "$script")" || {
+    echo "Node diagnostics: unavailable"
+    return 1
+  }
+  jq -er '.value[0].message | capture("\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out' <<<"$output"
 }
 
 site_remove_cluster() {
-  local clusters cluster_id
-  clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  cluster_id="$(jq -er --arg name "$(site_cluster_name)" --arg run "$CP_RUN_ID" \
-    '.[] | select(.name == $name and .tags.run == $run) | .id' <<<"$clusters" | head -n 1 || true)"
+  local cluster_name clusters cluster_id configurations extensions output name message status=0
+  cluster_name="$(site_cluster_name)"
+  if ! clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json \
+    --only-show-errors 2>&1)"; then
+    cp_is_not_found "$clusters" && return 0
+    message="$(cp_wait_error_message "$clusters")"
+    printf 'Could not list the site connected cluster (code %s).\n' \
+      "$(cp_az_error_code "$clusters")" >&2
+    [ -z "$message" ] || printf '%s\n' "$message" >&2
+    return 1
+  fi
+  cluster_id="$(jq -er --arg name "$cluster_name" --arg run "$CP_RUN_ID" \
+    '.[] | select(.name == $name and (.tags.run // $run) == $run) | .id' \
+    <<<"$clusters" 2>/dev/null | head -n 1 || true)"
   [ -z "$cluster_id" ] && return 0
-  az resource delete --ids "$cluster_id" --only-show-errors
-  cp_wait "connected cluster deletion" 600 site_cluster_absent
+
+  configurations="$(az k8s-configuration flux list --cluster-name "$cluster_name" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
+    --only-show-errors 2>&1)" || {
+    if cp_is_not_found "$configurations"; then
+      configurations='[]'
+    else
+      message="$(cp_wait_error_message "$configurations")"
+      printf 'Could not list site Flux configurations (code %s).\n' \
+        "$(cp_az_error_code "$configurations")" >&2
+      [ -z "$message" ] || printf '%s\n' "$message" >&2
+      configurations='[]'
+    fi
+  }
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if output="$(az k8s-configuration flux delete --name "$name" \
+      --cluster-name "$cluster_name" --resource-group "$RG_SITE" \
+      --cluster-type connectedClusters --force --yes --only-show-errors 2>&1)"; then
+      :
+    elif ! cp_is_not_found "$output"; then
+      message="$(cp_wait_error_message "$output")"
+      printf 'Could not remove site Flux configuration (code %s).\n' \
+        "$(cp_az_error_code "$output")" >&2
+      [ -z "$message" ] || printf '%s\n' "$message" >&2
+    fi
+  done < <(jq -r '.[]? | .name // empty' <<<"$configurations" 2>/dev/null)
+
+  extensions="$(az k8s-extension list --cluster-name "$cluster_name" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
+    --only-show-errors 2>&1)" || {
+    if cp_is_not_found "$extensions"; then extensions='[]'
+    else
+      message="$(cp_wait_error_message "$extensions")"
+      printf 'Could not list site extensions (code %s).\n' \
+        "$(cp_az_error_code "$extensions")" >&2
+      [ -z "$message" ] || printf '%s\n' "$message" >&2
+      extensions='[]'
+    fi
+  }
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if output="$(az k8s-extension delete --cluster-name "$cluster_name" \
+      --resource-group "$RG_SITE" --cluster-type connectedClusters --name "$name" \
+      --force --yes --no-wait --only-show-errors 2>&1)"; then
+      :
+    elif ! cp_is_not_found "$output"; then
+      message="$(cp_wait_error_message "$output")"
+      printf 'Could not remove site extension (code %s).\n' \
+        "$(cp_az_error_code "$output")" >&2
+      [ -z "$message" ] || printf '%s\n' "$message" >&2
+    fi
+  done < <(jq -r '.[]? | .name // empty' <<<"$extensions" 2>/dev/null)
+
+  output="$(az resource delete --ids "$cluster_id" --only-show-errors 2>&1)" || status=$?
+  if (( status != 0 )) && ! cp_is_not_found "$output"; then
+    message="$(cp_wait_error_message "$output")"
+    printf 'Could not remove the site connected cluster (code %s).\n' \
+      "$(cp_az_error_code "$output")" >&2
+    [ -z "$message" ] || printf '%s\n' "$message" >&2
+    return 1
+  fi
+  cp_wait_progress "connected cluster deletion" "${CP_STALL_SECONDS:-1200}" \
+    site_cluster_absent || return $?
 }
 
 site_tagged_resources() {
-  local group resources
-  local -A seen=()
-  for group in "$RG_SITE" "$RG_PLATFORM" "$RG_CLOUD"; do
-    [ -z "${seen[$group]:-}" ] || continue
-    seen["$group"]=1
-    # The CLI does not combine --tag with --resource-group, so the tag filter runs in jq.
-    resources="$(az resource list --resource-group "$group" -o json --only-show-errors)" ||
+  local resources identities assignments id type name run_tag remote peerings principal_id scope_id
+  local identity response row
+  local -A principals=()
+  local -a identity_names=()
+  resources="$(az resource list --resource-group "$RG_SITE" -o json \
+    --only-show-errors 2>&1)" || {
+    if cp_is_not_found "$resources"; then return 0; fi
+    printf 'Could not verify run resources (code %s).\n' \
+      "$(cp_az_error_code "$resources")" >&2
+    return 1
+  }
+  jq -e 'type == "array"' <<<"$resources" >/dev/null 2>&1 || {
+    echo "Could not verify the run resource list." >&2
+    return 1
+  }
+  while IFS=$'\t' read -r id type name run_tag; do
+    [ -n "$id" ] || continue
+    if [ "$run_tag" = "$CP_RUN_ID" ] ||
+      { [ "$type" = Microsoft.Compute/disks ] && [[ "$name" == *"$CP_RUN_ID"* ]]; } ||
+      { [ "$type" = Microsoft.Network/virtualNetworks/virtualNetworkPeerings ] &&
+        [[ "$name" == *"$CP_RUN_ID"* ]]; }; then
+      printf '%s\t%s\n' "$name" "$type"
+    fi
+  done < <(jq -r '.[] | [(.id // ""), (.type // ""), (.name // ""),
+    ((.tags // {}).run // "")] | @tsv' <<<"$resources")
+
+  if ! identities="$(az identity list --resource-group "$RG_SITE" -o json \
+    --only-show-errors 2>&1)"; then
+    if ! cp_is_not_found "$identities"; then
+      printf 'Could not verify run identities (code %s).\n' \
+        "$(cp_az_error_code "$identities")" >&2
       return 1
-    jq -r --arg run "$CP_RUN_ID" '.[] | select((.tags // {}).run == $run) | [.name, .type] | @tsv' \
-      <<<"$resources"
+    fi
+    identities='[]'
+  fi
+  jq -e 'type == "array"' <<<"$identities" >/dev/null 2>&1 || {
+    echo "Could not verify the run identity list." >&2
+    return 1
+  }
+  while IFS=$'\t' read -r identity principal_id; do
+    [ -n "$identity" ] || continue
+    identity_names+=("$identity")
+    [[ "$principal_id" =~ ^[0-9a-fA-F-]{36}$ ]] && principals["${principal_id,,}"]=1
+  done < <(jq -r --arg run "$CP_RUN_ID" '
+    .[] | select((.tags.run // "") == $run or ((.name // "") | endswith("-" + $run)))
+    | [(.name // ""), (.principalId // "")] | @tsv
+  ' <<<"$identities")
+  for identity in "${identity_names[@]}"; do
+    if ! assignments="$(az identity federated-credential list --identity-name "$identity" \
+      --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)"; then
+      if cp_is_not_found "$assignments"; then continue; fi
+      printf 'Could not verify run federated credentials (code %s).\n' \
+        "$(cp_az_error_code "$assignments")" >&2
+      return 1
+    fi
+    jq -r --arg run "$CP_RUN_ID" '
+      .[]? | select((.name // "") | contains($run))
+      | [.name, "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials"] | @tsv
+    ' <<<"$assignments"
   done
+
+  scope_id="$(az account show --query id -o tsv --only-show-errors 2>/dev/null)" || {
+    echo "Could not determine the resource group scope for cleanup verification." >&2
+    return 1
+  }
+  scope_id="/subscriptions/${scope_id}/resourceGroups/${RG_SITE}"
+  assignments="$(az role assignment list --all --scope "$scope_id" \
+    --fill-principal-name false -o json --only-show-errors 2>&1)" || {
+    printf 'Could not verify run role assignments (code %s).\n' \
+      "$(cp_az_error_code "$assignments")" >&2
+    return 1
+  }
+  jq -e 'type == "array"' <<<"$assignments" >/dev/null 2>&1 || {
+    echo "Could not verify the run role assignment list." >&2
+    return 1
+  }
+  jq -r --arg prefix "$scope_id" --arg run "$CP_RUN_ID" \
+    --argjson principals "$(printf '%s\n' "${!principals[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')" '
+    .[] | ((.principalId // "") | ascii_downcase) as $principal |
+    ((.principalName // "") | ascii_downcase) as $principal_name |
+    ((.principalType // "") | ascii_downcase) as $principal_type |
+    ((.description // "") | startswith("cp-run=" + $run + "/")) as $run_description |
+    select(((.scope // "") == $prefix or (.scope // "" | startswith($prefix + "/"))) and
+      (($principals | index($principal)) != null or $run_description or
+       $principal_name == "unknown" or $principal_type == "unknown"))
+    | [(.id // ""), "Microsoft.Authorization/roleAssignments"] | @tsv
+  ' <<<"$assignments"
+
+  while IFS=$'\t' read -r id name; do
+    [ -n "$name" ] || continue
+    peerings="$(az network vnet peering list --resource-group "$RG_SITE" \
+      --vnet-name "$name" -o json --only-show-errors 2>&1)" || {
+      printf 'Could not verify site peerings (code %s).\n' \
+        "$(cp_az_error_code "$peerings")" >&2
+      return 1
+    }
+    while IFS=$'\t' read -r remote row; do
+      [ -n "$row" ] || continue
+      if [[ "$row" == *"$CP_RUN_ID"* ]] || [[ "$remote" == *"$CP_RUN_ID"* ]]; then
+        printf '%s\t%s\n' "$row" "Microsoft.Network/virtualNetworks/virtualNetworkPeerings"
+      elif [ -n "$remote" ]; then
+        if response="$(az resource show --ids "$remote" -o json --only-show-errors 2>&1)"; then
+          :
+        elif cp_is_not_found "$response"; then
+          printf '%s\t%s\n' "$row" "Microsoft.Network/virtualNetworks/virtualNetworkPeerings"
+        else
+          printf 'Could not verify a peering remote VNet (code %s).\n' \
+            "$(cp_az_error_code "$response")" >&2
+          return 1
+        fi
+      fi
+    done < <(jq -r '.[]? | [(.properties.remoteVirtualNetwork.id // .remoteVirtualNetwork.id // ""),
+      (.id // "")] | @tsv' <<<"$peerings")
+  done < <(jq -r '.[] | select((.type // "" | ascii_downcase) == "microsoft.network/virtualnetworks"
+    and ((.tags.layer // "") == "platform" or (.tags.layer // "") == "cloud"))
+    | [(.id // ""), (.name // "")] | @tsv' <<<"$resources")
 }
 
 site_remove_run() {
-  local configured parameters release_json issuer leftovers row state
+  local leftovers state identities assignments identity principal_id principal_json
+  local response name vault_id resources id type run_tag vnet_name peerings remote peering_id scope_id
+  local error_message cleanup_failed=0 settle_status=0
+  local -A principals=() seen_ids=()
+  local -a identity_names=()
+  export CP_AZ_RETRY=true
+  cp_enable_az_retries
   SITE_PHASE="wait for site stack operation"
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
-  case "$state" in
-    succeeded|failed|canceled|not-found) ;;
-    *)
-      echo "Waiting for site stack operation in state $state."
-      if ! cp_wait "site stack operation ($state)" 10800 site_stack_terminal; then
-        state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
-        echo "Site removal failed while waiting for site stack state $state."
-        return 1
-      fi
-      ;;
-  esac
-  SITE_PHASE="remove cluster configuration"
-  configured="$(site_stack_configured)"
-  if [ "$configured" = "true" ]; then
-    parameters="$(mktemp)"
-    release_json='{}'
-    issuer="${CP_OIDC_ISSUER_URL:-}"
-    # The update lets the node remove its extensions and Flux configurations cleanly. When it
-    # fails, deleting the connected cluster and the stack still removes them.
-    if ! { site_build_parameters false "$issuer" "$release_json" "$parameters" &&
-      cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$parameters" none; }; then
-      echo "The cluster configuration could not be removed first; the connected cluster and the stack are deleted with it."
+  if cp_stack_active_state "$state" || [ "$state" = deletingresources ]; then
+    echo "Waiting for site stack operation in state $state."
+  fi
+  cp_stack_settle "$SITE_STACK" "$RG_SITE" || settle_status=$?
+  if (( settle_status != 0 )); then
+    state="$(cp_stack_state "$SITE_STACK" "$RG_SITE" 2>/dev/null || echo unknown)"
+    echo "Site removal failed while waiting for site stack state $state."
+    return "$settle_status"
+  fi
+
+  if ! identities="$(az identity list --resource-group "$RG_SITE" -o json \
+      --only-show-errors 2>&1)"; then
+    if cp_is_not_found "$identities"; then
+      identities='[]'
+      else
+        error_message="$(cp_wait_error_message "$identities")"
+        printf 'Could not list run identities (code %s)%s.\n' \
+          "$(cp_az_error_code "$identities")" "${error_message:+: $error_message}" >&2
+        cleanup_failed=1
+        identities='[]'
     fi
-    rm -f "$parameters"
+  fi
+  while IFS=$'\t' read -r identity principal_id; do
+    [ -n "$identity" ] || continue
+    identity_names+=("$identity")
+    [[ "$principal_id" =~ ^[0-9a-fA-F-]{36}$ ]] && principals["${principal_id,,}"]=1
+  done < <(jq -r --arg run "$CP_RUN_ID" '
+    .[]? | select((.tags.run // "") == $run or ((.name // "") | endswith("-" + $run)))
+    | [(.name // ""), (.principalId // "")] | @tsv
+  ' <<<"$identities")
+  principal_json="$(printf '%s\n' "${!principals[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
+  scope_id="$(az account show --query id -o tsv --only-show-errors 2>/dev/null)" || {
+    echo "Could not determine the resource group scope for run cleanup." >&2
+    cleanup_failed=1
+    scope_id=""
+  }
+  scope_id="/subscriptions/${scope_id}/resourceGroups/${RG_SITE}"
+  if assignments="$(az role assignment list --all --scope "$scope_id" \
+    --fill-principal-name false -o json --only-show-errors 2>&1)"; then
+    while IFS= read -r id; do
+      [ -n "$id" ] || continue
+      if response="$(az role assignment delete --ids "$id" --only-show-errors 2>&1)"; then
+        :
+      elif ! cp_is_not_found "$response"; then
+        error_message="$(cp_wait_error_message "$response")"
+        printf 'Could not remove a run role assignment (code %s)%s.\n' \
+          "$(cp_az_error_code "$response")" "${error_message:+: $error_message}" >&2
+        cleanup_failed=1
+      fi
+    done < <(jq -r --arg prefix "$scope_id" --arg run "$CP_RUN_ID" \
+      --argjson principals "$principal_json" '
+      .[] | ((.principalId // "") | ascii_downcase) as $principal |
+      ((.principalName // "") | ascii_downcase) as $name |
+      ((.principalType // "") | ascii_downcase) as $principal_type |
+      ((.description // "") | startswith("cp-run=" + $run + "/")) as $run_description |
+      select(((.scope // "") == $prefix or (.scope // "" | startswith($prefix + "/"))) and
+        (($principals | index($principal)) != null or $run_description or
+         $name == "unknown" or $principal_type == "unknown"))
+      | .id // empty
+    ' <<<"$assignments")
+  elif ! cp_is_not_found "$assignments"; then
+    error_message="$(cp_wait_error_message "$assignments")"
+    printf 'Could not list run role assignments (code %s)%s.\n' \
+      "$(cp_az_error_code "$assignments")" "${error_message:+: $error_message}" >&2
+    cleanup_failed=1
+  fi
+  for identity in "${identity_names[@]}"; do
+    if ! assignments="$(az identity federated-credential list --identity-name "$identity" \
+      --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)"; then
+      cp_is_not_found "$assignments" && continue
+      error_message="$(cp_wait_error_message "$assignments")"
+      printf 'Could not list run federated credentials (code %s)%s.\n' \
+        "$(cp_az_error_code "$assignments")" "${error_message:+: $error_message}" >&2
+      cleanup_failed=1
+      continue
+    fi
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      if response="$(az identity federated-credential delete --name "$name" \
+        --identity-name "$identity" --resource-group "$RG_SITE" --only-show-errors 2>&1)"; then
+        :
+      elif ! cp_is_not_found "$response"; then
+        error_message="$(cp_wait_error_message "$response")"
+        printf 'Could not remove a run federated credential (code %s)%s.\n' \
+          "$(cp_az_error_code "$response")" "${error_message:+: $error_message}" >&2
+        cleanup_failed=1
+      fi
+    done < <(jq -r --arg run "$CP_RUN_ID" \
+      '.[]? | select((.name // "") | contains($run)) | .name' <<<"$assignments")
+  done
+
+  vault_id="$(site_stack_setting keyVaultId 2>/dev/null || true)"
+  vault_id="$(site_json_value "$vault_id" 2>/dev/null || true)"
+  if [ -z "$vault_id" ]; then
+    resources="$(az resource list --resource-group "$RG_SITE" -o json \
+      --only-show-errors 2>/dev/null || echo '[]')"
+    vault_id="$(jq -r '.[] | select((.type // "" | ascii_downcase) == "microsoft.keyvault/vaults") | .id' \
+      <<<"$resources" | head -n 1)"
   fi
 
   SITE_PHASE="delete connected cluster"
-  site_remove_cluster || return 1
+  site_remove_cluster || cleanup_failed=1
   SITE_PHASE="delete site stack"
-  cp_stack_down "$SITE_STACK" "$RG_SITE" || return 1
+  cp_stack_down "$SITE_STACK" "$RG_SITE" || return $?
+
+  if ! resources="$(az resource list --resource-group "$RG_SITE" -o json \
+    --only-show-errors 2>&1)"; then
+    if cp_is_not_found "$resources"; then
+      resources='[]'
+    else
+      error_message="$(cp_wait_error_message "$resources")"
+      printf 'Could not list residual site resources (code %s)%s.\n' \
+        "$(cp_az_error_code "$resources")" "${error_message:+: $error_message}" >&2
+      return 1
+    fi
+  fi
+  while IFS=$'\t' read -r id type name run_tag; do
+    [ -n "$id" ] || continue
+    if [ "$run_tag" = "$CP_RUN_ID" ] ||
+      { [ "$type" = Microsoft.Compute/disks ] && [[ "$name" == *"$CP_RUN_ID"* ]]; } ||
+      { [ "$type" = Microsoft.Network/virtualNetworks/virtualNetworkPeerings ] &&
+        [[ "$name" == *"$CP_RUN_ID"* ]]; }; then
+      [ -z "${seen_ids[$id]:-}" ] || continue
+      seen_ids["$id"]=1
+      if response="$(az resource delete --ids "$id" --only-show-errors 2>&1)"; then
+        :
+      elif ! cp_is_not_found "$response"; then
+        error_message="$(cp_wait_error_message "$response")"
+        printf 'Could not remove a residual site resource (code %s)%s.\n' \
+          "$(cp_az_error_code "$response")" "${error_message:+: $error_message}" >&2
+        cleanup_failed=1
+      fi
+    fi
+  done < <(jq -r '.[] | [(.id // ""), (.type // ""), (.name // ""),
+    ((.tags // {}).run // "")] | @tsv' <<<"$resources")
+
+  while IFS=$'\t' read -r id vnet_name; do
+    [ -n "$vnet_name" ] || continue
+    if ! peerings="$(az network vnet peering list --resource-group "$RG_SITE" \
+      --vnet-name "$vnet_name" -o json --only-show-errors 2>&1)"; then
+      error_message="$(cp_wait_error_message "$peerings")"
+      printf 'Could not list hub peerings (code %s)%s.\n' \
+        "$(cp_az_error_code "$peerings")" "${error_message:+: $error_message}" >&2
+      cleanup_failed=1
+      continue
+    fi
+    while IFS=$'\t' read -r peering_id name remote; do
+      [ -n "$peering_id" ] || continue
+      if [[ "$name" == *"$CP_RUN_ID"* ]] || [[ "$peering_id" == *"$CP_RUN_ID"* ]]; then
+        :
+      elif [ -z "$remote" ]; then
+        continue
+      elif response="$(az resource show --ids "$remote" -o json --only-show-errors 2>&1)"; then
+        continue
+      elif ! cp_is_not_found "$response"; then
+        continue
+      fi
+      [ -z "${seen_ids[$peering_id]:-}" ] || continue
+      seen_ids["$peering_id"]=1
+      if response="$(az resource delete --ids "$peering_id" --only-show-errors 2>&1)"; then
+        :
+      elif ! cp_is_not_found "$response"; then
+        error_message="$(cp_wait_error_message "$response")"
+        printf 'Could not remove a site network peering (code %s)%s.\n' \
+          "$(cp_az_error_code "$response")" "${error_message:+: $error_message}" >&2
+        cleanup_failed=1
+      fi
+    done < <(jq -r '.[]? | [(.id // ""), (.name // ""),
+      (.properties.remoteVirtualNetwork.id // .remoteVirtualNetwork.id // "")] | @tsv' <<<"$peerings")
+  done < <(jq -r '.[] | select((.type // "" | ascii_downcase) == "microsoft.network/virtualnetworks"
+    and ((.tags.layer // "") == "platform" or (.tags.layer // "") == "cloud"))
+    | [(.id // ""), (.name // "")] | @tsv' <<<"$resources")
+  if [ -n "${vault_id:-}" ]; then
+    for name in "site-${CP_RUN_ID}-join" "site-${CP_RUN_ID}-sql" \
+      "site-${CP_RUN_ID}-vpn"; do
+      if response="$(az rest --method delete \
+        --url "https://management.azure.com${vault_id}/secrets/${name}?api-version=2023-07-01" \
+        --only-show-errors 2>&1)"; then
+        :
+      elif ! cp_is_not_found "$response"; then
+        error_message="$(cp_wait_error_message "$response")"
+        printf 'Could not remove site run secret (code %s)%s.\n' \
+          "$(cp_az_error_code "$response")" "${error_message:+: $error_message}" >&2
+        cleanup_failed=1
+      fi
+    done
+  fi
+
   SITE_PHASE="verify run cleanup"
   leftovers="$(site_tagged_resources)" || return 1
   while IFS= read -r row; do
     [ -z "$row" ] || printf 'Remaining resource: %s\n' "${row//$'\t'/ }"
   done <<<"$leftovers"
-  [ -z "$leftovers" ]
+  [ -z "$leftovers" ] && (( cleanup_failed == 0 ))
 }
 
 site_sweep() {
   local SITE_STACK="${SITE_STACK:-}" CP_RUN_ID="${CP_RUN_ID:-}" CP_CREATED_AT="${CP_CREATED_AT:-}"
-  local all="$1" only_run="${2:-}" stacks selected clusters active_runs run reason state
-  local rows="" result
+  local all="$1" only_run="${2:-}" own="${3:-${CP_SITE_SWEEP_EXCLUDE_RUN:-}}" stacks selected clusters active_runs run reason state
+  local CP_SITE_CLUSTER_NAME="${CP_SITE_CLUSTER_NAME:-}" CP_SITE_NODE_NAME="${CP_SITE_NODE_NAME:-}"
+  local rows="" result failures=0 status
   [ -z "$only_run" ] || cp_run_id_ok "$only_run" || return 1
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  selected="$(jq -r --arg all "$all" --arg only "$only_run" "$CP_JQ_TIME"'
+  selected="$(jq -r --arg all "$all" --arg only "$only_run" --arg own "$own" \
+    --arg tier_a "${CP_SITE_SWEEP_TIER_A:-false}" "$CP_JQ_TIME"'
     .[] | select(.name | startswith("cp-site-")) |
     . as $stack |
     ($stack.tags.run // "") as $run |
@@ -792,35 +1308,40 @@ site_sweep() {
     (($stack.provisioningState // "unknown") == "deploying") as $deploying |
     (if $only != "" or $created == "" then 0 else (now - ($created | cp_epoch)) end) as $age |
     select($run | test("^r[0-9a-f]{6}$")) |
+    select($run != $own) |
     select(if $only != "" then $run == $only
-      else $all == "true" or $age >= 86400 or ($deploying and $age >= 7800) end) |
-    [$run, (if $only != "" then "selected run" elif $all == "true" then "all" elif $age >= 86400 then "older than 24 hours" else "deploying over 130 minutes" end),
+      else $all == "true" or ($tier_a == "true" and $stack.tags.origin == "tier-a-run")
+        or $age >= 86400 or ($deploying and $age >= 7800) end) |
+    [$run, (if $only != "" then "selected run" elif $all == "true" then "all"
+      elif $tier_a == "true" and $stack.tags.origin == "tier-a-run" then "abandoned Tier A run"
+      elif $age >= 86400 then "older than 24 hours" else "deploying over 130 minutes" end),
       ($stack.provisioningState // "unknown")] | @tsv' <<<"$stacks")" || return 1
   while IFS=$'\t' read -r run reason state; do
     [ -n "$run" ] || continue
     CP_RUN_ID="$run"
     SITE_STACK="cp-site-$run"
+    if (
     case "$state" in
       succeeded|failed|canceled|not-found) ;;
       *)
         echo "Waiting for site stack operation in state $state."
-        cp_wait "site stack operation ($state)" 10800 site_stack_terminal || return 1
+        cp_stack_settle "$SITE_STACK" "$RG_SITE" || exit $?
         ;;
     esac
     unset CP_SITE_CLUSTER_NAME CP_SITE_NODE_NAME
-    site_load_stack_settings || return 1
-    local configured prior_created_at="${CP_CREATED_AT:-}"
-    configured="$(site_stack_configured)"
-    if [ "$configured" = "true" ]; then
-      CP_CREATED_AT=""
-      site_prepare "$run" || return 1
-      [ -z "$prior_created_at" ] || CP_CREATED_AT="$prior_created_at"
+    site_load_stack_settings || true
+    site_remove_run
+    ); then
+      result=removed
+    else
+      status=$?
+      [ "$status" -ne 75 ] || return 75
+      result=failed
+      failures=1
     fi
-    if site_remove_run; then result=removed; else result=failed; fi
     [ -z "${SITE_CUSTOM_DATA:-}" ] || rm -f "$SITE_CUSTOM_DATA"
     SITE_CUSTOM_DATA=""
     rows+="$run"$'\t'"$reason"$'\t'"$result"$'\n'
-    [ "$result" = removed ] || return 1
   done <<<"$selected"
 
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
@@ -836,10 +1357,12 @@ site_sweep() {
       az resource delete --ids "$cluster" --only-show-errors || return 1
       rows+="$run"$'\t'"orphaned connected cluster"$'\t'"removed"$'\n'
     fi
-  done < <(jq -r --arg only "$only_run" '.[] |
+  done < <(jq -r --arg only "$only_run" --arg own "$own" '.[] |
     select(.tags.layer == "site" and .tags.run != null) |
+    select(.tags.run != $own) |
     select($only == "" or .tags.run == $only) | [.tags.run, .id] | @tsv' <<<"$clusters")
   printf '%s' "$rows" | cp_table "Run" "Reason" "Result"
+  return "$failures"
 }
 
 site_stack_terminal() {
@@ -854,9 +1377,11 @@ site_stack_terminal() {
 site_on_exit() {
   local status="$1"
   [ "$status" -ne 0 ] || return 0
+  if [ "$status" -eq 75 ]; then
+    echo "The run was retained after interruption; resume with ./deploy.sh site-up $CP_RUN_ID."
+    return 0
+  fi
   if [ "${SITE_CREATED:-false}" = true ]; then
-    # shellcheck disable=SC2034
-    CP_DEADLINE=$((SECONDS + 1800))
     if [ "${SITE_PHASE:-}" = "wait for Azure Arc connection" ]; then
       site_node_boot_diagnostics || true
     fi
@@ -864,6 +1389,9 @@ site_on_exit() {
     if [ "${CP_SITE_REMOVE_ON_FAILURE:-true}" != false ]; then
       site_remove_run || echo "Automatic cleanup failed; run ./deploy.sh site-down $CP_RUN_ID."
     fi
+  elif [ -n "${CP_RUN_ID:-}" ]; then
+    site_report_failure || true
+    echo "No automatic removal was performed; remove run resources with ./deploy.sh site-down $CP_RUN_ID."
   fi
 }
 

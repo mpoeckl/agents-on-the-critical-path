@@ -1411,7 +1411,7 @@ cp_is_resource_group_not_found() {
 
 cp_stack_active_state() {
   case "${1,,}" in
-    initializing|validating|waiting|deploying|creating|deleting|running|accepted|inprogress) return 0 ;;
+    initializing|validating|waiting|deploying|creating|deleting|deletingresources|canceling|cancelling|locking|running|accepted|inprogress) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -1559,6 +1559,9 @@ cp_stack_up() {
     tags+=("run=$CP_RUN_ID")
   fi
   [ -z "${CP_CREATED_AT:-}" ] || tags+=("createdAt=$CP_CREATED_AT")
+  if [ "$layer" = site ] && [ "${CP_SITE_ORIGIN:-}" = tier-a-run ]; then
+    tags+=("origin=tier-a-run")
+  fi
   args=(stack group create --name "$name" --resource-group "$resource_group"
     --template-file "$template" --parameters "@$parameter_file"
     --action-on-unmanage deleteAll --deny-settings-mode "$deny_mode")

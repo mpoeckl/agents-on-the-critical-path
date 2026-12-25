@@ -494,13 +494,16 @@ if (( arc_status == 2 )); then
       2>"$work/arc-error"; then
       break
     fi
-    if (( attempt == 4 )) || ! arc_transient; then false; fi
-    printf 'first-boot: arc retry %s\n' "$attempt" >&3
-    sleep "$((30 * 2 ** (attempt - 1)))"
+    if ! arc_transient; then false; fi
+    if (( attempt < 4 )); then
+      printf 'first-boot: arc retry %s\n' "$attempt" >&3
+      sleep "$((30 * 2 ** (attempt - 1)))"
+    fi
     arc_status=0
     arc_reconcile || arc_status=$?
     if (( arc_status == 0 )); then break; fi
     (( arc_status == 2 ))
+    (( attempt < 4 ))
   done
 elif (( arc_status != 0 )); then
   false

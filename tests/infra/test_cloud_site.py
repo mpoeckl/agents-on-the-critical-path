@@ -790,7 +790,11 @@ case "$1 $2 $3" in
       provisioningState)
         if [ "$name" = "cp-platform" ]; then echo "${AZ_PLATFORM_STATE:-Succeeded}"
         elif [ "$name" = "cp-cloud" ]; then echo "${AZ_CLOUD_STATE:-Succeeded}"
-        else echo "${AZ_SITE_STATE:-Succeeded}"; fi
+        else
+          polls="$(cat "$AZ_LOG.polls" 2>/dev/null || echo 0)"
+          if [ "$polls" -lt "${AZ_SITE_PENDING_POLLS:-0}" ]; then echo deploying
+          else echo "${AZ_SITE_STATE:-Succeeded}"; fi
+        fi
         ;;
       outputs.platformVnetId.value) printf '"%s"\\n' "$AZ_PLATFORM_VNET_ID" ;;
       outputs.resolverInboundIp.value) echo '"10.40.1.34"' ;;
@@ -854,10 +858,22 @@ case "$1 $2 $3" in
       outputs.nodeName.value)
         printf '"vm-%s-site-%s-0"\\n' "${CP_NAME_PREFIX:-cp}" "${AZ_RUN:-r1a2b3c}"
         ;;
+      "")
+        counter="$(cat "$AZ_LOG.creates" 2>/dev/null || echo 0)"
+        state="${AZ_SITE_STATE:-Succeeded}"
+        polls="$(cat "$AZ_LOG.polls" 2>/dev/null || echo 0)"
+        if [ "$polls" -lt "${AZ_SITE_PENDING_POLLS:-0}" ]; then state=deploying; fi
+        echo "$((polls + 1))" > "$AZ_LOG.polls"
+        jq -cn --arg deployment "/deployments/site-$counter" \
+          --arg state "$state" \
+          '{properties:{provisioningState:$state,deploymentId:$deployment,resources:[]}}'
+        ;;
       *) echo '{}' ;;
     esac
     ;;
   "stack group create")
+    counter="$(cat "$AZ_LOG.creates" 2>/dev/null || echo 0)"
+    echo "$((counter + 1))" > "$AZ_LOG.creates"
     if [ -n "${AZ_SITE_PARAMETERS_COPY:-}" ]; then
       for ((index = 1; index <= $#; index++)); do
         if [ "${!index}" = "--parameters" ]; then
@@ -866,8 +882,25 @@ case "$1 $2 $3" in
       done
     fi
     if [ "${AZ_CREATE_FAIL:-0}" = "1" ]; then exit 1; fi
+    if [ "${AZ_CREATE_FAIL_AT:-0}" = "$((counter + 1))" ]; then exit 1; fi
     ;;
   "rest --method put") ;;
+  "resource show "*) echo 4102444800 ;;
+  "network vnet peering") printf '%s\\n' "${AZ_PEERINGS:-[]}" ;;
+  "provider show "*) echo Registered ;;
+  "vm image show")
+    if [ "${AZ_IMAGE_MISSING:-0}" = 1 ]; then
+      echo "ERROR: (ResourceNotFound) image unavailable" >&2; exit 1
+    fi
+    ;;
+  "vm list-skus "*)
+    echo '[{"name":"Standard_D8s_v6","family":"standardDSv6Family","restrictions":[],
+      "capabilities":[{"name":"vCPUs","value":"8"},
+      {"name":"HyperVGenerations","value":"V1,V2"}]}]'
+    ;;
+  "vm list-usage "*)
+    printf '%s\\n' "${AZ_VM_USAGE:-}"
+    ;;
   "stack group delete") ;;
   "connectedk8s list "*)
     if [ -f "$AZ_STATE_FILE" ]; then echo '[]'
@@ -892,7 +925,8 @@ case "$1 $2 $3" in
   "k8s-configuration flux list")
     printf '%s\\n' "$AZ_FLUX_CONFIGURATIONS"
     ;;
-  "vm boot-diagnostics get-boot-log") echo 'first-boot: ready' ;;
+  "vm boot-diagnostics get-boot-log") echo "${AZ_BOOT_LOG:-first-boot: ready}" ;;
+  "vm get-instance-view "*) echo "${AZ_NODE_POWER_STATE:-PowerState/running}" ;;
   "vm run-command show")
     if [ ! -f "$AZ_LOG.$vm_name.run-command" ]; then
       echo "ERROR: (ResourceNotFound) run command not found" >&2
@@ -939,6 +973,9 @@ case "$2" in
   *gpu.bicepparam) params='{"profile":"gpu"}' ;;
   *) params='{"profile":"lean"}' ;;
 esac
+params="$(jq -c '. + {addressSpace:"10.44.0.0/22",nodeSize:"Standard_D8s_v6",agentPools:[],
+  nodeImage:{publisher:"Canonical",offer:"ubuntu-24_04-lts",sku:"server",
+  version:"24.04.202611301"}}' <<<"$params")"
 jq -n --arg params "$params" '{parametersJson:$params,templateSpecId:null}'
 """,
         encoding="utf-8",
@@ -1001,6 +1038,13 @@ printf '#cloud-config\\nwrite_files: []\\n'
             "providers/Microsoft.ContainerRegistry/registries/registry"
         ),
         "AZ_FLUX_CONFIGURATIONS": ('[{"name":"platform","complianceState":"Compliant"}]'),
+        "AZ_VM_USAGE": json.dumps(
+            [
+                {"name": {"value": family}, "limit": 100, "currentValue": 0}
+                for family in ("cores", "standardDSv6Family")
+            ]
+        ),
+        "CP_WAIT_INTERVAL": "0",
         "CP_FIRST_BOOT_RENDERER": str(renderer),
         "AZURE_RESOURCE_GROUP": "rg-site",
         "AZURE_LOCATION": "swedencentral",
@@ -1046,6 +1090,272 @@ def test_site_up_isolates_stale_run_settings(
     assert "stack group create --name cp-site-r222222" in log.read_text()
     settings = (Path(env["CP_FIRST_BOOT_RENDERER"]).parent / "renderer.env").read_text()
     assert "SITE_CLUSTER_NAME=arc-cp-r222222\n" in settings
+
+
+@pytest.mark.parametrize("failed_phase", [1, 2])
+def test_site_up_retains_existing_run_after_failed_update(
+    fake_az: tuple[dict[str, str], Path],
+    failed_phase: int,
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "name": f"cp-site-{RUN}",
+                "tags": {"run": RUN, "createdAt": utc_iso(datetime.now(UTC))},
+                "provisioningState": "succeeded",
+            }
+        ]
+    )
+    env["AZ_CREATE_FAIL_AT"] = str(failed_phase)
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 1
+    commands = log.read_text()
+    assert "stack group create" in commands
+    assert "stack group delete" not in commands
+    assert "resource delete" not in commands
+    assert f"./deploy.sh site-down {RUN}" in result.stdout
+
+
+def test_site_up_does_not_sweep_its_old_existing_run(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "name": f"cp-site-{RUN}",
+                "tags": {
+                    "run": RUN,
+                    "createdAt": utc_iso(datetime.now(UTC) - timedelta(days=2)),
+                },
+                "provisioningState": "succeeded",
+            }
+        ]
+    )
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "stack group create" in log.read_text()
+    assert "stack group delete" not in log.read_text()
+
+
+def test_site_up_continues_after_stale_removal_failure(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "name": f"cp-site-{run}",
+                "tags": {
+                    "run": run,
+                    "createdAt": utc_iso(datetime.now(UTC) - timedelta(days=2)),
+                },
+                "provisioningState": "succeeded",
+            }
+            for run in ("r111111", "r222222")
+        ]
+    )
+    env["AZ_REMAINING_RESOURCES"] = json.dumps(
+        [{"name": "leftover", "type": "Example/resource", "tags": {"run": "r111111"}}]
+    )
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text()
+    assert "stack group delete --name cp-site-r111111" in commands
+    assert "stack group delete --name cp-site-r222222" in commands
+    assert f"stack group create --name cp-site-{RUN}" in commands
+    assert "failed" in result.stdout
+
+
+def test_site_up_rejects_an_address_space_conflict_before_changes(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_PEERINGS"] = json.dumps(
+        [
+            {
+                "name": "peer-platform-to-site-r111111",
+                "remoteAddressSpace": {"addressPrefixes": ["10.44.0.0/22"]},
+            }
+        ]
+    )
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 1
+    assert "address space 10.44.0.0/22 in use by run r111111" in result.stdout
+    commands = log.read_text()
+    assert "rest --method put" not in commands
+    assert "stack group create" not in commands
+
+
+def test_site_up_checks_the_pinned_image_before_changes(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_IMAGE_MISSING"] = "1"
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 1
+    assert "Site preflight: node image" in result.stdout
+    commands = log.read_text()
+    assert "24.04.202611301" in commands
+    assert "rest --method put" not in commands
+    assert "stack group create" not in commands
+
+
+@pytest.mark.parametrize(
+    ("power", "boot_log", "message"),
+    [
+        ("PowerState/deallocated", "first-boot: ready", "stopped outside the pipeline"),
+        ("PowerState/running", "first-boot: arc failed", "first-boot: arc failed"),
+    ],
+)
+def test_site_up_ends_arc_wait_on_node_failure(
+    fake_az: tuple[dict[str, str], Path],
+    power: str,
+    boot_log: str,
+    message: str,
+) -> None:
+    env, log = fake_az
+    env["AZ_EXISTING_VMS"] = json.dumps(
+        [{"name": f"vm-cp-site-{RUN}-0", "tags": {"layer": "site", "run": RUN}}]
+    )
+    env["AZ_NODE_POWER_STATE"] = power
+    env["AZ_BOOT_LOG"] = boot_log
+    env["AZ_CONNECTED_STATUS"] = "Connecting"
+    env["CP_SITE_REMOVE_ON_FAILURE"] = "false"
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 1
+    assert message in result.stdout
+    assert f"vm-cp-site-{RUN}-0" in result.stdout
+    assert "Failed phase: wait for Azure Arc connection" in result.stdout
+    assert log.read_text().count("stack group create") == 1
+    if power == "PowerState/deallocated":
+        assert "vm run-command create" not in log.read_text()
+
+
+def test_site_node_diagnostics_obey_remaining_budget(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"""
+source "{ROOT / "scripts/azure-ops.d/_site.sh"}"
+CP_DEADLINE=$((SECONDS + 60))
+CP_RUN_ID={RUN}
+RG_SITE=rg-site
+site_nodes_running() {{ return 0; }}
+cp_vm_run_command() {{
+  echo "limit:$CP_VM_RUN_COMMAND_TIMEOUT_SECONDS" >&2
+  echo '{{"value":[{{"message":"[stdout]\\nready\\n[stderr]"}}]}}'
+}}
+site_node_script vm-example "{ROOT / "scripts/azure-ops.d/_site-node-states.sh"}"
+site_node_diagnostics vm-example
+""",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    limits = [int(limit) for limit in re.findall(r"limit:(\d+)", result.stderr)]
+    assert len(limits) == 2
+    assert all(0 < limit <= 60 for limit in limits)
+
+
+def test_site_up_polls_its_active_stack_before_submission(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_PENDING_POLLS"] = "2"
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [{"name": f"cp-site-{RUN}", "provisioningState": "deploying", "tags": {"run": RUN}}]
+    )
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = log.read_text().splitlines()
+    first_create = next(i for i, call in enumerate(calls) if "stack group create" in call)
+    polls = [call for call in calls[:first_create] if f"show --name cp-site-{RUN}" in call]
+    assert len(polls) >= 3
+    assert "deployment stack" in result.stdout
+
+
+def test_existing_site_update_does_not_require_duplicate_vm_quota(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "name": f"cp-site-{RUN}",
+                "provisioningState": "succeeded",
+                "tags": {"run": RUN, "createdAt": utc_iso(datetime.now(UTC))},
+            }
+        ]
+    )
+    env["AZ_EXISTING_VMS"] = json.dumps(
+        [
+            {
+                "name": f"vm-cp-site-{RUN}-0",
+                "hardwareProfile": {"vmSize": "Standard_D8s_v6"},
+            }
+        ]
+    )
+    env["AZ_VM_USAGE"] = json.dumps(
+        [
+            {"name": {"value": family}, "limit": 8, "currentValue": 8}
+            for family in ("cores", "standardDSv6Family")
+        ]
+    )
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("progress", [True, False])
+def test_site_stack_wait_tracks_progress_not_elapsed_time(tmp_path: Path, progress: bool) -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+source "$1"
+CP_WAIT_INTERVAL=0
+CP_STALL_SECONDS=1
+CP_DEADLINE=1
+SECONDS=100000
+az() {
+  local count=0 state=deploying
+  [ ! -f "$STATE_DIR/polls" ] || count="$(cat "$STATE_DIR/polls")"
+  echo "$((count + 1))" > "$STATE_DIR/polls"
+  if [ "$PROGRESS" = true ]; then
+    [ "$count" -lt 3 ] || state=succeeded
+  else
+    count=0
+  fi
+  if [[ "$*" == *"--query provisioningState"* ]]; then
+    echo "$state"
+    return
+  fi
+  jq -cn --arg state "$state" --arg count "$count" \
+    '{properties:{provisioningState:$state,resources:[range(0;($count|tonumber))]}}'
+}
+cp_stack_settle cp-site-r111111 rg-site
+""",
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/_site.sh"),
+        ],
+        env=os.environ | {"STATE_DIR": str(tmp_path), "PROGRESS": str(progress).lower()},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    if progress:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert int((tmp_path / "polls").read_text()) >= 4
+    else:
+        assert result.returncode == 4
+        assert "stalled" in result.stderr
 
 
 def test_site_up_rejects_bad_run_and_release_without_azure_calls(
@@ -1345,7 +1655,8 @@ def test_failed_arc_wait_reports_existing_nodes_before_failure_and_cleanup(
     script = tmp_path / "site-up.sh"
     script.write_text(UP.read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "_site.sh").write_text(
-        f'source "{ROOT / "scripts/azure-ops.d/_site.sh"}"\ncp_wait() {{ shift 2; "$@"; }}\n',
+        f'source "{ROOT / "scripts/azure-ops.d/_site.sh"}"\n'
+        'cp_wait_progress() { shift 2; "$@"; }\n',
         encoding="utf-8",
     )
     result = run_command(script, env, RUN)
@@ -1400,6 +1711,7 @@ def test_site_up_orders_suspended_platform_and_resumed_release_updates(
     ]
     assert [event for event in events if event is not None] == [
         "parameters",
+        "parameters",
         "stack",
         "parameters",
         "stack",
@@ -1409,8 +1721,8 @@ def test_site_up_orders_suspended_platform_and_resumed_release_updates(
         "flux",
     ]
     parameters = [line for line in lines if line.startswith("build-params:")]
-    assert parameters[1].startswith("build-params:true:https://issuer.test:true:")
-    assert parameters[2].startswith("build-params:true:https://issuer.test:false:")
+    assert parameters[2].startswith("build-params:true:https://issuer.test:true:")
+    assert parameters[3].startswith("build-params:true:https://issuer.test:false:")
     for phase in ("phase two (platform)", "Flux platform", "phase two (releases)", "Flux"):
         assert f"| {phase} |" in result.stdout
 
@@ -1430,9 +1742,7 @@ def test_site_up_wait_budget_and_failure_report(
         ]
     )
     env["CP_SITE_REMOVE_ON_FAILURE"] = "false"
-    env.pop("CP_SITE_UP_BUDGET_SECONDS", None)
-    if budgeted:
-        env["CP_SITE_UP_BUDGET_SECONDS"] = "1000"
+    env["CP_STALL_SECONDS"] = "1"
     release_stub = tmp_path / "release-summary.sh"
     release_stub.write_text(
         """cp_release_summary() {
@@ -1446,14 +1756,12 @@ def test_site_up_wait_budget_and_failure_report(
     script.write_text(UP.read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "_site.sh").write_text(
         f"""source "{ROOT / "scripts/azure-ops.d/_site.sh"}"
-eval "$(declare -f cp_wait | sed '1s/cp_wait/cp_wait_original/')"
-cp_wait() {{ echo "wait-limit:$2" >> "$AZ_LOG"; cp_wait_original "$@"; }}
-eval "$(declare -f site_stack_up | sed '1s/site_stack_up/site_stack_up_original/')"
-site_stack_up() {{
-  site_stack_up_original "$@" || return
-  if [ "${{4:-}}" = false ] && [ -n "${{CP_SITE_UP_BUDGET_SECONDS:-}}" ]; then
-    SECONDS=$((SITE_UP_STARTED + CP_SITE_UP_BUDGET_SECONDS - 301))
-  fi
+eval "$(declare -f cp_wait_progress | sed '1s/cp_wait_progress/cp_wait_progress_original/')"
+cp_wait_progress() {{
+  case "$1" in
+    "Azure Arc"*|"Flux"*) echo "wait-limit:$2" >> "$AZ_LOG" ;;
+  esac
+  cp_wait_progress_original "$@"
 }}
 """,
         encoding="utf-8",
@@ -1466,16 +1774,16 @@ site_stack_up() {{
     ]
     assert len(limits) == 3
     if budgeted:
-        assert result.returncode == 1
-        assert limits[-1] <= 1
+        assert result.returncode == 4
+        assert limits == [1, 1, 1]
+        assert "stalled" in result.stdout
         assert "Failed phase: wait for Flux compliance" in result.stdout
         assert "Flux release-decision-service: Non-Compliant" in result.stdout
         assert "Site stack state:" in result.stdout
         assert not any(line.startswith("stack group delete") for line in lines)
     else:
         assert result.returncode == 0, result.stdout + result.stderr
-        assert limits[:2] == [1800, 1500]
-        assert 2390 <= limits[-1] <= 2400
+        assert limits == [1, 1, 1]
 
 
 def test_site_up_does_not_resume_releases_when_platform_wait_fails(
@@ -1531,31 +1839,44 @@ def test_site_removal_waits_for_a_terminal_stack(tmp_path: Path, final_state: st
             """
 source "$1"
 SITE_STACK=cp-site-r1a2b3c
+CP_RUN_ID=r1a2b3c
 RG_SITE="$STATE_DIR"
-cp_deadline 1
 cp_stack_state() {
   local polls=0
-  [ ! -f "$2/polled" ] || read -r polls < "$2/polled"
-  echo "$((polls + 1))" > "$2/polled"
-  if [ "$polls" -lt 2 ]; then
+  [ ! -f "$STATE_DIR/polled" ] || read -r polls < "$STATE_DIR/polled"
+  if [ "$polls" -ge 3 ]; then echo "$FINAL_STATE"; else echo deletingresources; fi
+}
+cp_stack_settle_probe() {
+  local polls=0
+  [ ! -f "$STATE_DIR/polled" ] || read -r polls < "$STATE_DIR/polled"
+  polls=$((polls + 1))
+  echo "$polls" > "$STATE_DIR/polled"
+  if [ "$FINAL_STATE" = deletingresources ]; then
     echo deletingresources
-  else
-    echo "$FINAL_STATE"
+    return 1
   fi
+  if [ "$polls" -lt 3 ]; then
+    echo "deletingresources|$polls"
+    return 1
+  fi
+  echo "$FINAL_STATE|0"
 }
-site_stack_configured() {
-  if [ "$FINAL_STATE" = not-found ]; then echo false; else echo true; fi
+az() {
+  case "$1 $2" in
+    "account show") echo test-subscription ;;
+    "resource list"|"identity list"|"role assignment list") echo '[]' ;;
+    *) echo '{}' ;;
+  esac
 }
-site_build_parameters() { :; }
-cp_stack_up() {
-  [ "$(cat "$RG_SITE/polled")" -ge 3 ] || return 1
-  echo configuration-removed
+site_remove_cluster() {
+  [ "$(cat "$STATE_DIR/polled")" -ge 3 ] || return 1
+  echo cluster-removed
 }
-site_remove_cluster() { echo cluster-removed; }
-cp_stack_down() { echo stack-removed; }
+cp_stack_down() {
+  [ "$(cat "$STATE_DIR/polled")" -ge 3 ] || return 1
+  echo stack-removed
+}
 site_tagged_resources() { echo verified >&2; }
-cp_keep_signed_in() { :; }
-if [ "$FINAL_STATE" = deletingresources ]; then SECONDS=1; CP_DEADLINE=1; fi
 site_remove_run
 """,
             "bash",
@@ -1566,15 +1887,16 @@ site_remove_run
             "STATE_DIR": str(tmp_path),
             "FINAL_STATE": final_state,
             "CP_WAIT_INTERVAL": "0",
+            "CP_STALL_SECONDS": "1",
         },
         capture_output=True,
         text=True,
         check=False,
         timeout=10,
     )
-    assert "Waiting for site stack operation in state deletingresources." in result.stdout
     if final_state == "deletingresources":
-        assert result.returncode == 1
+        assert result.returncode == 4
+        assert "Waiting for site stack operation in state deletingresources." in result.stdout
         assert "Site removal failed while waiting for site stack state deletingresources." in (
             result.stdout
         )
@@ -1582,8 +1904,10 @@ site_remove_run
         assert "verified" not in result.stderr
     else:
         assert result.returncode == 0, result.stdout + result.stderr
+        assert int((tmp_path / "polled").read_text(encoding="utf-8")) >= 3
+        assert "Waiting for site stack operation" not in result.stdout
         assert "cluster-removed\nstack-removed" in result.stdout
-        assert ("configuration-removed" in result.stdout) == (final_state == "succeeded")
+        assert "configuration-removed" not in result.stdout
         assert "verified" in result.stderr
 
 
@@ -1596,8 +1920,9 @@ def test_site_down_orders_configuration_cluster_and_stack_cleanup(
     result = run_command(DOWN, env, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
     commands = log.read_text(encoding="utf-8").splitlines()
-    update = next(
-        index for index, line in enumerate(commands) if line.startswith("stack group create")
+    assert not any(line.startswith("stack group create") for line in commands)
+    extension_delete = next(
+        index for index, line in enumerate(commands) if line.startswith("k8s-extension delete")
     )
     cluster_delete = next(
         index for index, line in enumerate(commands) if line.startswith("resource delete --ids")
@@ -1605,7 +1930,12 @@ def test_site_down_orders_configuration_cluster_and_stack_cleanup(
     stack_delete = next(
         index for index, line in enumerate(commands) if line.startswith("stack group delete")
     )
-    assert update < cluster_delete < stack_delete
+    assert extension_delete < cluster_delete < stack_delete
+    secret_deletes = [
+        index for index, line in enumerate(commands) if line.startswith("rest --method delete")
+    ]
+    assert len(secret_deletes) == 3
+    assert all(index > stack_delete for index in secret_deletes)
     assert (
         "telemetry-platform-values:"
         "/subscriptions/sub/resourceGroups/rg-platform/providers/"

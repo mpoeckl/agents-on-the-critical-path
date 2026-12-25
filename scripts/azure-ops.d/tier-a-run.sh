@@ -10,6 +10,9 @@ run_step() {
   shift 2
   remaining="$limit"
   local -a step_env=()
+  if [ "$step" = sweep ]; then
+    step_env+=("CP_SITE_SWEEP_TIER_A=true" "CP_SITE_SWEEP_EXCLUDE_RUN=$CP_RUN_ID")
+  fi
   if [ -n "${CP_MAX_MINUTES:-}" ]; then
     (( remaining >= step_grace + 60 )) || { interrupted=true; return 75; }
     remaining=$((remaining - step_grace))
@@ -65,7 +68,7 @@ finish() {
     fi
   fi
   local step
-  for step in site-up tier-a-test site-down; do
+  for step in sweep site-up tier-a-test site-down; do
     printf '%s\t%s\t%s\n' "$step" "${results[$step]}" "${minutes[$step]}"
   done | cp_table Step Result Minutes
   exit "$status"
@@ -93,14 +96,25 @@ main() {
     CP_RUN_ID="$(cp_new_run_id)"
   fi
   export CP_RUN_ID
+  CP_SITE_ORIGIN=tier-a-run
+  export CP_SITE_ORIGIN
   CP_COMMAND_DIR="${CP_COMMAND_DIR:-$command_dir}"
-  declare -gA results=([site-up]=skipped [tier-a-test]=skipped [site-down]=skipped)
-  declare -gA minutes=([site-up]=0 [tier-a-test]=0 [site-down]=0)
+  declare -gA results=([sweep]=skipped [site-up]=skipped [tier-a-test]=skipped [site-down]=skipped)
+  declare -gA minutes=([sweep]=0 [site-up]=0 [tier-a-test]=0 [site-down]=0)
   child="" up_started=false down_completed=false interrupted=false active_step=site-up step_started="$SECONDS"
   trap finish EXIT
   trap 'interrupted=true; exit 75' INT TERM
-  up_started=true
+  active_step=sweep step_started="$SECONDS"
   local available
+  available=$(($(cp_remaining) - teardown_reserve))
+  local sweep_status=0
+  run_step sweep "$available" || sweep_status=$?
+  if [ "$sweep_status" -eq 75 ]; then return 75; fi
+  if [ "$sweep_status" -ne 0 ]; then
+    echo "The Tier A sweep did not remove every abandoned run; continuing to site preflight."
+  fi
+  active_step=site-up step_started="$SECONDS"
+  up_started=true
   available=$(($(cp_remaining) - teardown_reserve))
   CP_SITE_REMOVE_ON_FAILURE=false run_step site-up "$available" "$CP_RUN_ID" "$1" || return $?
   active_step=tier-a-test step_started="$SECONDS"
@@ -116,5 +130,5 @@ main() {
 }
 
 exec 3>&1
-exec > >(cp_sanitise | sed -u -E 's/r[0-9a-f]{6}/<run>/g') 2>&1
+exec > >(cp_sanitise) 2>&1
 main "$@"
