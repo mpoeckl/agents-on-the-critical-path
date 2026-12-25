@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Usage: /azure check
+# Usage: ./deploy.sh check
 # Checks local tools, subscription access, deployment capabilities and soft-deleted resources.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 main() {
-  [ "$#" -eq 0 ] || cp_fail "Usage: /azure check"
+  [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh check"
   cp_init
   local tool version bootstrap status soft_deleted_output
   local failed=0
