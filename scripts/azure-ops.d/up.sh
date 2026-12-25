@@ -4,6 +4,9 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+interrupted=false
+trap 'interrupted=true; cp_interrupt_request' INT TERM
+
 run_step() {
   local step="$1" status
   shift
@@ -13,6 +16,9 @@ run_step() {
       return 0
     else
       status=$?
+    fi
+    if [ "$interrupted" = true ] || cp_interrupted; then
+      return 75
     fi
     if [ "$status" -eq 75 ] && [ -z "${CP_MAX_MINUTES:-}" ]; then
       printf 'Step %s is resumable; retrying from Azure state.\n' "$step"

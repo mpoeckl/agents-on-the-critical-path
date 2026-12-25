@@ -412,6 +412,43 @@ def test_up_retries_resumable_step_without_maximum_runtime(
     assert steps[mirror_positions[1] + 1] == "registry-check"
 
 
+def test_up_does_not_retry_after_signal(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    cli_env.update(
+        {
+            "AZURE_SUBSCRIPTION_ID": "active-subscription",
+            "AZURE_LOCATION": "eastus",
+            "AZURE_RESOURCE_GROUP": "rg-test",
+            "CP_RELEASE_NUMBER": "release-1",
+            "CP_STEP_SLEEP": "platform-up",
+        }
+    )
+    process = subprocess.Popen(
+        ["/bin/bash", str(ROOT / "scripts/azure-ops.d/up.sh")],
+        env=cli_env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if calls.exists() and "platform-up" in calls.read_text():
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("The deployment step did not start.")
+        os.killpg(process.pid, signal.SIGTERM)
+        output, _ = process.communicate(timeout=10)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate(timeout=5)
+    assert process.returncode == 75, output
+    assert sum(line.startswith("platform-up") for line in calls.read_text().splitlines()) == 1
+
+
 def test_up_adds_tier_b_chain_after_tier_a_site(tmp_path: Path, cli_env: dict[str, str]) -> None:
     calls = install_step_fake(tmp_path, cli_env)
     config = deployment_config(tmp_path)
