@@ -232,16 +232,16 @@ def deployment_config(tmp_path: Path, *, run: str | None = None) -> Path:
 def test_help_uses_command_file_reader_from_any_directory(tmp_path: Path) -> None:
     result = run_deploy(["help"], os.environ.copy(), cwd=tmp_path)
     assert result.returncode == 0
-    assert "/azure exchange-public-check" in result.stdout
-    assert "/azure site-isolation-check <run>" in result.stdout
-    assert "/azure tier-b-e2e <run>" in result.stdout
+    assert "./deploy.sh exchange-public-check" in result.stdout
+    assert "./deploy.sh site-isolation-check <run>" in result.stdout
+    assert "./deploy.sh tier-b-e2e <run>" in result.stdout
     assert "Confirms that Service Bus" in result.stdout
 
 
 def test_help_for_one_command_uses_shared_usage_reader() -> None:
     result = run_deploy(["help", "site-isolation-check"], os.environ.copy())
     assert result.returncode == 0
-    assert result.stdout.splitlines()[0] == "/azure site-isolation-check <run>"
+    assert result.stdout.splitlines()[0] == "./deploy.sh site-isolation-check <run>"
 
 
 def test_config_is_parsed_with_flag_environment_file_precedence(
@@ -472,7 +472,7 @@ def test_output_masks_identifiers_and_wraps_markdown(
 def test_help_after_options_needs_no_configuration(cli_env: dict[str, str]) -> None:
     result = run_deploy(["--yes", "help", "site-isolation-check"], cli_env)
     assert result.returncode == 0
-    assert "/azure site-isolation-check <run>" in result.stdout
+    assert "./deploy.sh site-isolation-check <run>" in result.stdout
     assert result.stdout.splitlines()[-1] == "RESULT command=help status=ok exit=0"
 
 

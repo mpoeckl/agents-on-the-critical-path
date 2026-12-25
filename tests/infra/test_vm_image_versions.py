@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
 
 
 def _image(sku: str, version: str, offer: str = "ubuntu-24_04-lts") -> dict[str, str]:
@@ -48,7 +49,11 @@ printf '%s\\n' "$AZ_IMAGES"
 
 def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(DISPATCHER), command],
+        [
+            "bash",
+            str(COMMAND_DIRECTORY / f"{shlex.split(command)[1]}.sh"),
+            *shlex.split(command)[2:],
+        ],
         capture_output=True,
         check=False,
         text=True,
@@ -58,7 +63,7 @@ def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 def test_lists_newest_versions_of_exact_image(tmp_path: Path) -> None:
     env = _environment(tmp_path)
-    result = _run("/azure vm-image-versions Canonical ubuntu-24_04-lts server", env)
+    result = _run("./deploy.sh vm-image-versions Canonical ubuntu-24_04-lts server", env)
     assert result.returncode == 0, result.stdout
     lines = [line for line in result.stdout.splitlines() if "| Canonical |" in line]
     assert [line.split("|")[4].strip() for line in lines] == [
@@ -74,13 +79,13 @@ def test_lists_newest_versions_of_exact_image(tmp_path: Path) -> None:
 
 def test_reports_unknown_image(tmp_path: Path) -> None:
     env = _environment(tmp_path)
-    result = _run("/azure vm-image-versions Canonical unknown-offer server", env)
+    result = _run("./deploy.sh vm-image-versions Canonical unknown-offer server", env)
     assert result.returncode == 0, result.stdout
     assert "not found" in result.stdout
 
 
 def test_refuses_invalid_name_part(tmp_path: Path) -> None:
     env = _environment(tmp_path)
-    result = _run("/azure vm-image-versions Canonical 'ubuntu;id' server", env)
+    result = _run("./deploy.sh vm-image-versions Canonical 'ubuntu;id' server", env)
     assert result.returncode != 0
     assert not (tmp_path / "az-arguments.txt").exists()

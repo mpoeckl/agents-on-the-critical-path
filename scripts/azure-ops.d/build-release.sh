@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure build-release
+# Usage: ./deploy.sh build-release
 # Builds and publishes a signed release on the private build machine.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -71,7 +71,7 @@ main() {
   exec 3>&1
   trap cleanup EXIT
   trap 'exit 1' INT TERM
-  [ "$#" -eq 0 ] || cp_fail "Usage: /azure build-release"
+  [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh build-release"
   cp_init
   cp_deadline 85
 

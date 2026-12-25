@@ -1001,7 +1001,7 @@ def test_cloud_zone_up_requires_platform_success(fake_az: tuple[dict[str, str], 
     env["AZ_PLATFORM_STATE"] = "Failed"
     result = run_command(UP, env)
     assert result.returncode == 1
-    assert "Run /azure platform-up first" in result.stdout
+    assert "Run ./deploy.sh platform-up first" in result.stdout
     assert "unbound variable" not in result.stdout + result.stderr
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
@@ -1163,7 +1163,7 @@ def test_cloud_zone_down_refuses_site_stack(fake_az: tuple[dict[str, str], Path]
     env["AZ_SITE_STACKS"] = '[{"name":"cp-site-r1a2b3c"}]'
     result = run_command(DOWN, env)
     assert result.returncode == 1
-    assert "Run /azure sweep --all first" in result.stdout
+    assert "Run ./deploy.sh sweep --all first" in result.stdout
     assert "stack group delete" not in log.read_text(encoding="utf-8")
 
 

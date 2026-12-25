@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure site-whatif <lean|fidelity|gpu>
+# Usage: ./deploy.sh site-whatif <lean|fidelity|gpu>
 # Summarises the proposed changes to a cloud site without deploying it.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
@@ -62,7 +62,7 @@ site_whatif_use_gpu_stand_in() {
 }
 
 main() {
-  [ "$#" -eq 1 ] || { echo "Usage: /azure site-whatif <lean|fidelity|gpu>"; return 1; }
+  [ "$#" -eq 1 ] || { echo "Usage: ./deploy.sh site-whatif <lean|fidelity|gpu>"; return 1; }
   local parameter_file
   case "$1" in
     lean) parameter_file="infra/sites/cloud/test.bicepparam" ;;

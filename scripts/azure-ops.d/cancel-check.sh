@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure cancel-check <version>
+# Usage: ./deploy.sh cancel-check <version>
 # Proves cleanup of an interrupted Tier A deployment (section 15.7).
 set -euo pipefail
 command_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -71,7 +71,7 @@ finish() {
 
 main() {
   [ "$#" -eq 1 ] || {
-    echo "Usage: /azure cancel-check <version>"
+    echo "Usage: ./deploy.sh cancel-check <version>"
     return 1
   }
   cp_release_version_check "$1" || return $?

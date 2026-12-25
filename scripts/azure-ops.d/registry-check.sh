@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure registry-check
+# Usage: ./deploy.sh registry-check
 # Checks that only the build machine can reach the private registry
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -44,7 +44,7 @@ run_bounded() {
 main() {
   trap cleanup EXIT
   trap 'exit 1' INT TERM
-  [ "$#" -eq 0 ] || cp_fail "Usage: /azure registry-check"
+  [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh registry-check"
   cp_init
   cp_deadline 20
   local outputs login data prefix client state status response guest count public_access

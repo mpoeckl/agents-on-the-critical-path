@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
 INDEX = {
     "k8s-configuration": [
         {"metadata": {"version": "2.2.0"}, "sha256Digest": "a" * 64},
@@ -58,7 +59,11 @@ printf '%s\\n' "$AZ_INDEX"
 
 def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(DISPATCHER), command],
+        [
+            "bash",
+            str(COMMAND_DIRECTORY / f"{shlex.split(command)[1]}.sh"),
+            *shlex.split(command)[2:],
+        ],
         capture_output=True,
         check=False,
         text=True,
@@ -68,7 +73,7 @@ def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 def test_lists_newest_versions_with_digests(tmp_path: Path) -> None:
     env = _environment(tmp_path)
-    result = _run("/azure extension-versions k8s-configuration unknown-extension", env)
+    result = _run("./deploy.sh extension-versions k8s-configuration unknown-extension", env)
     assert result.returncode == 0, result.stdout
     newest = f"| k8s-configuration | 2.10.1 | sha256:{'b' * 64} |"
     older = f"| k8s-configuration | 2.2.0 | sha256:{'a' * 64} |"
@@ -82,7 +87,7 @@ def test_lists_newest_versions_with_digests(tmp_path: Path) -> None:
 
 def test_sorts_prereleases_by_numeric_suffix_before_final_release(tmp_path: Path) -> None:
     env = _environment(tmp_path)
-    result = _run("/azure extension-versions containerapp", env)
+    result = _run("./deploy.sh extension-versions containerapp", env)
     assert result.returncode == 0, result.stdout
     expected_order = ("1.10.0", "1.3.0", "1.3.0b6", "1.3.0b5", "1.3.0b4")
     positions = [result.stdout.index(f"| containerapp | {version} |") for version in expected_order]
@@ -94,7 +99,7 @@ def test_sorts_prereleases_by_numeric_suffix_before_final_release(tmp_path: Path
 @pytest.mark.parametrize("name", ["Bad_Name", "$(id)", "-x"])
 def test_refuses_invalid_names(tmp_path: Path, name: str) -> None:
     env = _environment(tmp_path)
-    result = _run(f"/azure extension-versions {name}", env)
+    result = _run(f"./deploy.sh extension-versions {name}", env)
     assert result.returncode != 0
     assert not Path(env["AZ_LOG"]).exists()
 
@@ -153,7 +158,7 @@ esac
 
 def test_lists_cluster_extension_type_versions_in_the_region(tmp_path: Path) -> None:
     env = _type_environment(tmp_path)
-    command = "/azure extension-versions microsoft.flux microsoft.empty k8s-configuration"
+    command = "./deploy.sh extension-versions microsoft.flux microsoft.empty k8s-configuration"
     result = _run(command, env)
     assert result.returncode == 0, result.stdout
     assert f"| k8s-configuration | 2.10.1 | sha256:{'b' * 64} |" in result.stdout
@@ -186,7 +191,7 @@ def test_lists_cluster_extension_type_versions_in_the_region(tmp_path: Path) -> 
 
 def test_falls_back_to_older_answers_and_reports_errors(tmp_path: Path) -> None:
     env = _type_environment(tmp_path)
-    result = _run("/azure extension-versions microsoft.legacy microsoft.unknown", env)
+    result = _run("./deploy.sh extension-versions microsoft.legacy microsoft.unknown", env)
     assert result.returncode == 0, result.stdout
     newest = "| microsoft.legacy | 3.1.30 | unknown | 2022-01-15-preview |"
     older = "| microsoft.legacy | 3.1.29 | unknown | 2022-01-15-preview |"
@@ -204,7 +209,7 @@ def test_falls_back_to_older_answers_and_reports_errors(tmp_path: Path) -> None:
 
 def test_cluster_extension_types_need_the_region(tmp_path: Path) -> None:
     env = _type_environment(tmp_path, location=None)
-    result = _run("/azure extension-versions microsoft.flux", env)
+    result = _run("./deploy.sh extension-versions microsoft.flux", env)
     assert result.returncode != 0
     assert "AZURE_LOCATION" in result.stdout
     assert not Path(env["AZ_LOG"]).exists()
@@ -268,7 +273,7 @@ esac
 
 def test_lists_the_extensions_installed_on_a_site(tmp_path: Path) -> None:
     env = _site_environment(tmp_path)
-    result = _run("/azure extension-versions --site r0b1a2e", env)
+    result = _run("./deploy.sh extension-versions --site r0b1a2e", env)
     assert result.returncode == 0, result.stdout
     assert "| flux | microsoft.flux | 1.26.6 | 1.26.6 | false | Succeeded |" in result.stdout
     monitor = (
@@ -285,7 +290,7 @@ def test_lists_the_extensions_installed_on_a_site(tmp_path: Path) -> None:
 
 def test_site_listing_needs_an_existing_cluster(tmp_path: Path) -> None:
     env = _site_environment(tmp_path, cluster="")
-    result = _run("/azure extension-versions --site r0b1a2e", env)
+    result = _run("./deploy.sh extension-versions --site r0b1a2e", env)
     assert result.returncode != 0
     assert "No connected cluster of run r0b1a2e." in result.stdout
     arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8")
@@ -295,7 +300,7 @@ def test_site_listing_needs_an_existing_cluster(tmp_path: Path) -> None:
 @pytest.mark.parametrize("command", ["--site", "--site R0B1A2E", "--site r0b1a2e extra"])
 def test_site_listing_refuses_wrong_arguments(tmp_path: Path, command: str) -> None:
     env = _site_environment(tmp_path)
-    result = _run(f"/azure extension-versions {command}", env)
+    result = _run(f"./deploy.sh extension-versions {command}", env)
     assert result.returncode != 0
-    assert "Usage: /azure extension-versions --site <run>" in result.stdout
+    assert "Usage: ./deploy.sh extension-versions --site <run>" in result.stdout
     assert not Path(env["AZ_LOG"]).exists()

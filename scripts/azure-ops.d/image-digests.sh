@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure image-digests <image reference> [<image reference> ...]
+# Usage: ./deploy.sh image-digests <image reference> [<image reference> ...]
 # Prints the digest of each tagged image and of its platform images, read on the runner (nothing on Azure), for pinning in the bill of materials
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -8,7 +8,7 @@ reference_pattern='^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?/[a-z0-9]+([._/-][a-
 
 main() {
   [ "$#" -ge 1 ] && [ "$#" -le 10 ] ||
-    cp_fail "Usage: /azure image-digests <image reference> [<image reference> ...]"
+    cp_fail "Usage: ./deploy.sh image-digests <image reference> [<image reference> ...]"
   local reference manifest rows=""
   for reference in "$@"; do
     [[ "$reference" =~ $reference_pattern ]] ||

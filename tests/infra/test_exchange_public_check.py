@@ -149,5 +149,5 @@ def test_exchange_public_check_refuses_wrong_arguments(
     _install_curl_double(env)
     result = _run(COMMAND, env, *arguments)
     assert result.returncode == 1
-    assert "Usage: /azure exchange-public-check" in result.stdout
+    assert "Usage: ./deploy.sh exchange-public-check" in result.stdout
     assert not log.exists() or "stack group show" not in log.read_text(encoding="utf-8")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure file-digests <https URL> [<https URL> ...]
+# Usage: ./deploy.sh file-digests <https URL> [<https URL> ...]
 # Downloads each release file on the runner (nothing on Azure) and prints its size and SHA-256, for pinning in the bill of materials
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -24,7 +24,7 @@ host_allowed() {
 
 main() {
   [ "$#" -ge 1 ] && [ "$#" -le 10 ] ||
-    cp_fail "Usage: /azure file-digests <https URL> [<https URL> ...]"
+    cp_fail "Usage: ./deploy.sh file-digests <https URL> [<https URL> ...]"
   local url directory file rows="" size digest
   for url in "$@"; do
     [[ "$url" =~ $url_pattern ]] || cp_fail "Invalid URL: use https://<host>/<path> without a query."

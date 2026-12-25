@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # shellcheck source=scripts/azure-ops.d/lib.sh
-# Usage: /azure exchange-public-check
+# Usage: ./deploy.sh exchange-public-check
 # Confirms that Service Bus refuses requests to its public endpoint at the protocol level.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 main() {
   [ "$#" -eq 0 ] || {
-    echo "Usage: /azure exchange-public-check"
+    echo "Usage: ./deploy.sh exchange-public-check"
     return 1
   }
   cp_init || return 1

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure providers
+# Usage: ./deploy.sh providers
 # Lists the registration state of the resource providers that the test deployments use, as registered by scripts/bootstrap-test-subscription.sh
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -24,7 +24,7 @@ PY
 }
 
 main() {
-  [ "$#" -eq 0 ] || cp_fail "Usage: /azure providers"
+  [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh providers"
   local names states rows
   names="$(required_providers)" || cp_fail "Could not read the required providers."
   cp_init

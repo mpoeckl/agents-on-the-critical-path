@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure telemetry-canary-check <run>
+# Usage: ./deploy.sh telemetry-canary-check <run>
 # Checks that neither zone exports canary values or fields outside the telemetry allowlist.
 # shellcheck source=scripts/azure-ops.d/_site.sh
 set -euo pipefail
@@ -825,7 +825,7 @@ except Exception:
 
 main() {
   if [ "$#" -ne 1 ] || ! cp_run_id_ok "$1"; then
-    echo "Usage: /azure telemetry-canary-check <run>"
+    echo "Usage: ./deploy.sh telemetry-canary-check <run>"
     return 1
   fi
   trap telemetry_on_exit EXIT

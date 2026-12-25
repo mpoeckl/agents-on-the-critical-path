@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure cloud-provision-logs [<execution>]
+# Usage: ./deploy.sh cloud-provision-logs [<execution>]
 # Reports the state, content-free provisioning lines and platform events of a cloud provisioning job execution, by default the latest
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/_provisioning.sh"
 
 main() {
   [ "$#" -le 1 ] || {
-    echo "Usage: /azure cloud-provision-logs [<execution>]"
+    echo "Usage: ./deploy.sh cloud-provision-logs [<execution>]"
     return 1
   }
   cp_init || return 1

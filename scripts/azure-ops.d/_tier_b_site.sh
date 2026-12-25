@@ -813,7 +813,7 @@ tier_b_site_test_rows_from_lines() {
 
 # Prints the content-free results of the Tier A test job of a run on the site: from the result
 # lines of the job's log, read through the cluster-connect proxy while the job exists, otherwise
-# from the platform workspace, as /azure tier-a-test reads them for a cloud site. Only validated
+# from the platform workspace, as ./deploy.sh tier-a-test reads them for a cloud site. Only validated
 # check names, outcomes, codes and counts are printed.
 tier_b_site_test_result_rows() {
   local run="$1" kubeconfig="${TIER_B_SITE_TEMP_DIR:-}/kubeconfig" lines query response

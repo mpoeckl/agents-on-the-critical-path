@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck source=scripts/azure-ops.d/_tier_b_site.sh
 # shellcheck source=scripts/azure-ops.d/_partner.sh
-# Usage: /azure tier-b-e2e <run>
+# Usage: ./deploy.sh tier-b-e2e <run>
 # Runs the hello-world partner message through approval, commit and ledger verification on Tier B.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
@@ -419,7 +419,7 @@ main() {
   export CP_AZ_RETRY=true
   cp_enable_az_retries
   [ "$#" -eq 1 ] || {
-    echo "Usage: /azure tier-b-e2e <run>"
+    echo "Usage: ./deploy.sh tier-b-e2e <run>"
     return 1
   }
   cp_run_id_ok "$1" || {
@@ -474,7 +474,7 @@ main() {
     return 1
   }
   if tier_b_site_any_cloud_site_configured; then
-    echo "A cloud site has a release configuration; remove it with /azure site-down <run> because the queues are shared."
+    echo "A cloud site has a release configuration; remove it with ./deploy.sh site-down <run> because the queues are shared."
     return 1
   else
     site_check=$?

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-b-audit-diagnostics <run> [probe]
+# Usage: ./deploy.sh tier-b-audit-diagnostics <run> [probe]
 # Reports Kubernetes audit collection configuration, delivery and workspace capacity. The
 # optional probe creates and deletes one ConfigMap in the Tier A test namespace.
 set -euo pipefail
@@ -503,11 +503,11 @@ tier_b_audit_report() {
 
 main() {
   if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    echo "Usage: /azure tier-b-audit-diagnostics <run> [probe]"
+    echo "Usage: ./deploy.sh tier-b-audit-diagnostics <run> [probe]"
     return 1
   fi
   if [ "$#" -eq 2 ] && [ "$2" != probe ]; then
-    echo "Usage: /azure tier-b-audit-diagnostics <run> [probe]"
+    echo "Usage: ./deploy.sh tier-b-audit-diagnostics <run> [probe]"
     return 1
   fi
   cp_run_id_ok "$1" || {

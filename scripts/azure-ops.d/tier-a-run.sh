@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-a-run <version>
+# Usage: ./deploy.sh tier-a-run <version>
 # Deploys, tests and removes a Tier A run in one job (section 12.5).
 set -euo pipefail
 command_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -73,7 +73,7 @@ finish() {
 
 main() {
   [ "$#" -eq 1 ] || {
-    echo "Usage: /azure tier-a-run <version>"
+    echo "Usage: ./deploy.sh tier-a-run <version>"
     return 1
   }
   cp_release_version_check "$1" || return $?

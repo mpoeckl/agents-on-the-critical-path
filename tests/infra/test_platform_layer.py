@@ -1055,8 +1055,8 @@ def test_platform_down_refuses_while_dependent_stacks_exist(
     env["AZ_STACKS_rg_test"] = stacks
     result = run_azure("platform-down", env)
     assert result.returncode == 1
-    assert "/azure sweep --all" in result.stdout
-    assert "/azure cloud-zone-down" in result.stdout
+    assert "./deploy.sh sweep --all" in result.stdout
+    assert "./deploy.sh cloud-zone-down" in result.stdout
     assert not any(call[:3] == ["stack", "group", "delete"] for call in read_az_calls(log_path))
 
 
@@ -1475,7 +1475,7 @@ def test_platform_whatif_rejects_unknown_profile(
     env, log_path = fake_az
     result = run_azure("platform-whatif", env, "unknown")
     assert result.returncode == 1
-    assert "Usage: /azure platform-whatif [fidelity]" in result.stdout
+    assert "Usage: ./deploy.sh platform-whatif [fidelity]" in result.stdout
     assert not log_path.exists()
 
 
@@ -1485,7 +1485,7 @@ def test_platform_up_refuses_profile_argument(
     env, log_path = fake_az
     result = run_azure("platform-up", env, "fidelity")
     assert result.returncode == 1
-    assert "Usage: /azure platform-up" in result.stdout
+    assert "Usage: ./deploy.sh platform-up" in result.stdout
     assert not log_path.exists()
 
 

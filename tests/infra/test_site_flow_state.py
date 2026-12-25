@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NODE_SCRIPT = ROOT / "scripts/tier-a/site_flow_state.sh"
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+DISPATCHER = ROOT / "scripts/azure-ops.d/site-flow-state.sh"
 
 
 def _fake_k3s(tmp_path: Path, *, pod: str = "sql-0") -> dict[str, str]:
@@ -92,7 +92,7 @@ def test_node_script_reports_a_missing_sql_pod(tmp_path: Path) -> None:
 
 def test_command_refuses_invalid_run_before_any_azure_call(tmp_path: Path) -> None:
     result = subprocess.run(
-        ["bash", str(DISPATCHER), "/azure site-flow-state R1A2B3C"],
+        ["bash", str(DISPATCHER), "R1A2B3C"],
         capture_output=True,
         check=False,
         text=True,
@@ -100,7 +100,7 @@ def test_command_refuses_invalid_run_before_any_azure_call(tmp_path: Path) -> No
         timeout=30,
     )
     assert result.returncode != 0
-    assert "Usage: /azure site-flow-state <run>" in result.stdout
+    assert "Usage: ./deploy.sh site-flow-state <run>" in result.stdout
 
 
 def test_node_script_prints_event_kinds_and_failure_line_counts(tmp_path: Path) -> None:

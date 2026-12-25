@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-COMMAND = ROOT / "scripts/azure-ops.sh"
+COMMAND = ROOT / "scripts/azure-ops.d/tier-b-policy-check.sh"
 RUN = "r1a2b3c"
 CANARY = "sensitive-message-content"
 
@@ -279,7 +279,7 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
 ) -> None:
     env = _environment(tmp_path, mode)
     result = subprocess.run(
-        ["bash", str(COMMAND), f"/azure tier-b-policy-check {RUN}"],
+        ["bash", str(COMMAND), RUN],
         env=env,
         capture_output=True,
         text=True,
@@ -378,7 +378,7 @@ def test_policy_check_reuses_a_succeeded_extension(tmp_path: Path) -> None:
     env = _environment(tmp_path, "success")
     Path(env["EXTENSION"]).touch()
     result = subprocess.run(
-        ["bash", str(COMMAND), f"/azure tier-b-policy-check {RUN}"],
+        ["bash", str(COMMAND), RUN],
         env=env,
         capture_output=True,
         text=True,

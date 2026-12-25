@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
 
 READY_FAILURE = {"type": "Ready", "reason": "VerificationError", "message": "secret-canary"}
 CONFIGURATIONS = [
@@ -46,6 +47,7 @@ def _environment(
         """#!/usr/bin/env python3
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -134,7 +136,11 @@ else:
 
 def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(DISPATCHER), command],
+        [
+            "bash",
+            str(COMMAND_DIRECTORY / f"{shlex.split(command)[1]}.sh"),
+            *shlex.split(command)[2:],
+        ],
         capture_output=True,
         check=False,
         text=True,
@@ -145,7 +151,7 @@ def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 def test_reports_flux_compliance_without_messages(tmp_path: Path) -> None:
     env = _environment(tmp_path)
-    result = _run("/azure site-diagnostics r0b1a2e", env)
+    result = _run("./deploy.sh site-diagnostics r0b1a2e", env)
     assert "Flux platform: Compliant (2 objects)" in result.stdout, result.stdout
     expected = (
         "Flux release-release-check: Non-Compliant (1 objects; not compliant: "
@@ -199,7 +205,7 @@ def test_reports_the_monitoring_extension_without_values_or_messages(tmp_path: P
             ]
         }
     )
-    result = _run("/azure site-diagnostics r0b1a2e", env)
+    result = _run("./deploy.sh site-diagnostics r0b1a2e", env)
     output = result.stdout
     assert "| extension | azuremonitor-containers | Succeeded, 3.9.1 |" in output, output
     keys = "amalogs.useAADAuth logAnalyticsWorkspaceResourceID"
@@ -218,7 +224,7 @@ def test_reports_the_monitoring_extension_without_values_or_messages(tmp_path: P
 
 def test_reports_unavailable_monitoring_state_without_a_cluster_id(tmp_path: Path) -> None:
     env = _environment(tmp_path)
-    result = _run("/azure site-diagnostics r0b1a2e", env)
+    result = _run("./deploy.sh site-diagnostics r0b1a2e", env)
     assert "Monitoring state: unavailable" in result.stdout
     arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8")
     assert "rest --method" not in arguments
@@ -250,7 +256,7 @@ def test_monitoring_state_rejects_invalid_cluster_id_before_azure(
 
 
 def test_refuses_a_missing_site(tmp_path: Path) -> None:
-    result = _run("/azure site-diagnostics r0b1a2e", _environment(tmp_path, stack="missing"))
+    result = _run("./deploy.sh site-diagnostics r0b1a2e", _environment(tmp_path, stack="missing"))
     assert result.returncode != 0
     assert "The site run does not exist." in result.stdout
 
@@ -263,7 +269,7 @@ def test_disconnected_diagnostics_runs_only_the_read_only_boot_report(
     env["AZ_VMS"] = json.dumps(
         [{"name": "vm-cp-site-r0b1a2e-0", "tags": {"run": "r0b1a2e", "layer": "site"}}]
     )
-    result = _run("/azure site-diagnostics r0b1a2e", env)
+    result = _run("./deploy.sh site-diagnostics r0b1a2e", env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "| 1 | registry-https | timeout |" in result.stdout
     calls = Path(env["AZ_LOG"]).read_text(encoding="utf-8").splitlines()
@@ -278,6 +284,6 @@ def test_disconnected_diagnostics_runs_only_the_read_only_boot_report(
 @pytest.mark.parametrize("command", ["", " R0B1A2E", " r0b1a2e extra"])
 def test_refuses_wrong_arguments_before_azure(tmp_path: Path, command: str) -> None:
     env = _environment(tmp_path)
-    result = _run(f"/azure site-diagnostics{command}", env)
+    result = _run(f"./deploy.sh site-diagnostics{command}", env)
     assert result.returncode != 0
     assert not Path(env["AZ_LOG"]).exists()

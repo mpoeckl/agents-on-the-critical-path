@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Usage: /azure setup-check
+# Usage: ./deploy.sh setup-check
 # Inspects the test subscription setup and deployment capabilities without changes
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 main() {
-  [ "$#" -eq 0 ] || cp_fail "Usage: /azure setup-check"
+  [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh setup-check"
   [ -n "${AZURE_SUBSCRIPTION_ID:-}" ] && [ -n "${AZURE_RESOURCE_GROUP:-}" ] &&
     [ -n "${AZURE_LOCATION:-}" ] || cp_fail "Subscription, resource group and location are required."
   [[ "$AZURE_SUBSCRIPTION_ID" != --* && "$AZURE_RESOURCE_GROUP" != --* &&

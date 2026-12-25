@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure cloud-zone-up [<release version>]
+# Usage: ./deploy.sh cloud-zone-up [<release version>]
 # Creates or updates the cloud zone stack cp-cloud for a test session
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -14,7 +14,7 @@ if [ "$#" -eq 1 ]; then
   cp_release_version_check "$1" || exit $?
 fi
 if [ "$#" -eq 1 ] && ! declare -F cp_release_images >/dev/null; then
-  echo "Release image lookup is not available. Run /azure cloud-zone-up without a version."
+  echo "Release image lookup is not available. Run ./deploy.sh cloud-zone-up without a version."
   exit 1
 fi
 
@@ -159,7 +159,7 @@ main() {
   local job execution job_status healthy provisioning_log follower wait_status
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
   [ "$state" = "succeeded" ] || {
-    echo "The cp-platform stack must have succeeded. Run /azure platform-up first."
+    echo "The cp-platform stack must have succeeded. Run ./deploy.sh platform-up first."
     return 1
   }
 
@@ -183,20 +183,20 @@ main() {
     ! CP_QUEUE_IDS="$(platform_output queueIds)" ||
     ! CP_REGISTRY_ID="$(platform_output registryId)" ||
     ! CP_REGISTRY_LOGIN_SERVER="$(platform_output registryLoginServer)"; then
-    echo "The platform Service Bus and registry outputs are missing. Run /azure platform-up first."
+    echo "The platform Service Bus and registry outputs are missing. Run ./deploy.sh platform-up first."
     return 1
   fi
   if ! CP_TELEMETRY_DATA_COLLECTION_RULE_ID="$(platform_output telemetryDataCollectionRuleId)" ||
     ! CP_TELEMETRY_TRACES_ENDPOINT="$(platform_output telemetryTracesEndpoint)" ||
     ! CP_TELEMETRY_LOGS_ENDPOINT="$(platform_output telemetryLogsEndpoint)" ||
     ! CP_TELEMETRY_METRICS_ENDPOINT="$(platform_output telemetryMetricsEndpoint)"; then
-    echo "The platform telemetry outputs are missing. Run /azure platform-up first."
+    echo "The platform telemetry outputs are missing. Run ./deploy.sh platform-up first."
     return 1
   fi
   CP_TELEMETRY_COLLECTOR_IMAGE="$(telemetry_collector_image)" || return 1
   jq -e 'type == "object" and length > 0 and all(.[]; type == "string" and length > 0)' \
     <<<"$CP_QUEUE_IDS" >/dev/null || {
-    echo "The platform queue outputs are invalid. Run /azure platform-up first."
+    echo "The platform queue outputs are invalid. Run ./deploy.sh platform-up first."
     return 1
   }
   CP_QUEUE_IDS="$(jq -c . <<<"$CP_QUEUE_IDS")"

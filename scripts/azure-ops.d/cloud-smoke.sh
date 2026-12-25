@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure cloud-smoke
+# Usage: ./deploy.sh cloud-smoke
 # Runs the cloud-zone model endpoint smoke job and reports its content-free result.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -20,7 +20,7 @@ wait_for_execution() {
 }
 
 main() {
-  [ "$#" -eq 0 ] || { echo "Usage: /azure cloud-smoke"; return 1; }
+  [ "$#" -eq 0 ] || { echo "Usage: ./deploy.sh cloud-smoke"; return 1; }
   cp_init || return 1
   cp_deadline 10 || return 1
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-b-up <run> [<instance region>] [--force]
+# Usage: ./deploy.sh tier-b-up <run> [<instance region>] [--force]
 # Creates or resumes the nested Azure Local host and follows its deployment.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
@@ -103,7 +103,7 @@ tier_b_wait_bootstrap() {
 
 main() {
   [ "$#" -ge 1 ] && [ "$#" -le 3 ] || {
-    echo "Usage: /azure tier-b-up <run> [<instance region>] [--force]"
+    echo "Usage: ./deploy.sh tier-b-up <run> [<instance region>] [--force]"
     return 1
   }
   cp_run_id_ok "$1" || {
@@ -120,7 +120,7 @@ main() {
       instance_region="$arg"
       region_set=true
     else
-      echo "Usage: /azure tier-b-up <run> [<instance region>] [--force]"
+      echo "Usage: ./deploy.sh tier-b-up <run> [<instance region>] [--force]"
       return 1
     fi
   done

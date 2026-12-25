@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure extension-versions <extension> [<extension> ...] | --site <run>
+# Usage: ./deploy.sh extension-versions <extension> [<extension> ...] | --site <run>
 # Lists the five newest published versions of Azure CLI extensions with the SHA-256 of each package, from the extension index (nothing on Azure), for pinning in the bill of materials; a name with dots, such as microsoft.flux, is a cluster extension type, listed with its versions on the stable release train in the region; with --site, the extensions installed on the connected cluster of a site run, with their pinned and installed versions
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -113,13 +113,13 @@ site_rows() {
 
 main() {
   if [ "${1:-}" = "--site" ]; then
-    { [ "$#" -eq 2 ] && cp_run_id_ok "$2"; } || cp_fail "Usage: /azure extension-versions --site <run>"
+    { [ "$#" -eq 2 ] && cp_run_id_ok "$2"; } || cp_fail "Usage: ./deploy.sh extension-versions --site <run>"
     cp_init
     site_rows "$2"
     return
   fi
   [ "$#" -ge 1 ] && [ "$#" -le 10 ] ||
-    cp_fail "Usage: /azure extension-versions <extension> [<extension> ...]"
+    cp_fail "Usage: ./deploy.sh extension-versions <extension> [<extension> ...]"
   local name index="" cli_names=() type_names=() rows=""
   for name in "$@"; do
     if [[ "$name" =~ $name_pattern ]]; then

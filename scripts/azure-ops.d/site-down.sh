@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Usage: /azure site-down <run>
+# Usage: ./deploy.sh site-down <run>
 # Removes every resource belonging to a cloud-site run.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
 main() {
   [ "$#" -eq 1 ] || {
-    echo "Usage: /azure site-down <run>"
+    echo "Usage: ./deploy.sh site-down <run>"
     return 1
   }
   cp_run_id_ok "$1" || {

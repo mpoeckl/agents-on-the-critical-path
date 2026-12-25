@@ -92,7 +92,7 @@ site_telemetry_output() {
   if jq -e 'select(type == "string" and length > 0)' <<<"$value" >/dev/null; then
     site_string_output "$value"
   elif [ "$SITE_PHASE" = "sweep stale runs" ]; then
-    echo "Platform output $output is missing. Run /azure platform-up." >&2
+    echo "Platform output $output is missing. Run ./deploy.sh platform-up." >&2
     return 1
   else
     printf ''
@@ -105,7 +105,7 @@ site_load_platform_values() {
     IFS=: read -r stack group <<<"$stack_group"
     state="$(cp_stack_state "$stack" "$group")" || return 1
     if [ "$state" != "succeeded" ]; then
-      printf 'The %s stack must have succeeded. Run its /azure up command first.\n' "$stack"
+      printf 'The %s stack must have succeeded. Run its ./deploy.sh up command first.\n' "$stack"
       return 1
     fi
   done
@@ -125,7 +125,7 @@ site_load_platform_values() {
       site_string_output "$data_collection_endpoint_output"
     )" || return 1
   elif [ "$SITE_PHASE" = "sweep stale runs" ]; then
-    echo "Platform output telemetryDataCollectionEndpointId is missing. Run /azure platform-up."
+    echo "Platform output telemetryDataCollectionEndpointId is missing. Run ./deploy.sh platform-up."
     return 1
   else
     CP_DATA_COLLECTION_ENDPOINT_ID=""
@@ -860,7 +860,7 @@ site_on_exit() {
     fi
     site_report_failure || true
     if [ "${CP_SITE_REMOVE_ON_FAILURE:-true}" != false ]; then
-      site_remove_run || echo "Automatic cleanup failed; run /azure site-down $CP_RUN_ID."
+      site_remove_run || echo "Automatic cleanup failed; run ./deploy.sh site-down $CP_RUN_ID."
     fi
   fi
 }

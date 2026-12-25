@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
 NAMESPACE_ID = (
     "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.ServiceBus/namespaces/sb-cp-test"
 )
@@ -21,6 +22,7 @@ def _environment(tmp_path: Path) -> dict[str, str]:
         """#!/usr/bin/env python3
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -93,7 +95,11 @@ else:
 
 def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(DISPATCHER), f"/azure {command}"],
+        [
+            "bash",
+            str(COMMAND_DIRECTORY / f"{shlex.split(command)[0]}.sh"),
+            *shlex.split(command)[1:],
+        ],
         capture_output=True,
         check=False,
         text=True,
@@ -134,5 +140,5 @@ def test_flow_diagnostics_refuses_invalid_minutes_before_any_azure_call(tmp_path
     for argument in ("", "4", "1441", "abc", "10 20"):
         result = _run(f"flow-diagnostics {argument}".rstrip(), env)
         assert result.returncode != 0
-        assert "Usage: /azure flow-diagnostics <minutes>" in result.stdout
+        assert "Usage: ./deploy.sh flow-diagnostics <minutes>" in result.stdout
     assert not (tmp_path / "az.log").exists()

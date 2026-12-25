@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure platform-up
+# Usage: ./deploy.sh platform-up
 # Creates or updates the platform layer stack cp-platform
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -241,7 +241,7 @@ deallocate_build_machine() {
 }
 
 main() {
-  [ "$#" -eq 0 ] || cp_fail "Usage: /azure platform-up"
+  [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh platform-up"
   cp_init
   cp_deadline 75
   local started="$SECONDS" group_id principal_id principal_type principal_info

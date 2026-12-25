@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure status
+# Usage: ./deploy.sh status
 # Lists the stacks, runs, running machines, hourly-charged gateways, unmanaged resources and soft-deleted resources of the test environment
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

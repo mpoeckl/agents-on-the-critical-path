@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-a-test <run>
+# Usage: ./deploy.sh tier-a-test <run>
 # Applies the signed Tier A test job to an existing cloud site and collects its results.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
@@ -195,7 +195,7 @@ tier_on_exit() {
 
 main() {
   [ "$#" -eq 1 ] || {
-    echo "Usage: /azure tier-a-test <run>"
+    echo "Usage: ./deploy.sh tier-a-test <run>"
     return 1
   }
   cp_run_id_ok "$1" || {

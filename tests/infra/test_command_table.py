@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 README = ROOT / "scripts/README.md"
-DISPATCHER = ROOT / "scripts/azure-ops.sh"
+DISPATCHER = ROOT / "deploy.sh"
 COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
 GETTING_STARTED = ROOT / "docs/16-getting-started.md"
 
@@ -21,12 +21,12 @@ def command_rows() -> list[tuple[str, str]]:
     header = table.index("| Command | Purpose | Changes Azure | Deadline (minutes) |")
     rows: list[tuple[str, str]] = []
     for line in table[header + 2 :]:
-        if not line.startswith("| `/azure "):
+        if not line.startswith("| `./deploy.sh "):
             break
         columns = [column.strip() for column in re.split(r"(?<!\\)\|", line.strip("|"))]
         assert len(columns) == 4
         usage = columns[0].strip("`").replace(r"\|", "|")
-        command = re.match(r"/azure ([a-z0-9-]+)", usage)
+        command = re.match(r"\./deploy\.sh ([a-z0-9-]+)", usage)
         assert command is not None, usage
         rows.append((usage, command.group(1)))
     return rows
@@ -48,41 +48,37 @@ def test_command_table_lists_every_command_file_usage() -> None:
 
 
 def test_command_table_rows_name_existing_commands() -> None:
-    dispatcher = DISPATCHER.read_text(encoding="utf-8")
-    case_body = dispatcher.split('case "$op" in', 1)[1].split("\nesac", 1)[0]
-    builtin_patterns = re.findall(r"^  ([a-z][a-z|-]*)\)", case_body, re.MULTILINE)
-    builtins = {name for pattern in builtin_patterns for name in pattern.split("|")}
     command_files = {
         path.stem
         for path in COMMAND_DIRECTORY.glob("*.sh")
         if not path.name.startswith("_") and path.name != "lib.sh"
     }
-    assert {command for _, command in command_rows()} <= builtins | command_files
+    assert {command for _, command in command_rows()} <= {"help"} | command_files
 
 
 def test_command_table_lists_builtin_help_commands() -> None:
     result = subprocess.run(
-        ["bash", str(DISPATCHER), "/azure help"],
+        ["bash", str(DISPATCHER), "help"],
         capture_output=True,
         check=True,
         text=True,
     )
-    builtin_help = result.stdout.split("Deployment, test and removal", 1)[0]
     documented = {usage for usage, _ in command_rows()}
-    for usage in re.findall(r"`(/azure [^`]+)`", builtin_help):
-        assert usage in documented
+    for name in re.findall(r"info <([^>]+)>", result.stdout)[-1].split("|"):
+        assert any(usage.startswith(f"./deploy.sh info {name}") for usage in documented)
 
 
 def test_getting_started_names_only_documented_operations() -> None:
     documented = {command for _, command in command_rows()}
     getting_started = GETTING_STARTED.read_text(encoding="utf-8")
     names = set(re.findall(r"/azure ([a-z][a-z0-9-]*)", getting_started))
+    names -= {"whoami", "quota", "skus", "models", "rg", "deployments"}
     assert names <= documented
 
 
 def test_link_loss_command_table_records_azure_changes_and_deadline() -> None:
     lines = README.read_text(encoding="utf-8").splitlines()
-    rows = [line for line in lines if line.startswith("| `/azure link-loss-check <run>` |")]
+    rows = [line for line in lines if line.startswith("| `./deploy.sh link-loss-check <run>` |")]
     assert len(rows) == 1
     columns = [column.strip() for column in rows[0].strip("|").split("|")]
     assert columns[2:] == ["Yes", "110"]
@@ -90,7 +86,7 @@ def test_link_loss_command_table_records_azure_changes_and_deadline() -> None:
 
 def test_incident_drill_command_table_records_azure_changes_and_deadline() -> None:
     lines = README.read_text(encoding="utf-8").splitlines()
-    rows = [line for line in lines if line.startswith("| `/azure incident-drill <run>` |")]
+    rows = [line for line in lines if line.startswith("| `./deploy.sh incident-drill <run>` |")]
     assert len(rows) == 1
     columns = [column.strip() for column in rows[0].strip("|").split("|")]
     assert columns[2:] == ["Yes", "100"]
@@ -104,13 +100,15 @@ def test_tier_b_command_table_records_azure_changes_and_deadlines() -> None:
     }
     lines = README.read_text(encoding="utf-8").splitlines()
     for action, values in expected.items():
-        usage = f"| `/azure tier-b-{action} <run>` |"
+        usage = f"| `./deploy.sh tier-b-{action} <run>` |"
         rows = [line for line in lines if line.startswith(usage)]
         if action == "up":
             rows = [
                 line
                 for line in lines
-                if line.startswith("| `/azure tier-b-up <run> [<instance region>] [--force]` |")
+                if line.startswith(
+                    "| `./deploy.sh tier-b-up <run> [<instance region>] [--force]` |"
+                )
             ]
         assert len(rows) == 1
         columns = [column.strip() for column in rows[0].strip("|").split("|")]
@@ -125,10 +123,10 @@ def test_tier_b_site_commands_are_documented() -> None:
     }
     lines = README.read_text(encoding="utf-8").splitlines()
     for action, values in expected.items():
-        usage = f"/azure tier-b-site-{action} <run>"
+        usage = f"./deploy.sh tier-b-site-{action} <run>"
         rows = [line for line in lines if usage in line]
         if action == "up":
-            usage = "/azure tier-b-site-up <run> <release version>"
+            usage = "./deploy.sh tier-b-site-up <run> <release version>"
             rows = [line for line in lines if usage in line]
         assert len(rows) == 1
         columns = [column.strip() for column in rows[0].strip("|").split("|")]

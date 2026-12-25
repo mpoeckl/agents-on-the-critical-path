@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-b-down <run>
+# Usage: ./deploy.sh tier-b-down <run>
 # Removes the LocalBox deployment resources, host stack and temporary password secret.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
@@ -160,7 +160,7 @@ tier_b_gate_or_finish() {
 
 main() {
   [ "$#" -eq 1 ] || {
-    echo "Usage: /azure tier-b-down <run>"
+    echo "Usage: ./deploy.sh tier-b-down <run>"
     return 1
   }
   cp_run_id_ok "$1" || {
