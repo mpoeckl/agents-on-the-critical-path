@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./deploy.sh info <whoami|quota|skus|models|rg|deployments> [arguments]
+# Usage: ./deploy.sh info <name> [arguments]
 # Displays read-only subscription and resource information.
 set -euo pipefail
 
