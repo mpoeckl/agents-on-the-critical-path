@@ -15,18 +15,6 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/azure-ops.d/lib.sh"
 cp_command_start "$op" "${words[*]:1}"
 
-if [ "${CP_DISPATCH:-0}" = 1 ]; then
-  continuation="${CP_CONTINUATION:-}"
-  origin="${CP_ORIGIN:-}"
-  if [ "$input" != "$line" ] || [ "${words[0]:-}" != /azure ] ||
-    [[ ! "$op" =~ ^(tier-b-up|tier-b-site-up|tier-b-down)$ ]] ||
-    [[ ! "$continuation" =~ ^[1-9][0-9]*$ ]] ||
-    [[ ! "$origin" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*#issuecomment-[1-9][0-9]*$ ]]; then
-    echo "InvalidDispatch"
-    exit 1
-  fi
-fi
-
 echo "Command: \`$(printf '%s' "$line" | tr -cd 'a-zA-Z0-9 _./-')\`"
 echo
 

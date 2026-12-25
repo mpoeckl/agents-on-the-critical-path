@@ -73,8 +73,7 @@ changes. An active operation reaching `CP_STACK_OPERATION_MAX_SECONDS` (default
 10800 seconds) stops the wait with reason `operation limit`. Its age uses Azure's
 operation start time, or timestamp minus duration where available, including
 after a continuation. Otherwise it uses the first observation in the current job.
-A deadline with an active operation is eligible for the existing automatic
-continuation, within `CP_MAX_CONTINUATIONS`.
+At a maximum run time, rerun the command to resume from Azure state.
 Progress lines name at most five active operations. Stack wait stop reports list
 active and failed operations with resource type, short name, state, duration and
 status code. These details are masked and contain no status messages.
@@ -90,19 +89,7 @@ An absent deployment stack therefore remains distinguishable from an unreadable
 stack on a first deployment. Unreadable stack state and generation errors report
 only a sanitised error code, not the Azure CLI message.
 
-The Azure operations workflow automatically dispatches eligible continuation
-markers. The dispatcher permits at most four continuations, refuses a
-continuation if another Azure operations run on the default branch is active or
-the owner has posted the same command after the originating comment. It dispatches
-Tier B continuation runs subject to those guards.
-`CP_MAX_CONTINUATIONS` replaces the default limit of four. Continuation resumes
-the recorded Tier B operation and does not restart a completed step. If the
-continuation limit or either guard prevents dispatch, check the operation state
-and follow the dispatcher result. Dispatch that is uncertain or does not return
-an exact run URL must not be retried blindly.
-Workflow concurrency serialises runs, and resumption does not restart a
-completed step, so the remaining race in the duplicate-command check is
-acceptable.
+When a command exits 75, rerun it to resume from Azure state.
 
 The 00:00 UTC nightly stop deallocates Tier A nodes and other regular virtual
 machines in the test environment. It does not stop Tier B Azure Local hosts or
