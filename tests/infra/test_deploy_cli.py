@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -72,6 +73,9 @@ printf '%s' "$step" >>"$CP_STEP_CALLS"
 shift
 printf '\\t%s' "$@" >>"$CP_STEP_CALLS"
 printf '\\n' >>"$CP_STEP_CALLS"
+if [ "$step" = "${CP_STEP_SLEEP:-}" ]; then
+  sleep 30
+fi
 if [ "$step" = "${CP_STEP_FAILURE:-}" ]; then
   status="${CP_STEP_STATUS:-1}"
   if [ "$status" != 75 ] || [ "$(grep -c "^$step" "$CP_STEP_CALLS")" -eq 1 ]; then
@@ -109,6 +113,41 @@ def test_up_refuses_dirty_source_before_any_step(tmp_path: Path, cli_env: dict[s
     assert result.returncode == 3
     assert "Source tree is not clean." in result.stdout
     assert not calls.exists()
+
+
+def test_sigint_preserves_result_on_stdout_and_in_log(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    cli_env["CP_STEP_SLEEP"] = "platform-up"
+    process = subprocess.Popen(
+        ["/bin/bash", str(DEPLOY), "--config", str(deployment_config(tmp_path)), "up"],
+        env=cli_env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if calls.exists() and "platform-up" in calls.read_text():
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("The deployment step did not start.")
+        os.killpg(process.pid, signal.SIGINT)
+        output, _ = process.communicate(timeout=10)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate(timeout=5)
+    assert process.returncode == 75
+    result_lines = [line for line in output.splitlines() if line.startswith("RESULT ")]
+    assert len(result_lines) == 1
+    assert "status=incomplete exit=75" in result_lines[0]
+    log = next((tmp_path / "logs").glob("*-up.log")).read_text()
+    assert [line for line in log.splitlines() if line.startswith("RESULT ")] == result_lines
 
 
 def test_local_config_is_ignored_by_release_preflight(tmp_path: Path) -> None:

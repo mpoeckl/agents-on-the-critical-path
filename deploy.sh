@@ -113,7 +113,7 @@ fi
 cp_command_start "$command_name" "$command_name ${*:-}"
 mkdir -p -- "$log_dir"
 log_file="$log_dir/$(date -u +%Y%m%dT%H%M%SZ)-$command_name.log"
-exec > >(tee -a "$log_file") 2>&1
+exec > >(trap '' INT TERM; exec tee -a "$log_file") 2>&1
 export CP_LOG_DIR="$log_dir"
 
 if [ -f "$config_path" ]; then
