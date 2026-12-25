@@ -69,11 +69,16 @@ def test_script_rejects_bad_options_before_inner_loop(
         "--unknown",
     ],
 )
-def test_azure_command_rejects_bad_options_before_setup(
+def test_models_command_rejects_bad_options_before_setup(
     fake_commands: dict[str, str], arguments: str
 ) -> None:
     result = subprocess.run(
-        ["/bin/bash", str(ROOT / "scripts/azure-ops.sh"), f"/azure evaluate-agents {arguments}"],
+        [
+            "/bin/bash",
+            str(ROOT / "scripts/models.sh"),
+            "evaluate-agents",
+            *arguments.split(),
+        ],
         capture_output=True,
         text=True,
         env=fake_commands,
@@ -144,14 +149,19 @@ def test_diagnostic_command_prints_trace_and_ignores_gate(
     )
 
 
-def test_azure_command_forwards_valid_diagnostic_options(
+def test_models_command_forwards_valid_diagnostic_options(
     fake_commands: dict[str, str],
 ) -> None:
     result = subprocess.run(
         [
             "/bin/bash",
-            str(ROOT / "scripts/azure-ops.sh"),
-            "/azure evaluate-agents --cases base-supported,stop-missing-input --repeats 1 --trace",
+            str(ROOT / "scripts/models.sh"),
+            "evaluate-agents",
+            "--cases",
+            "base-supported,stop-missing-input",
+            "--repeats",
+            "1",
+            "--trace",
         ],
         capture_output=True,
         text=True,
@@ -165,3 +175,31 @@ def test_azure_command_forwards_valid_diagnostic_options(
         "bash scripts/evaluate-agents.sh --cases base-supported,stop-missing-input"
         " --repeats 1 --trace"
     ) in log
+
+
+@pytest.mark.parametrize(
+    "command,arguments",
+    [
+        ("model-profile-tests", ["extra"]),
+        ("model-trial", ["bad tag", "model"]),
+        ("model-trial", ["latest"]),
+        ("model-trial", ["latest", "Bad"]),
+        ("model-digests", ["latest", "model/invalid"]),
+    ],
+)
+def test_model_command_rejects_bad_arguments_before_running(
+    fake_commands: dict[str, str], command: str, arguments: list[str]
+) -> None:
+    result = subprocess.run(
+        ["/bin/bash", str(ROOT / "scripts/models.sh"), command, *arguments],
+        capture_output=True,
+        text=True,
+        env=fake_commands,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert not Path(fake_commands["COMMAND_LOG"]).exists()
+    if command == "model-profile-tests":
+        assert "Usage: scripts/models.sh model-profile-tests" in result.stdout
+    if command == "model-trial" and (len(arguments) == 1 or " " in arguments[0]):
+        assert "Usage: scripts/models.sh model-trial" in result.stdout

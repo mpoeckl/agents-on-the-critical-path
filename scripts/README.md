@@ -113,10 +113,6 @@ Two operators must not run mutating commands against the same resource group.
 | `/azure models <region>` | Lists small Azure OpenAI models and embedding models available in a region. | No | |
 | `/azure rg` | Lists resources in the test resource group. | No | |
 | `/azure deployments` | Lists test resource group deployments and failed deployment errors. | No | |
-| `/azure model-digests <ollama-image-tag> <model> [<model> ...]` | Pulls Ollama images and models on the runner and prints their digests. | No | |
-| `/azure model-profile-tests` | Runs the pinned Tier 0 model client profile tests on the runner and removes the model container and volume. | No | |
-| `/azure evaluate-agents` | Runs the hello-v1 agent evaluation on the runner and reports its gate, measures, run time and report file. | No | |
-| `/azure model-trial <ollama-image-tag> <model> [<model> ...]` | Compares candidate models on the runner using the client profile probes and an agent tool call. | No | |
 | `/azure build-release` | Builds and publishes a signed release on the private build machine. | Yes | 85 |
 | `/azure cancel-check <version>` | Interrupts a deploying site, sweeps the run and verifies cleanup. | Yes | 75 |
 | `/azure check` | Checks local tools, subscription access, deployment capabilities and soft-deleted resources. | No | |
@@ -194,8 +190,9 @@ message content.
 | `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |
 | `evaluate-agents.sh` | Runs the on-demand `hello-v1` agent evaluation with the pinned model, reports the gate and measures, then removes the inner loop |
+| `models.sh <command> [args]` | Runs model digest pinning, candidate trials, client profile tests or agent evaluation on the runner |
 | `pull_models.py` | Pulls models registered for `local-inner-loop` from the local Ollama API and verifies their SHA-256 digests |
-| `azure-ops.sh` | Allowlisted Azure checks and deployment, test and teardown commands that the "Azure operations" workflow runs for comments of the repository owner; runner-only model digest pinning, candidate comparisons, model profile tests and agent evaluation |
+| `azure-ops.sh` | Allowlisted Azure checks and deployment, test and teardown commands that the "Azure operations" workflow runs for comments of the repository owner |
 
 The test identity is limited to the test resource group, with Reader on the
 subscription for quota checks. Cleanup commands select resources by stack and
@@ -218,12 +215,13 @@ The Ollama service uses the image index digest in
 `up`, `pull` and development setup do not start or pull it. Run
 `bash scripts/inner-loop.sh model` to start it on demand and pull the model tags
 only when their API digests match the register. `all-minilm:22m` and
-`qwen2.5:7b-instruct` are pinned by model digest; `/azure model-trial` compares
-candidate models before one enters the register. Run
-`/azure model-profile-tests` in an operations issue to execute the marked client
-profile tests on the runner and clean up the model container and volume.
+`qwen2.5:7b-instruct` are pinned by model digest; `bash scripts/models.sh model-trial`
+compares candidate models before one enters the register. Run
+`bash scripts/models.sh model-profile-tests` to execute the marked client profile
+tests on the runner and clean up the model container and volume.
 After `scripts/dev-setup.sh`, run `bash scripts/evaluate-agents.sh` to evaluate
-`hello-v1` with `hello-explorer@5` and the pinned model. `/azure evaluate-agents` runs the same script
+`hello-v1` with `hello-explorer@5` and the pinned model. `bash scripts/models.sh evaluate-agents`
+runs the same script
 from the default branch and posts the gate result, measure values, run time and
 report file in a nested collapsed block in the operations issue. It makes no
 Azure changes. The report is evidence, not a baseline; the supervisor commits it to
