@@ -211,7 +211,11 @@ case "$command_name" in
 esac
 
 if [ -n "${AZURE_SUBSCRIPTION_ID:-}" ]; then
-  if ! account_subscription="$(az account show --query id --output tsv --only-show-errors 2>/dev/null)"; then
+  if account_subscription="$(az account show --query id --output tsv --only-show-errors 2>/dev/null)"; then
+    :
+  else
+    account_status=$?
+    [ "$account_status" -ne 75 ] || exit 75
     if [ -n "${AZURE_CLIENT_ID:-}" ] && [ -n "${AZURE_TENANT_ID:-}" ] &&
       { [ -n "${AZURE_CLIENT_SECRET:-}" ] || [ -n "${AZURE_CLIENT_CERTIFICATE_PATH:-}" ]; }; then
       if [ -n "${AZURE_CLIENT_SECRET:-}" ]; then
@@ -225,6 +229,8 @@ if [ -n "${AZURE_SUBSCRIPTION_ID:-}" ]; then
         exit 3
       fi
       account_subscription="$(az account show --query id --output tsv --only-show-errors 2>/dev/null)" || {
+        account_status=$?
+        [ "$account_status" -ne 75 ] || exit 75
         printf 'Could not read the active Azure subscription.\n' >&2
         exit 3
       }

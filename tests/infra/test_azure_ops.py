@@ -803,7 +803,7 @@ def test_dispatcher_refuses_unknown_and_invalid_words(
 ) -> None:
     result = run_azure(word, fake_az[0])
     assert result.returncode in {2, 3}
-    assert "Unknown command" in result.stdout or "Invalid command" in result.stderr
+    assert "Unknown command" in result.stderr or "Invalid command" in result.stderr
 
 
 def test_skus_reports_trusted_launch_and_generations(

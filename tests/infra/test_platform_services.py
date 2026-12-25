@@ -323,11 +323,17 @@ for ((index = 1; index <= $#; index++)); do
   fi
 done
 case "$1 $2 $3" in
+  "account show -o") printf '%s\\n' '{"user":{"type":"user","name":"operator"}}' ;;
+  "ad signed-in-user show") printf '%s\\n' "$AZ_PRINCIPAL_ID" ;;
   "group show "*)
     [ "$query" != "id" ] || printf '%s\\n' "$AZ_GROUP_ID"
     ;;
   "identity list "*) printf '%s\\n' "$AZ_PRINCIPAL_ID" ;;
-  "role assignment list"*) printf '%s\\n' "already-assigned" ;;
+  "role assignment list"*)
+    if [[ "$query" == *Owner* ]]; then printf '%s\\n' "None"
+    else printf '%s\\n' "already-assigned"
+    fi
+    ;;
   "stack group show")
     case "$query" in
       tags.generation) printf '%s\\n' "$AZ_STACK_GENERATION" ;;

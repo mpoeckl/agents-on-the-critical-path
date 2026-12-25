@@ -172,6 +172,7 @@ def test_dispatcher_rejects_invalid_tier_a_run_id(tmp_path: Path) -> None:
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "AZ_CALLED": str(called),
             "CP_RUN_ID": "bad",
+            "CP_LOG_DIR": str(tmp_path / "logs"),
         },
         capture_output=True,
         text=True,

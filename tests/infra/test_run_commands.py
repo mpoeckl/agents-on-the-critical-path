@@ -40,6 +40,9 @@ import json, os, sys
 from pathlib import Path
 s = Path(os.environ["STATE"])
 a = sys.argv[1:]
+if a[:2] == ["account", "show"]:
+    print("test-subscription")
+    raise SystemExit(0)
 with (s / "calls").open("a") as f:
     f.write(json.dumps(a) + "\\n")
 run = (s / "run").read_text().strip() if (s / "run").exists() else ""
@@ -84,6 +87,7 @@ elif a[:2] == ["extension", "show"]:
         "CP_WAIT_INTERVAL": "0",
         "AZURE_RESOURCE_GROUP": "test-group",
         "AZURE_LOCATION": "swedencentral",
+        "AZURE_SUBSCRIPTION_ID": "test-subscription",
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }, state
 
@@ -290,11 +294,25 @@ def test_tier_a_run_skips_step_with_insufficient_budget(
 ) -> None:
     env, state = commands
     result = subprocess.run(  # noqa: S603
-        ["/bin/bash", str(ROOT / "scripts/azure-ops.d/tier-a-run.sh"), "0123456-42"],
+        [
+            "/bin/bash",
+            str(ROOT / "deploy.sh"),
+            "--subscription",
+            "test-subscription",
+            "--location",
+            "swedencentral",
+            "--resource-group",
+            "test-group",
+            "--log-dir",
+            str(state / "logs"),
+            "--max-minutes",
+            "2",
+            "tier-a-run",
+            "0123456-42",
+        ],
         env=env
         | {
             "CP_RUN_ID": "r123abc",
-            "CP_MAX_MINUTES": "2",
             "CP_MAX_END_EPOCH": "",
             "CP_TIER_A_TEARDOWN_RESERVE_SECONDS": "0",
         },
@@ -306,6 +324,10 @@ def test_tier_a_run_skips_step_with_insufficient_budget(
     assert result.returncode == 75
     assert not (state / "run").exists()
     assert "Remove this run with: site-down r123abc" in result.stdout
+    assert (
+        "RESULT command=tier-a-run status=incomplete exit=75 "
+        'resume="CP_RUN_ID=r123abc tier-a-run 0123456-42"'
+    ) in result.stdout
 
 
 def test_tier_a_run_skips_cleanup_below_reserve(commands: tuple[dict[str, str], Path]) -> None:
@@ -415,7 +437,20 @@ def test_dispatcher_stops_tier_a_step(
     )
     (fake / "site-down.sh").write_text('touch "$STATE/down"\n')
     with subprocess.Popen(  # noqa: S603
-        ["/bin/bash", str(ROOT / "scripts/azure-ops.d/tier-a-run.sh"), "0123456-42"],
+        [
+            "/bin/bash",
+            str(ROOT / "deploy.sh"),
+            "--subscription",
+            "test-subscription",
+            "--location",
+            "swedencentral",
+            "--resource-group",
+            "test-group",
+            "--log-dir",
+            str(state / "logs"),
+            "tier-a-run",
+            "0123456-42",
+        ],
         env=env
         | {
             "CP_RUN_ID": "r123abc",
