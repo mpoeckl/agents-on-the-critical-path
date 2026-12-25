@@ -240,7 +240,7 @@ cp_az_error_code() {
 }
 
 cp_generation() {
-  local stack="$1" resource_group="$2" generation response
+  local stack="$1" resource_group="$2" known_only="${3:-false}" generation response
   if response="$(az stack group show --name "$stack" --resource-group "$resource_group" \
     --query tags.generation -o tsv --only-show-errors 2>&1)"; then
     generation="$response"
@@ -253,6 +253,8 @@ cp_generation() {
   fi
   if [ -n "$generation" ] && [ "$generation" != "None" ]; then
     printf '%s\n' "$generation"
+  elif [ "$known_only" = true ] && [ -z "${CP_NEW_GENERATION:-}" ]; then
+    printf '\n'
   else
     printf 'g%s\n' "${CP_NEW_GENERATION:-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')}"
   fi

@@ -587,6 +587,59 @@ def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict
     )
 
 
+@pytest.mark.parametrize(("command", "expected_status"), [("check", 0), ("up", 3)])
+def test_missing_stacks_only_conflict_when_generation_is_known(
+    tmp_path: Path, cli_env: dict[str, str], command: str, expected_status: int
+) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    group_id = "/subscriptions/active-subscription/resourceGroups/rg-test"
+    unique_string = runpy.run_path(str(ROOT / "scripts/azure-ops.d/_planned_resource_names.py"))[
+        "_unique_string"
+    ]
+    name = f"kv-cp-{unique_string(group_id, 'platform', 'g123abc')[:8]}"
+    cli_env["AZ_GROUP_ID"] = group_id
+    cli_env["AZ_DELETED_KV"] = json.dumps(
+        [{"name": name, "location": "eastus", "properties": {"deletionDate": "yesterday"}}]
+    )
+    cli_env.pop("CP_NEW_GENERATION", None)
+    (tmp_path / "az").write_text(
+        "#!/bin/bash\n"
+        'case "$*" in\n'
+        '  "account show --query id"*) echo active-subscription ;;\n'
+        '  "version --output json") echo \'{"azure-cli":"2.70.0"}\' ;;\n'
+        '  "group show --name"*) echo "$AZ_GROUP_ID" ;;\n'
+        '  "stack group show"*) echo "(DeploymentStackNotFound) not found" >&2; exit 1 ;;\n'
+        '  "keyvault list-deleted"*) echo "$AZ_DELETED_KV" ;;\n'
+        '  "cognitiveservices account list-deleted"*|"apim deletedservice list"*) echo "[]" ;;\n'
+        '  *) echo "[]" ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    fake_od = tmp_path / "od"
+    fake_od.write_text("#!/bin/bash\necho 123abc\n", encoding="utf-8")
+    fake_od.chmod(0o755)
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text(
+        "#!/bin/bash\n"
+        'case "$1" in\n'
+        "  */bootstrap-test-subscription.sh) exit 0 ;;\n"
+        '  */up.sh|*/check.sh|*/soft-deleted.sh) exec /bin/bash "$@" ;;\n'
+        '  *) echo "$1" >>"$CP_STEP_CALLS"; exit 0 ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), command], cli_env)
+    assert result.returncode == expected_status, result.stdout
+    if command == "up":
+        assert f"Soft-deleted Key Vault resource {name} conflicts" in result.stdout
+        assert not calls.exists()
+    else:
+        assert (
+            f"Soft-deleted Key Vault resource {name} cannot be compared "
+            "until its generation is known" in result.stdout
+        )
+
+
 def test_up_uses_documented_order_and_prints_run_and_version(
     tmp_path: Path, cli_env: dict[str, str]
 ) -> None:

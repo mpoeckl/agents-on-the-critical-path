@@ -205,7 +205,7 @@ fi
 [ -n "${AZURE_RESOURCE_GROUP:-}" ] || { printf 'AZURE_RESOURCE_GROUP is required.\n' >&2; exit 2; }
 
 cd "$root"
-if [ "$command_name" = up ] || [ "$command_name" = check ]; then
+if [ "$command_name" = up ]; then
   CP_NEW_GENERATION="$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   [[ "$CP_NEW_GENERATION" =~ ^[0-9a-f]{6}$ ]] || {
     printf 'Could not create a deployment generation.\n' >&2

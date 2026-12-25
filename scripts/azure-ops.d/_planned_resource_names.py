@@ -66,14 +66,19 @@ def _unique_string(*parts: str) -> str:
 
 def _main() -> int:
     platform_group_id, cloud_group_id, platform_generation, cloud_generation = sys.argv[1:5]
-    platform_suffix = _unique_string(platform_group_id, "platform", platform_generation)[:8]
-    cloud_suffix = _unique_string(cloud_group_id, "cloud", cloud_generation)[:8]
-    planned = {
-        "kv-cp-" + platform_suffix: "Key Vault",
-        "oai-cp-" + cloud_suffix: "Azure AI services",
-        "cs-cp-" + cloud_suffix: "Azure AI services",
-        "apim-cp-" + cloud_suffix: "API Management",
-    }
+    planned = {}
+    if platform_generation:
+        platform_suffix = _unique_string(platform_group_id, "platform", platform_generation)[:8]
+        planned["kv-cp-" + platform_suffix] = "Key Vault"
+    if cloud_generation:
+        cloud_suffix = _unique_string(cloud_group_id, "cloud", cloud_generation)[:8]
+        planned.update(
+            {
+                "oai-cp-" + cloud_suffix: "Azure AI services",
+                "cs-cp-" + cloud_suffix: "Azure AI services",
+                "apim-cp-" + cloud_suffix: "API Management",
+            }
+        )
     try:
         resources = json.load(sys.stdin)
     except ValueError:
@@ -86,7 +91,11 @@ def _main() -> int:
             return 2
         name = resource.get("name", "")
         resource_type = resource.get("type", "unknown")
-        state = "conflict" if name.casefold() in planned else "info"
+        lowered = name.casefold()
+        unknown = (lowered.startswith("kv-cp-") and not platform_generation) or (
+            lowered.startswith(("oai-cp-", "cs-cp-", "apim-cp-")) and not cloud_generation
+        )
+        state = "conflict" if lowered in planned else "unknown" if unknown else "info"
         if state == "conflict":
             resource_type = planned[name.casefold()]
             conflicted = True

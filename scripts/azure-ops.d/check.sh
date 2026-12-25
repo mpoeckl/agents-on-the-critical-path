@@ -8,7 +8,7 @@ main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh check"
   cp_init
   local tool version bootstrap status soft_deleted_output platform_group_id cloud_group_id
-  local platform_generation cloud_generation planned_names
+  local platform_generation cloud_generation planned_names compare_status
   local failed=0
   for tool in az jq python3 git flock; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -48,23 +48,31 @@ main() {
     cloud_group_id="$(az group show --name "$RG_CLOUD" --subscription "$AZURE_SUBSCRIPTION_ID" \
       --query id -o tsv --only-show-errors 2>/dev/null)" || cloud_group_id=""
     if [ -n "$platform_group_id" ] && [ -n "$cloud_group_id" ] &&
-      platform_generation="$(cp_generation cp-platform "$RG_PLATFORM")" &&
-      cloud_generation="$(cp_generation cp-cloud "$RG_CLOUD")" &&
-      [[ "$platform_generation" =~ ^g[0-9a-f]{6}$ ]] &&
-      [[ "$cloud_generation" =~ ^g[0-9a-f]{6}$ ]]; then
-      planned_names="$(python3 "$(dirname "${BASH_SOURCE[0]}")/_planned_resource_names.py" \
+      platform_generation="$(cp_generation cp-platform "$RG_PLATFORM" true)" &&
+      cloud_generation="$(cp_generation cp-cloud "$RG_CLOUD" true)" &&
+      { [ -z "$platform_generation" ] || [[ "$platform_generation" =~ ^g[0-9a-f]{6}$ ]]; } &&
+      { [ -z "$cloud_generation" ] || [[ "$cloud_generation" =~ ^g[0-9a-f]{6}$ ]]; }; then
+      if planned_names="$(python3 "$(dirname "${BASH_SOURCE[0]}")/_planned_resource_names.py" \
         "$platform_group_id" "$cloud_group_id" "$platform_generation" "$cloud_generation" \
-        <<<"$soft_deleted_output")" || {
+        <<<"$soft_deleted_output")"; then
+        compare_status=0
+      else
+        compare_status=$?
+      fi
+      if [ "$compare_status" -ne 0 ] && [ "$compare_status" -ne 3 ]; then
         printf 'Could not compare soft-deleted resources with planned names.\n'
         failed=1
-      }
+      fi
       if [ -n "$planned_names" ]; then
         while IFS=$'\t' read -r resource_type resource_name state; do
           [ -n "$resource_name" ] || continue
           if [ "$state" = conflict ]; then
-          printf 'Soft-deleted %s resource %s conflicts with this deployment. Run ./deploy.sh down --all --purge or ./deploy.sh soft-deleted purge.\n' \
+            printf 'Soft-deleted %s resource %s conflicts with this deployment. Run ./deploy.sh down --all --purge or ./deploy.sh soft-deleted purge.\n' \
               "$resource_type" "$resource_name"
             failed=1
+          elif [ "$state" = unknown ]; then
+            printf 'Soft-deleted %s resource %s cannot be compared until its generation is known.\n' \
+              "$resource_type" "$resource_name"
           else
             printf 'Soft-deleted %s resource %s is not a planned name conflict.\n' \
               "$resource_type" "$resource_name"
