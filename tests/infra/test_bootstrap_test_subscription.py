@@ -473,6 +473,18 @@ def test_no_federation_check_does_not_call_github(environment: dict[str, str]) -
     assert not _calls(environment, "curl")
 
 
+def test_no_federation_preflight_uses_deployer_override(environment: dict[str, str]) -> None:
+    environment["CP_DEPLOYER_OBJECT_ID"] = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    _update_state(environment, principal_type="servicePrincipal", principal_read_fails=True)
+    result = _run(environment, "--no-federation")
+    assert result.returncode == 0, _output(result)
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 0, _output(result)
+    assert not any(call[:3] == ["ad", "sp", "show"] for call in _calls(environment, "az"))
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
 def _run_cli_step(environment: dict[str, str], step: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["/bin/bash", str(ROOT / f"scripts/azure-ops.d/{step}.sh")],

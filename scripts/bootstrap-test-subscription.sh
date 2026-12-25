@@ -150,14 +150,18 @@ report() {
 
 preflight() {
   local principal type app_id assignments
-  type=$(jq -r '.user.type // ""' <<<"$account")
-  case "$type" in
-    user) principal=$(az ad signed-in-user show --query id -o tsv) || principal="" ;;
-    servicePrincipal)
-      app_id=$(jq -r '.user.name // ""' <<<"$account")
-      principal=$(az ad sp show --id "$app_id" --query id -o tsv) || principal="" ;;
-    *) principal="" ;;
-  esac
+  if [ "$NO_FEDERATION" -eq 1 ] && [ -n "${CP_DEPLOYER_OBJECT_ID:-}" ]; then
+    principal="$CP_DEPLOYER_OBJECT_ID"
+  else
+    type=$(jq -r '.user.type // ""' <<<"$account")
+    case "$type" in
+      user) principal=$(az ad signed-in-user show --query id -o tsv) || principal="" ;;
+      servicePrincipal)
+        app_id=$(jq -r '.user.name // ""' <<<"$account")
+        principal=$(az ad sp show --id "$app_id" --query id -o tsv) || principal="" ;;
+      *) principal="" ;;
+    esac
+  fi
   if [[ ! "$principal" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
     echo "Could not read the signed-in principal object ID." >&2; return 1
   fi
