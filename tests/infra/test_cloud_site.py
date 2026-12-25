@@ -1024,6 +1024,30 @@ def run_command(
     )
 
 
+def test_site_up_isolates_stale_run_settings(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "name": "cp-site-r111111",
+                "tags": {
+                    "run": "r111111",
+                    "createdAt": utc_iso(datetime.now(UTC) - timedelta(days=2)),
+                },
+                "provisioningState": "succeeded",
+            }
+        ]
+    )
+    env["AZ_RUN"] = "r222222"
+    result = run_command(UP, env, "r222222")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "stack group create --name cp-site-r222222" in log.read_text()
+    settings = (Path(env["CP_FIRST_BOOT_RENDERER"]).parent / "renderer.env").read_text()
+    assert "SITE_CLUSTER_NAME=arc-cp-r222222\n" in settings
+
+
 def test_site_up_rejects_bad_run_and_release_without_azure_calls(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:

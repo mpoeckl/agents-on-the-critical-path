@@ -135,7 +135,7 @@ main() {
   trap site_up_exit EXIT
 
   SITE_PHASE="sweep stale runs"
-  site_sweep false || return 1
+  ( site_sweep false ) || return 1
   CP_IDENTITY_MODE="$requested_mode"
   CP_CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   CP_OIDC_ISSUER_URL=""

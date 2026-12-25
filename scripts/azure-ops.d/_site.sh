@@ -779,6 +779,7 @@ site_remove_run() {
 }
 
 site_sweep() {
+  local SITE_STACK="${SITE_STACK:-}" CP_RUN_ID="${CP_RUN_ID:-}" CP_CREATED_AT="${CP_CREATED_AT:-}"
   local all="$1" only_run="${2:-}" stacks selected clusters active_runs run reason state
   local rows="" result
   [ -z "$only_run" ] || cp_run_id_ok "$only_run" || return 1
@@ -806,6 +807,7 @@ site_sweep() {
         cp_wait "site stack operation ($state)" 10800 site_stack_terminal || return 1
         ;;
     esac
+    unset CP_SITE_CLUSTER_NAME CP_SITE_NODE_NAME
     site_load_stack_settings || return 1
     local configured prior_created_at="${CP_CREATED_AT:-}"
     configured="$(site_stack_configured)"

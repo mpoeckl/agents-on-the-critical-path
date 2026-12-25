@@ -1784,7 +1784,7 @@ cp_release_read() (
   set -euo pipefail
   local version="${1:-}" kind="${2:-}" outputs registry client_id machine state response summary
   local marker_output parsed platform_repository release_repository
-  local started_machine=false status
+  local started_machine="" status
   cp_release_version_valid "$version" || {
     echo "Invalid release version." >&2
     return 1
@@ -1798,11 +1798,11 @@ cp_release_read() (
   cleanup() {
     status=$?
     trap - EXIT
-    if [ "$started_machine" = true ]; then
+    if [ -n "$started_machine" ]; then
       local remaining
       remaining="$(cp_remaining)"
       if (( remaining > 0 )); then
-        cp_bounded az vm deallocate --resource-group "$RG_PLATFORM" --name "$machine" \
+        cp_bounded az vm "$started_machine" --resource-group "$RG_PLATFORM" --name "$machine" \
           --output none --only-show-errors >/dev/null 2>&1 || status=1
       else
         status=1
@@ -1838,15 +1838,30 @@ cp_release_read() (
   }
   platform_repository="oci://$registry/releases/platform"
   release_repository="oci://$registry/releases/local-zone"
-  state="$(run_bounded az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
-    --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
-    --output tsv --only-show-errors 2>/dev/null)" || {
-    echo "Could not read build machine state." >&2
-    return 1
+  release_machine_state() {
+    local output
+    if ! state="$(run_bounded az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
+      --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
+      --output tsv --only-show-errors 2>&1)"; then
+      output="$state"
+      if cp_wait_transient_error "$output"; then
+        echo 'ERROR: (ServiceUnavailable)' >&2
+      else
+        echo 'ERROR: build machine state unavailable' >&2
+      fi
+      return 2
+    fi
+    case "$state" in
+      PowerState/running|PowerState/stopped|PowerState/deallocated) printf '%s\n' "$state"; return 0 ;;
+      PowerState/starting|PowerState/stopping|PowerState/deallocating) printf '%s\n' "$state"; return 1 ;;
+      *) echo 'ERROR: build machine state unavailable' >&2; return 2 ;;
+    esac
   }
+  cp_wait_progress "build machine power state" "${CP_STALL_SECONDS:-1200}" \
+    release_machine_state >&2 || return $?
   case "$state" in
-    PowerState/deallocated)
-      started_machine=true
+    PowerState/deallocated|PowerState/stopped)
+      if [ "$state" = PowerState/stopped ]; then started_machine=stop; else started_machine=deallocate; fi
       run_bounded az vm start --resource-group "$RG_PLATFORM" --name "$machine" \
         --output none --only-show-errors >/dev/null 2>&1 || {
         echo "Could not start build machine." >&2
