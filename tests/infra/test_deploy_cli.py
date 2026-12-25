@@ -513,6 +513,26 @@ def test_info_runs_existing_read_only_builtin(
     ]
 
 
+def test_check_rejects_soft_deleted_name_conflicts(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text(
+        "#!/bin/bash\n"
+        'case "$1" in\n'
+        '  */check.sh) exec /bin/bash "$@" ;;\n'
+        '  */bootstrap-test-subscription.sh) exit 0 ;;\n'
+        '  */soft-deleted.sh) echo "kv-cp-platform | Key Vault | deleted | pending"; exit 0 ;;\n'
+        '  *) exec /bin/bash "$@" ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    fake_bash.chmod(0o755)
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "check"], cli_env)
+    assert result.returncode == 3
+    assert "Potential soft-deleted resource name conflict" in result.stdout
+
+
 def test_up_uses_documented_order_and_prints_run_and_version(
     tmp_path: Path, cli_env: dict[str, str]
 ) -> None:

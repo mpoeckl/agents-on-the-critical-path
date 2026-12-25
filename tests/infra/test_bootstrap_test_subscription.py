@@ -121,7 +121,7 @@ def test_setup_reports_provider_query_timeout(tmp_path: Path) -> None:
         [
             "bash",
             "-c",
-            "set -euo pipefail\nSUBSCRIPTION=test-subscription\n"
+            "set -euo pipefail\nSUBSCRIPTION=test-subscription\nNO_FEDERATION=0\n"
             + source
             + "\npreflight() { :; }\nget_repo_subjects() { :; }\n"
             + "role_condition() { :; }\nproviders=(Example)\nsetup\n",

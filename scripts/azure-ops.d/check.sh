@@ -43,6 +43,11 @@ main() {
 
   if soft_deleted_output="$(bash "$(dirname "${BASH_SOURCE[0]}")/soft-deleted.sh" 2>&1)"; then
     printf '%s\n' "$soft_deleted_output"
+    if grep -Eiq '(kv-cp-|oai-cp-|cs-cp-|apim-cp-)[A-Za-z0-9-]+' \
+      <<<"$soft_deleted_output"; then
+      printf 'Potential soft-deleted resource name conflict in %s.\n' "$AZURE_LOCATION"
+      failed=1
+    fi
   else
     printf '%s\n' "$soft_deleted_output"
     failed=1
