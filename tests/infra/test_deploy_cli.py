@@ -155,9 +155,7 @@ def test_sigint_preserves_result_on_stdout_and_in_log(
     assert [line for line in log.splitlines() if line.startswith("RESULT ")] == result_lines
 
 
-def test_term_stop_closes_caller_pipes_promptly(
-    tmp_path: Path, cli_env: dict[str, str]
-) -> None:
+def test_term_stop_closes_caller_pipes_promptly(tmp_path: Path, cli_env: dict[str, str]) -> None:
     calls = install_step_fake(tmp_path, cli_env)
     cli_env["CP_STEP_SLEEP"] = "platform-up"
     process = subprocess.Popen(
