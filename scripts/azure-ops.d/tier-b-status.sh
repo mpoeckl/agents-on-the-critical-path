@@ -544,8 +544,19 @@ tier_b_status_probe() {
     /^\| (Resource group|Host VM|localcluster-validate|localcluster-deploy|AzLHOST1|AzLHOST2|Resource bridge|Custom location) \|/ { print; next }
     section == "## Azure Local instance" && /^\| (Operation|Validation|Deployment) \|/ { print }
   ' <<<"$TIER_B_STATUS_LATEST")"
-  if grep -Eiq '^\| localcluster-deploy \| (running|accepted|creating|updating|deploying|inprogress) \|' <<<"$fingerprint" ||
-    grep -Eiq '^\| (Operation|Validation|Deployment) \| ([^|]+ \| )?(running|accepted|creating|updating|deploying|inprogress) \|' <<<"$fingerprint"; then
+  if awk -F '|' '
+    {
+      name = $2; state = $3
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", state)
+      name = tolower(name); state = tolower(state)
+      if ((name == "localcluster-deploy" ||
+          (NF == 4 && (name == "operation" || name == "validation" || name == "deployment"))) &&
+          state !~ /^(|unknown|unavailable|not-found|none|succeeded|success|failed|error|canceled|cancelled)$/)
+        active = 1
+    }
+    END { exit !active }
+  ' <<<"$fingerprint"; then
     # shellcheck disable=SC2034
     CP_WAIT_ACTIVE=true
   fi

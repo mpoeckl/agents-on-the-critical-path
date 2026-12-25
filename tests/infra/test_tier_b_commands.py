@@ -889,6 +889,7 @@ def test_tier_b_status_wait_tracks_new_step_headers(tmp_path: Path) -> None:
         "| localcluster-deploy | Running | |",
         "| Deployment | Running |",
         "| Operation | Updating |",
+        "| Operation | Provisioning |",
     ],
 )
 def test_tier_b_status_wait_active_operation_does_not_stall(tmp_path: Path, row: str) -> None:
