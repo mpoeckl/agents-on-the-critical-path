@@ -104,7 +104,7 @@ check_kustomize() {
 }
 
 check_shell() {
-  local -a files=()
+  local -a files=(deploy.sh)
   local directory file
   for directory in scripts/azure-ops.d scripts/build scripts/tier-a infra; do
     [ -d "$directory" ] || continue
