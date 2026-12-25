@@ -84,45 +84,7 @@ main() {
   version="$(cp_release_default_version)" || return $?
   commit="$CP_SOURCE_COMMIT"
   repository_url="$CP_SOURCE_REPOSITORY"
-  local changes head refs remote_commit _remote_ref remote_match=false error_file attempt
-  head="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
-  if [ "$commit" = "$head" ]; then
-    changes="$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null)" &&
-      [ -z "$changes" ] || {
-      echo "Source tree is not clean." >&2
-      return 3
-    }
-  fi
-  (( $(cp_remaining) > 0 )) || return 75
-  error_file="$(mktemp)" || return 1
-  for attempt in 1 2 3 4; do
-    if refs="$(GIT_TERMINAL_PROMPT=0 run_bounded git ls-remote "$repository_url" 2>"$error_file")"; then
-      break
-    fi
-    if (( $(cp_remaining) <= 0 )); then rm -f "$error_file"; return 75; fi
-    if (( attempt == 4 )) || ! cp_wait_transient_error "$(<"$error_file")"; then
-      rm -f "$error_file"
-      echo "The source remote could not be read." >&2
-      return 1
-    fi
-    cp_az_retry_delay "$attempt" || {
-      rm -f "$error_file"
-      (( $(cp_remaining) > 0 )) && return 1 || return 75
-    }
-  done
-  rm -f "$error_file"
-  while read -r remote_commit _remote_ref; do
-    [[ "$remote_commit" =~ ^[0-9a-f]{40}$ ]] || continue
-    if [ "$remote_commit" = "$commit" ] ||
-      git -C "$root" merge-base --is-ancestor "$commit" "$remote_commit" 2>/dev/null; then
-      remote_match=true
-      break
-    fi
-  done <<<"$refs"
-  if [ "$remote_match" != true ]; then
-    echo "Source commit is not available on the remote. Push it, or fetch the remote and run the command again." >&2
-    return 3
-  fi
+  cp_release_preflight "$root" || return $?
 
   outputs="$(run_bounded az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
     --query outputs --output json --only-show-errors 2>/dev/null)" ||

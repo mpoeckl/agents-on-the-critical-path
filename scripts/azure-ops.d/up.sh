@@ -32,11 +32,6 @@ main() {
     shift
   done
   cp_init
-  run_step check
-  run_step platform-up
-  run_step mirror-images
-  run_step registry-check
-
   cp_release_source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return $?
   if [ -n "${CP_RELEASE_NUMBER:-}" ]; then
     version="$CP_RELEASE_NUMBER"
@@ -54,6 +49,11 @@ main() {
   fi
   cp_run_id_ok "$run" || cp_fail "Invalid run ID."
   export CP_RUN_ID="$run"
+  cp_release_preflight "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return $?
+  run_step check
+  run_step platform-up
+  run_step mirror-images
+  run_step registry-check
   run_step build-release
   run_step cloud-zone-up "$version"
   run_step cloud-smoke

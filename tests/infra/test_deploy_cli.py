@@ -83,10 +83,32 @@ exit 0
         encoding="utf-8",
     )
     fake_bash.chmod(0o755)
+    fake_git = tmp_path / "git"
+    fake_git.write_text(
+        "#!/bin/bash\n"
+        'if [ "$1" = "-C" ]; then shift 2; fi\n'
+        'case "$1" in\n'
+        '  rev-parse) printf "%s\\n" "$CP_SOURCE_COMMIT" ;;\n'
+        '  status) printf "%s" "${CP_FAKE_SOURCE_CHANGES:-}" ;;\n'
+        '  ls-remote) printf "%s\\trefs/heads/main\\n" "$CP_SOURCE_COMMIT" ;;\n'
+        '  *) exit 1 ;;\n'
+        'esac\n',
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o755)
     env["CP_STEP_CALLS"] = str(calls)
     env["CP_SOURCE_COMMIT"] = "a" * 40
     env["CP_SOURCE_REPOSITORY"] = "https://example.org/owner/repository.git"
     return calls
+
+
+def test_up_refuses_dirty_source_before_any_step(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    cli_env["CP_FAKE_SOURCE_CHANGES"] = " M tracked.txt\n"
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "up"], cli_env)
+    assert result.returncode == 3
+    assert "Source tree is not clean." in result.stdout
+    assert not calls.exists()
 
 
 def deployment_config(tmp_path: Path, *, run: str | None = None) -> Path:
