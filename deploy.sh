@@ -148,7 +148,9 @@ transcript() {
     tee -p -a "$log_file"
   }
 }
+trap '' INT TERM
 exec > >(transcript) 2> >(CP_TRANSCRIPT_STDERR=true transcript >&2)
+trap 'cp_command_interrupted' INT TERM
 export CP_LOG_DIR="$log_dir"
 
 if [ "$command_name" = help ]; then
@@ -290,9 +292,9 @@ if [ -f "$script_dir/$command_name.sh" ]; then
     CP_COMMAND_CHILD_GROUP=true
     (trap - EXIT INT TERM; exec setsid bash "$script_dir/$command_name.sh" "$@") <&0 &
   else
-    CP_COMMAND_CHILD_GROUP=false
     # The shared signal handler in lib.sh consumes this value.
     # shellcheck disable=SC2034
+    CP_COMMAND_CHILD_GROUP=false
     (trap - EXIT INT TERM; exec bash "$script_dir/$command_name.sh" "$@") <&0 &
   fi
   CP_COMMAND_CHILD_PID=$!
