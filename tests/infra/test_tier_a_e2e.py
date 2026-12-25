@@ -267,17 +267,52 @@ def test_node_runner_filters_notification_identifiers(tmp_path: Path) -> None:
     assert [json.loads(line) for line in result.stdout.splitlines()] == [valid]
 
 
+@pytest.mark.parametrize("message_id", [MESSAGE, "<redacted>"])
+def test_partner_submission_validates_message_id(message_id: str) -> None:
+    source = AZURE_SCRIPT.read_text(encoding="utf-8")
+    submission = source.split("partner_submission() {", 1)[1].split("\n}\n", 1)[0]
+    script = f"""
+source "{ROOT / "scripts/azure-ops.d/lib.sh"}"
+KEY_VAULT_ID=vault RG_CLOUD=cloud RECORD_ID=record PARTITION=partner APPLICATION=app
+CP_PARTNER_TOKEN_ISSUER=issuer CP_PARTNER_TOKEN_AUDIENCE=audience
+begin_step() {{ CURRENT_STEP_STARTED=$SECONDS; }}
+record_step() {{ :; }}
+cp_stack_output() {{ echo '"gateway"'; }}
+run_node_tool() {{ echo '{{"httpStatus":202,"status":"accepted","messageId":"{message_id}"}}'; }}
+partner_submission() {{
+{submission}
+}}
+partner_submission
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False, timeout=10
+    )
+    assert (result.returncode == 0) == (message_id == MESSAGE)
+    if message_id != MESSAGE:
+        assert "Invalid messageId." in result.stderr
+        assert message_id not in result.stderr
+
+
 @pytest.mark.parametrize(
-    ("missing_line", "relay", "delivery", "expected_step"),
+    ("missing_line", "relay", "delivery", "expected_step", "bad_field"),
     [
-        (False, 1, 1, "notification received in cloud|passed"),
-        (False, 0, 1, "notification received in cloud|failed"),
-        (False, 1, 0, "notification received in cloud|failed"),
-        (True, 1, 1, "notification sent from site|failed"),
+        (False, 1, 1, "notification received in cloud|passed", ""),
+        (False, 0, 1, "notification received in cloud|failed", ""),
+        (False, 1, 0, "notification received in cloud|failed", ""),
+        (True, 1, 1, "notification sent from site|failed", ""),
+        (False, 1, 1, "proposal on site|failed", "decisionId"),
+        (False, 1, 1, "notification sent from site|failed", "correlationId"),
+        (False, 1, 1, "notification sent from site|failed", "messageId"),
+        (False, 1, 1, "handed off|failed", "handoffId"),
     ],
 )
 def test_tier_a_flow_requires_cloud_notification(
-    tmp_path: Path, missing_line: bool, relay: int, delivery: int, expected_step: str
+    tmp_path: Path,
+    missing_line: bool,
+    relay: int,
+    delivery: int,
+    expected_step: str,
+    bad_field: str,
 ) -> None:
     source = AZURE_SCRIPT.read_text(encoding="utf-8")
     flow = source.split("run_flow() {", 1)[1].split("\n}\n", 1)[0]
@@ -296,8 +331,12 @@ def test_tier_a_flow_requires_cloud_notification(
     ]
     if missing_line:
         lines.pop(1)
+    if bad_field:
+        next(line for line in lines if bad_field in line)[bad_field] = "<redacted>"
+    lines[0]["noise"] = "11111111-2222-4333-8444-555555555555 10.1.2.3 " + "x" * 60
     (tmp_path / "logs").write_text("\n".join(map(json.dumps, lines)))
     script = f"""
+source "{ROOT / "scripts/azure-ops.d/lib.sh"}"
 source "{PARTNER_SCRIPT}"
 TEMP_DIR="{tmp_path}"
 RG_PLATFORM=platform
@@ -313,7 +352,7 @@ record_step() {{ printf '%s|%s\\n' "$1" "$2"; CURRENT_STEP=""; }}
 site_node_result_ok() {{ return 0; }}
 run_node_tool() {{
   case "$1 $2" in
-    "tier_a_e2e.sh status") cat "$TEMP_DIR/logs" ;;
+    "tier_a_e2e.sh status") cp_mask_text < "$TEMP_DIR/logs" ;;
     "ledger_verification.sh "*) printf '{{"job":"complete","result":{{"passed":true}}}}' ;;
     *) printf '{{}}' ;;
   esac
@@ -326,8 +365,13 @@ run_flow || {{ [ -z "$CURRENT_STEP" ] || record_step "$CURRENT_STEP" failed 0; e
     result = subprocess.run(
         ["bash", "-c", script], capture_output=True, text=True, check=False, timeout=30
     )
-    assert (result.returncode == 0) == (not missing_line and relay == delivery == 1), result.stderr
+    assert (result.returncode == 0) == (
+        not missing_line and relay == delivery == 1 and not bad_field
+    ), result.stderr
     assert expected_step in result.stdout
+    if bad_field:
+        assert f"Invalid {bad_field}." in result.stderr
+        assert "<redacted>" not in result.stderr
     if not missing_line and (not relay or not delivery):
         assert (
             f"cloud-receipt-missing relay={'seen' if relay else 'missing'} "
@@ -542,6 +586,7 @@ esac
     fake_k3s.chmod(0o755)
     script = f"""
 set -euo pipefail
+source "{ROOT / "scripts/azure-ops.d/lib.sh"}"
 run_node_script() {{ bash -c "$1"; }}
 read_release_version() {{
 {function}

@@ -70,10 +70,11 @@ finish() {
 }
 
 main() {
-  [ "$#" -eq 1 ] && [[ "$1" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || {
+  [ "$#" -eq 1 ] || {
     echo "Usage: /azure cancel-check <version>"
     return 1
   }
+  cp_release_version_check "$1" || return $?
   cp_init || return 1
   cp_deadline 75
   CP_RUN_ID="$(cp_new_run_id)"

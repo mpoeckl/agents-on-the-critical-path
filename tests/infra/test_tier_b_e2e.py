@@ -107,6 +107,8 @@ else:
         "PATH": f"{fakebin}:{os.environ['PATH']}",
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "westeurope",
+        "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+        "CP_WAIT_INTERVAL": "0",
     }
 
 
@@ -193,6 +195,8 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
         '    /bin/sleep "$@"\n'
         '  elif [[ "${STALL_FLOW:-0}" == 1 && " ${FUNCNAME[*]} " == *" run_flow "* ]]; then\n'
         "    CP_DEADLINE=$((SECONDS + 1500))\n"
+        '  elif [[ "${STALL_FLOW:-0}" == 1 ]]; then\n'
+        "    SECONDS=$((SECONDS + ${1:-0}))\n"
         "  else\n"
         f"    SECONDS=$((SECONDS + {sleep_advance}))\n"
         "  fi\n"
@@ -423,6 +427,9 @@ if args[:2] == ["account", "show"]:
 elif args[:3] == ["stack", "group", "show"]:
     query = option("--query")
     if query == "provisioningState": emit("Succeeded")
+    elif query == "deploymentId":
+        emit("/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Resources/"
+             "deployments/site-" + str(len(state["updates"])))
     elif query == "tags.generation": emit("generation-1")
     elif query == "parameters.configureCluster.value": emit("true")
     elif query == "parameters.releasesSuspended.value": emit("false")
@@ -448,7 +455,18 @@ elif args[:3] == ["stack", "group", "show"]:
             "azureLocalInstanceLocation":"eastus"
         }
         print(json.dumps(values[key]))
-    else: emit({"tags":{"createdAt":"2026-12-01T00:00:00Z"}})
+    else:
+        emit({
+            "tags":{"createdAt":"2026-12-01T00:00:00Z"},
+            "provisioningState":"Succeeded",
+            "deploymentId": (
+                "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Resources/"
+                "deployments/site-" + str(len(state["updates"]))
+            ),
+            "resources":[],
+        })
+elif args[:4] == ["deployment", "operation", "group", "list"]:
+    emit([])
 elif args[:1] == ["rest"] and "api.loganalytics.io" in option("--url"):
     relay = 0 if os.environ.get("MISSING_CLOUD_RECEIPT") == "1" else 1
     emit({"tables":[{"rows":[[relay,1]]}]})
@@ -522,20 +540,36 @@ elif args[:3] == ["role", "assignment", "create"]:
 elif args[:3] == ["role", "assignment", "delete"]:
     state["assignments"].clear()
     save()
-elif args[:3] == ["vm", "run-command", "invoke"]:
-    if option("--command-id") == "RunShellScript":
-        state["submission_attempts"] += 1
-        save()
-        failures = int(os.environ.get("SUBMISSION_FAILURES", "0"))
-        status = 500 if os.environ.get("FAIL_SUBMISSION") == "1" or (
-            state["submission_attempts"] <= failures
-        ) else 202
-        body = json.dumps({"httpStatus":status,"messageId":"m1","status":"accepted"})
-        emit({"value":[{"code":"ProvisioningState/succeeded",
-          "message":"[stdout]\\n"+body+"\\n[stderr]\\n"}]})
-    else:
-        emit({"value":[{"code":"ProvisioningState/succeeded",
-          "message":"[stdout]\\n\\n[stderr]\\n"}]})
+elif args[:3] == ["vm", "run-command", "show"]:
+    command = state.get("managed_run_command")
+    if command is None:
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+        raise SystemExit(1)
+    emit({
+        "tags": {"cp-script-hash": command["hash"]},
+        "properties": {"provisioningState": "Succeeded", "instanceView": {
+            "executionState": command["state"], "exitCode": command["exit_code"],
+            "output": command["output"], "error": "",
+        }},
+    })
+elif args[:3] == ["vm", "run-command", "create"]:
+    state["submission_attempts"] += 1
+    save()
+    failures = int(os.environ.get("SUBMISSION_FAILURES", "0"))
+    status = 500 if os.environ.get("FAIL_SUBMISSION") == "1" or (
+        state["submission_attempts"] <= failures
+    ) else 202
+    body = json.dumps({"httpStatus":status,"messageId":"m1","status":"accepted"})
+    state["managed_run_command"] = {
+        "hash": option("--tags").split("=", 1)[1],
+        "state": "Succeeded",
+        "exit_code": 0,
+        "output": body if option("--command-id") != "RunPowerShellScript" else "",
+    }
+    save()
+elif args[:3] == ["vm", "run-command", "delete"]:
+    state.pop("managed_run_command", None)
+    save()
 elif args[:2] == ["resource", "list"]:
     emit([])
 elif args[:1] == ["rest"]:

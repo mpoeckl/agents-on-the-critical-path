@@ -108,10 +108,10 @@ main() {
   data_result="failed"
   auth_result="failed"
   catalogue_result="failed"
-  response="$(run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" --name "$machine" \
-    --command-id RunShellScript --scripts "@$root/scripts/build/registry-check.sh" \
-    --parameters "arg1=$login" "arg2=$data" "arg3=$prefix" "arg4=$client" \
-    --output json --only-show-errors 2>/dev/null)" || cp_fail "Build machine check failed."
+  response="$(cp_vm_run_command "$RG_PLATFORM" "$machine" registry-check \
+    "@$root/scripts/build/registry-check.sh" \
+    --parameters "arg1=$login" "arg2=$data" "arg3=$prefix" "arg4=$client")" ||
+    cp_fail "Build machine check failed."
   # The guest prints one fixed line per passed check, in order, and stops at the first failure,
   # so the lines that arrived show how far the path works.
   guest="$(jq -er '

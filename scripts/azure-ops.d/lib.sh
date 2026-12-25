@@ -2,6 +2,138 @@
 # shellcheck shell=bash
 # Variables set here are consumed by the command files that source this library.
 # shellcheck disable=SC2034
+cp_command_start() {
+  local command="${1:-command}" resume="${2:-}"
+  cp_interrupt_init || return $?
+  CP_SIGN_IN_AT="$(date +%s)"
+  export CP_SIGN_IN_AT
+  CP_COMMAND_RESULT_COMMAND="${command//[^A-Za-z0-9_.-]/}"
+  [ -n "$CP_COMMAND_RESULT_COMMAND" ] || CP_COMMAND_RESULT_COMMAND="command"
+  CP_COMMAND_RESULT_RESUME="${resume//$'\n'/ }"
+  CP_COMMAND_RESULT_RESUME="${CP_COMMAND_RESULT_RESUME//\\/\\\\}"
+  CP_COMMAND_RESULT_RESUME="${CP_COMMAND_RESULT_RESUME//\"/\\\"}"
+  CP_COMMAND_RESULT_OWNER="$BASHPID"
+  CP_COMMAND_RESULT_EMITTED=false
+  trap 'cp_command_finish "$?"' EXIT
+  trap 'cp_command_interrupted' INT TERM
+  CP_COMMAND_STOP_GRACE="$(cp_command_stop_grace "$command")" || return $?
+  if [ "${CP_WAIT_INTERVAL+x}" = x ]; then
+    [[ "$CP_WAIT_INTERVAL" =~ ^[0-9]+$ ]] || {
+      echo "Invalid CP_WAIT_INTERVAL." >&2
+      return 2
+    }
+    CP_WAIT_INTERVAL="${CP_WAIT_INTERVAL#"${CP_WAIT_INTERVAL%%[!0]*}"}"
+    CP_WAIT_INTERVAL="${CP_WAIT_INTERVAL:-0}"
+    export CP_WAIT_INTERVAL
+  fi
+  cp_max_init || return $?
+}
+
+cp_command_stop_grace() {
+  local command="${1:-}" grace="${CP_STOP_GRACE_SECONDS:-}"
+  if [ -z "$grace" ]; then
+    case "$command" in
+      tier-a-run) grace=150 ;;
+      *) grace=2 ;;
+    esac
+  fi
+  [[ "$grace" =~ ^[0-9]{1,6}$ ]] || {
+    echo "Invalid CP_STOP_GRACE_SECONDS." >&2
+    return 2
+  }
+  printf '%s\n' "$((10#$grace))"
+}
+
+cp_command_finish() {
+  local exit_code="${1:-1}" status
+  [ "${CP_COMMAND_RESULT_OWNER:-}" = "$BASHPID" ] || return 0
+  [ "${CP_COMMAND_RESULT_EMITTED:-false}" = false ] || return 0
+  CP_COMMAND_RESULT_EMITTED=true
+  if (( exit_code != 0 && exit_code != 2 && exit_code != 3 )) &&
+    [[ "${CP_MAX_END_EPOCH:-}" =~ ^[0-9]+$ ]] &&
+    (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+    exit_code=75
+  fi
+  case "$exit_code" in
+    0) status=ok ;;
+    2) status=usage ;;
+    3) status=preflight ;;
+    4) status=stalled ;;
+    75) status=incomplete ;;
+    *) status=failed ;;
+  esac
+  printf 'RESULT command=%s status=%s exit=%s' \
+    "${CP_COMMAND_RESULT_COMMAND:-command}" "$status" "$exit_code"
+  if [ "$exit_code" -eq 75 ]; then
+    printf ' resume="%s"' "${CP_COMMAND_RESULT_RESUME:-}"
+  fi
+  printf '\n'
+  cp_interrupt_cleanup
+  exit "$exit_code"
+}
+
+cp_interrupt_init() {
+  if [ -z "${CP_INTERRUPT_FILE:-}" ]; then
+    CP_INTERRUPT_DIR="$(mktemp -d)" || return 1
+    CP_INTERRUPT_OWNER="$BASHPID"
+    CP_INTERRUPT_FILE="$CP_INTERRUPT_DIR/interrupted"
+    export CP_INTERRUPT_FILE
+  fi
+}
+
+cp_interrupt_cleanup() {
+  if [ "${CP_INTERRUPT_OWNER:-}" = "$BASHPID" ]; then
+    rm -rf -- "$CP_INTERRUPT_DIR"
+  fi
+}
+
+cp_interrupt_request() {
+  [ -z "${CP_INTERRUPT_FILE:-}" ] || : >"$CP_INTERRUPT_FILE"
+}
+
+cp_interrupted() {
+  [ -n "${CP_INTERRUPT_FILE:-}" ] && [ -f "$CP_INTERRUPT_FILE" ]
+}
+
+cp_command_interrupted() {
+  trap - INT TERM
+  cp_interrupt_request
+  if [ -n "${CP_COMMAND_CHILD_PID:-}" ]; then
+    local child="$CP_COMMAND_CHILD_PID" watchdog
+    if [ "${CP_COMMAND_CHILD_GROUP:-false}" = true ]; then
+      if [ "${CP_COMMAND_RESULT_COMMAND:-}" = tier-a-run ]; then
+        kill -TERM "$child" 2>/dev/null || true
+      else
+        kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+      fi
+      (sleep "${CP_COMMAND_STOP_GRACE:-2}"; kill -KILL -- "-$child" 2>/dev/null || true) >/dev/null 2>&1 &
+    else
+      if [ "${CP_COMMAND_RESULT_COMMAND:-}" != tier-a-run ] &&
+        command -v pkill >/dev/null 2>&1; then
+        pkill -TERM -P "$child" 2>/dev/null || true
+      fi
+      kill -TERM "$child" 2>/dev/null || true
+      (
+        sleep "${CP_COMMAND_STOP_GRACE:-2}"
+        if command -v pkill >/dev/null 2>&1; then
+          pkill -KILL -P "$child" 2>/dev/null || true
+        fi
+        kill -KILL "$child" 2>/dev/null || true
+      ) >/dev/null 2>&1 &
+    fi
+    watchdog=$!
+    wait "$child" 2>/dev/null || true
+    if [ "${CP_COMMAND_CHILD_GROUP:-false}" = true ]; then
+      while kill -0 -- "-$child" 2>/dev/null && kill -0 "$watchdog" 2>/dev/null; do
+        sleep 0.1
+      done
+    fi
+    kill "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
+  fi
+  exit 75
+}
+
 cp_init() {
   set -euo pipefail
   RG_PLATFORM="${PLATFORM_RESOURCE_GROUP:-${AZURE_RESOURCE_GROUP:-}}"
@@ -38,8 +170,40 @@ cp_run_id_ok() {
   [[ "${1:-}" =~ ^r[0-9a-f]{6}$ ]]
 }
 
+cp_generated_id_ok() {
+  [[ "${1:-}" =~ ^[a-z]{2,8}-[0-9A-HJKMNP-TV-Z]{26}$ ]]
+}
+
+cp_release_artefact_tag() {
+  local version="$1"
+  case "$2" in
+    platform|release) printf '%s\n' "$version" ;;
+    invalid) printf '%s-invalid\n' "$version" ;;
+    admission-image) printf '%s-admission-image\n' "$version" ;;
+    admission-policy) printf '%s-admission-policy\n' "$version" ;;
+    *) return 2 ;;
+  esac
+}
+
 cp_new_run_id() {
   printf 'r%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+}
+
+cp_new_id() {
+  local prefix="${1:-}" random value
+  [[ "$prefix" =~ ^[a-z]{2,8}$ ]] || return 2
+  random="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')" || random=""
+  [[ "$random" =~ ^[0-9a-f]{32}$ ]] || random=""
+  value="$(python3 -c '
+import os
+import sys
+
+alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+number = int(sys.argv[1], 16) if sys.argv[1] else int.from_bytes(os.urandom(16), "big")
+print("".join(alphabet[(number >> shift) & 31] for shift in range(125, -1, -5)))
+' "$random")" || return 1
+  [[ "$value" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || return 1
+  printf '%s-%s\n' "$prefix" "$value"
 }
 
 # Accepts raw Azure CLI errors and the sanitised retry wrapper output.
@@ -47,20 +211,12 @@ cp_is_not_found() {
   grep -Eiq 'NotFound|not[[:space:]]+found|could[[:space:]]+not[[:space:]]+be[[:space:]]+found|(status( code)?|http(/[0-9]+(\.[0-9]+)?)?( error)?|error|response)[^0-9]{0,20}404([^0-9]|$)|\(404\)' <<<"$1"
 }
 
-# Reports only recognised codes, never arbitrary text from an Azure response.
+# Reports a well-formed service code, never arbitrary text from an Azure response.
 cp_az_error_code() {
   local code
-  code="$(sed -nE 's/^[[:space:]]*(ERROR:[[:space:]]*)?\(([A-Za-z0-9]+)\).*/\2/p' <<<"$1" | head -n 1)"
-  case "$code" in
-    Unknown|404|429|5xx|ConnectionReset|HCRP409|OperationInProgress|AnotherOperationInProgress|Conflict|\
-      ResourceNotFound|DeploymentStackNotFound|ExtensionNotFound|PolicyAssignmentNotFound|\
-      SecretNotFound|RecordSetNotFound|NotFound|TooManyRequests|Throttled|Throttling|\
-      InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|AuthorizationFailed|\
-      Forbidden|BadRequest|InvalidInput|InvalidTemplate|InvalidResourceType|\
-      InvalidTemplateDeployment|ValidationFailed|QuotaExceeded|DeploymentFailed)
-      printf '%s\n' "$code" ;;
-    *) echo Unknown ;;
-  esac
+  code="$(sed -nE 's/^[[:space:]]*(ERROR:[[:space:]]*)?\(([A-Za-z][A-Za-z0-9_.-]{0,63})\).*/\2/p' \
+    <<<"$1" | head -n 1)"
+  [[ "$code" =~ ^[A-Za-z][A-Za-z0-9_.-]{0,63}$ ]] && printf '%s\n' "$code" || echo Unknown
 }
 
 cp_generation() {
@@ -82,13 +238,42 @@ cp_generation() {
   fi
 }
 
+cp_max_init() {
+  [ -n "${CP_MAX_MINUTES:-}" ] || return 0
+  [[ "$CP_MAX_MINUTES" =~ ^[0-9]{1,6}$ ]] || {
+    echo "Maximum run time must be a number of minutes." >&2
+    return 2
+  }
+  if [ -z "${CP_MAX_END_EPOCH:-}" ]; then
+    CP_MAX_END_EPOCH=$(($(date +%s) + 10#$CP_MAX_MINUTES * 60))
+    export CP_MAX_END_EPOCH
+  fi
+}
+
 cp_deadline() {
   [[ "${1:-}" =~ ^[0-9]+$ ]] || { echo "Deadline must be a number of minutes."; return 1; }
-  CP_DEADLINE=$((SECONDS + $1 * 60))
+  cp_max_init || return $?
+  local remaining
+  CP_DEADLINE=0
+  if [ -n "${CP_MAX_MINUTES:-}" ]; then
+    [[ "${CP_MAX_END_EPOCH:-}" =~ ^[0-9]+$ ]] || return 2
+    remaining=$((10#$CP_MAX_END_EPOCH - $(date +%s)))
+    (( remaining > 0 )) || remaining=0
+    CP_DEADLINE=$((SECONDS + remaining))
+  fi
 }
 
 cp_remaining() {
   local deadline="${CP_DEADLINE:-0}"
+  if (( deadline == 0 )); then
+    if [ -n "${CP_MAX_MINUTES:-}" ] && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+      (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+      printf '0\n'
+    else
+      printf '999999999\n'
+    fi
+    return 0
+  fi
   local remaining=$((deadline - SECONDS))
   (( remaining > 0 )) || remaining=0
   printf '%s\n' "$remaining"
@@ -118,24 +303,30 @@ cp_az_retry() {
     return $?
   fi
 
-  local executable deadline=0 budget=-1
+  local executable budget=-1 max_limited=false
   executable="$(type -P az)" || { echo "AzureCliUnavailable attempt 1" >&2; return 127; }
-  if (( ${CP_DEADLINE:-0} > 0 )); then deadline=$CP_DEADLINE; fi
-  if (( ${CP_AZ_WAIT_DEADLINE:-0} > 0 )) &&
-    (( deadline == 0 || CP_AZ_WAIT_DEADLINE < deadline )); then
-    deadline=$CP_AZ_WAIT_DEADLINE
-  fi
-  if (( deadline > 0 )); then
-    budget=$((deadline - SECONDS))
+  if [ -n "${CP_MAX_END_EPOCH:-}" ]; then
+    budget=$((10#$CP_MAX_END_EPOCH - $(date +%s)))
     if (( budget <= 0 )); then
-      echo "DeadlineExceeded attempt 1" >&2
-      return 124
+      printf '%s: maximum run time reached\n' "${CP_COMMAND_RESULT_COMMAND:-az}" >&2
+      return 75
+    fi
+    max_limited=true
+  fi
+  if (( ${CP_AZ_WAIT_DEADLINE:-0} > 0 )); then
+    local wait_budget=$((CP_AZ_WAIT_DEADLINE - SECONDS))
+    (( wait_budget > 0 )) || return 124
+    if (( budget < 0 || wait_budget < budget )); then
+      budget=$wait_budget
+      max_limited=false
     fi
   fi
 
-  CP_AZ_RETRY_BUDGET="$budget" python3 -c '
+  local retry_status=0
+  CP_AZ_RETRY_BUDGET="$budget" CP_AZ_RETRY_MAX_LIMITED="$max_limited" python3 -c '
 import os
 import re
+import select
 import subprocess
 import sys
 import time
@@ -143,6 +334,7 @@ import time
 executable, *args = sys.argv[1:]
 budget = int(os.environ["CP_AZ_RETRY_BUDGET"])
 deadline = time.monotonic() + budget if budget >= 0 else None
+max_limited = os.environ["CP_AZ_RETRY_MAX_LIMITED"] == "true"
 positionals = []
 for arg in args:
     if arg.startswith("-"):
@@ -194,7 +386,12 @@ def code_for(error):
     if re.search(r"connection (?:reset|aborted)|connectionreseterror|remote end closed connection",
                  error, re.I):
         return code or "ConnectionReset", True
-    if re.search(r"TooManyRequests|Throttl(?:ed|ing)|(?<![0-9])429(?![0-9])", error, re.I):
+    if re.search(
+        r"TooManyRequests|Throttl(?:ed|ing)"
+        r"|(?:http(?:/\d+(?:\.\d+)?)?(?:\s+(?:status(?:\s+code)?|error))?"
+        r"|status(?:\s+code)?|error|response)\s*[:=]?\s*429(?![0-9])",
+        error, re.I
+    ):
         return code or "429", True
     if re.search(r"InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout", error, re.I):
         return code or "5xx", True
@@ -224,18 +421,47 @@ def safe_code(code):
         "InvalidTemplateDeployment", "ValidationFailed", "QuotaExceeded",
         "DeploymentFailed",
     )
-    return next((item for item in allowed if item.lower() == code.lower()), "Unknown")
+    known = next((item for item in allowed if item.lower() == code.lower()), None)
+    if known:
+        return known
+    return code if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", code) else "Unknown"
+
+def safe_message(error):
+    lines = error.splitlines()
+    message = next((line for line in lines if re.match(r"^\s*ERROR(?:[ \t:]|$)", line)),
+                   next((line for line in lines if line.strip()), ""))
+    message = re.sub(r"eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*", "<token>", message)
+    message = re.sub(r"[A-Za-z0-9+/=_-]{40,}", "<redacted>", message)
+    message = re.sub(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+        r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<id>", message
+    )
+    message = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "<email>", message)
+    message = re.sub(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}", "<ip>", message)
+    return re.sub(r"[\x00-\x1f\x7f]", " ", message)[:240]
+
+def report_failure(code, attempt, error, expected_not_found=False):
+    if expected_not_found and code == "ResourceNotFound":
+        print("ResourceNotFound", file=sys.stderr)
+    else:
+        print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
+        message = safe_message(error)
+        if message:
+            print(message, file=sys.stderr)
 
 for attempt in range(1, 5):
     remaining = None if deadline is None else deadline - time.monotonic()
     if remaining is not None and remaining <= 0:
-        print(f"DeadlineExceeded attempt {attempt}", file=sys.stderr)
+        if not max_limited:
+            print(f"DeadlineExceeded attempt {attempt}", file=sys.stderr)
         sys.exit(124)
     try:
+        call_timeout = min(remaining, 86400) if remaining is not None else 86400
         result = subprocess.run([executable, *args], stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, timeout=remaining, check=False)
+                                stderr=subprocess.PIPE, timeout=call_timeout, check=False)
     except subprocess.TimeoutExpired:
-        print(f"DeadlineExceeded attempt {attempt}", file=sys.stderr)
+        if not max_limited:
+            print(f"DeadlineExceeded attempt {attempt}", file=sys.stderr)
         sys.exit(124)
     except OSError:
         print(f"AzureCliUnavailable attempt {attempt}", file=sys.stderr)
@@ -245,10 +471,8 @@ for attempt in range(1, 5):
         sys.exit(0)
     code, transient = code_for(result.stderr.decode("utf-8", errors="replace"))
     if not safe or not transient or no_replay or attempt == 4:
-        if expected_not_found and code == "ResourceNotFound":
-            print("ResourceNotFound", file=sys.stderr)
-        else:
-            print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
+        report_failure(code, attempt, result.stderr.decode("utf-8", errors="replace"),
+                       expected_not_found)
         if transient_exit and safe and transient:
             sys.exit(75)
         if transient_exit and result.returncode == 75:
@@ -256,72 +480,836 @@ for attempt in range(1, 5):
         sys.exit(result.returncode if result.returncode > 0 else 1)
     delay = 30 * 2 ** (attempt - 1)
     if deadline is not None and time.monotonic() + delay >= deadline:
-        if expected_not_found and code == "ResourceNotFound":
-            print("ResourceNotFound", file=sys.stderr)
-        else:
-            print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
+        if max_limited:
+            select.select([], [], [], max(0, deadline - time.monotonic()))
+            sys.exit(124)
+        report_failure(code, attempt, result.stderr.decode("utf-8", errors="replace"),
+                       expected_not_found)
         sys.exit(result.returncode if result.returncode > 0 else 1)
     notice(code, attempt, informational=expected_not_found and code == "ResourceNotFound")
     time.sleep(delay)
-' "$executable" "$@"
+' "$executable" "$@" || retry_status=$?
+  if (( retry_status == 124 )) && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+    (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+    retry_status=75
+  fi
+  if (( retry_status == 75 )) && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+    (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+    printf '%s: maximum run time reached\n' "${CP_COMMAND_RESULT_COMMAND:-az}" >&2
+  fi
+  return "$retry_status"
 }
 
 cp_enable_az_retries() {
   [ "${CP_AZ_RETRY:-false}" = true ] || return 0
   exec {CP_AZ_RETRY_NOTICE_FD}>&2
   export CP_AZ_RETRY_NOTICE_FD
-  az() { cp_az_retry "$@"; }
-  export -f az cp_az_retry
+  export -f cp_az_retry
 }
 
-# The workflow signs in with a GitHub OIDC token as federated assertion. The assertion is valid
-# for five minutes and the first access tokens for about an hour, so later in a long command no
-# token for a new audience could be obtained and no expired token renewed. cp_keep_signed_in
-# signs in again with a new assertion once the last sign-in is older than
-# CP_SIGN_IN_RENEW_SECONDS; cp_wait calls it between polls and cp_stack_up before each
-# deployment. The request token and the assertion pass through files in a private directory,
-# never through command lines. Outside GitHub Actions the function does nothing.
-CP_SIGN_IN_AT="${CP_SIGN_IN_AT:-$SECONDS}"
-CP_SIGN_IN_WARNED="${CP_SIGN_IN_WARNED:-false}"
+# A caller-provided command can renew the Azure sign-in for long-running operations.
+CP_SIGN_IN_AT="${CP_SIGN_IN_AT:-$(date +%s)}"
+export CP_SIGN_IN_AT
 
 cp_keep_signed_in() {
-  if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] ||
-    [ -z "${AZURE_CLIENT_ID:-}" ] || [ -z "${AZURE_TENANT_ID:-}" ]; then
-    return 0
-  fi
-  local renew="${CP_SIGN_IN_RENEW_SECONDS:-150}" directory renewed=false
-  (( SECONDS - CP_SIGN_IN_AT >= renew )) || return 0
-  # After a failed attempt, the next one follows a minute later.
-  CP_SIGN_IN_AT=$((SECONDS - renew + 60))
-  directory="$(mktemp -d)" || return 0
-  if chmod 700 "$directory" &&
-    printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" >"$directory/header" &&
-    curl -fsS --max-time 30 -H "@$directory/header" -o "$directory/response.json" \
-      "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://AzureADTokenExchange" >/dev/null 2>&1 &&
-    jq -j '.value | strings | select(length > 0)' "$directory/response.json" \
-      >"$directory/assertion" 2>/dev/null &&
-    [ -s "$directory/assertion" ] &&
-    az login --service-principal --username "$AZURE_CLIENT_ID" --tenant "$AZURE_TENANT_ID" \
-      --federated-token "@$directory/assertion" --allow-no-subscriptions \
-      -o none --only-show-errors >/dev/null 2>&1 &&
-    { [ -z "${AZURE_SUBSCRIPTION_ID:-}" ] ||
-      az account set --subscription "$AZURE_SUBSCRIPTION_ID" --only-show-errors >/dev/null 2>&1; }
-  then
-    renewed=true
-    CP_SIGN_IN_AT=$SECONDS
-  fi
-  rm -rf -- "$directory"
-  if [ "$renewed" = false ] && [ "$CP_SIGN_IN_WARNED" = false ]; then
-    CP_SIGN_IN_WARNED=true
-    echo "Could not renew the Azure sign-in; later token requests may fail."
+  [ -n "${CP_REAUTH_COMMAND:-}" ] || return 0
+  [ "${CP_REAUTH_ACTIVE:-false}" != true ] || return 0
+  local renew="${CP_SIGN_IN_RENEW_SECONDS:-2700}" now output status=0 message
+  [[ "$renew" =~ ^[0-9]+$ ]] || renew=2700
+  now="$(date +%s)" || return 0
+  [[ "${CP_SIGN_IN_AT:-}" =~ ^[0-9]+$ ]] || CP_SIGN_IN_AT="$now"
+  (( now - CP_SIGN_IN_AT >= renew )) || return 0
+  CP_SIGN_IN_AT="$now"
+  export CP_SIGN_IN_AT
+  output="$(CP_REAUTH_ACTIVE=true timeout --kill-after=5 "${CP_REAUTH_TIMEOUT:-120}" \
+    bash -c "$CP_REAUTH_COMMAND" 2>&1)" || status=$?
+  if (( status != 0 )); then
+    printf 'Azure sign-in renewal failed (exit %s).\n' "$status" >&2
+    message="$(cp_wait_error_message "$output")"
+    [ -z "$message" ] || printf '%s\n' "$message" >&2
+  else
+    CP_SIGN_IN_AT="$(date +%s)"
+    export CP_SIGN_IN_AT
   fi
   return 0
 }
 
+if [ "${CP_AZ_RETRY:-false}" = true ] || ! declare -F az >/dev/null; then
+az() {
+  cp_keep_signed_in
+  cp_max_init || return $?
+  local max_remaining=0
+  if [ -n "${CP_MAX_END_EPOCH:-}" ]; then
+    max_remaining=$((10#$CP_MAX_END_EPOCH - $(date +%s)))
+    if (( max_remaining <= 0 )); then
+      printf '%s: maximum run time reached\n' "${CP_COMMAND_RESULT_COMMAND:-az}" >&2
+      return 75
+    fi
+  fi
+  if [ "${CP_AZ_RETRY:-false}" = true ]; then
+    cp_az_retry "$@"
+    return $?
+  fi
+  local executable timeout_seconds remaining deadline status=0
+  executable="$(type -P az)" || { echo "AzureCliUnavailable" >&2; return 127; }
+  timeout_seconds="${CP_AZ_CALL_TIMEOUT:-86400}"
+  [[ "$timeout_seconds" =~ ^[0-9]+$ ]] || timeout_seconds=86400
+  if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( max_remaining < timeout_seconds )); then
+    timeout_seconds=$max_remaining
+  fi
+  if ! command -v timeout >/dev/null 2>&1; then
+    "$executable" "$@" || status=$?
+    if (( status != 0 )) && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+      (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+      printf '%s: maximum run time reached\n' "${CP_COMMAND_RESULT_COMMAND:-az}" >&2
+      return 75
+    fi
+    return "$status"
+  fi
+  deadline="${CP_AZ_WAIT_DEADLINE:-0}"
+  if (( deadline > 0 )); then
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || return 124
+    (( remaining < timeout_seconds )) && timeout_seconds=$remaining
+  fi
+  timeout --kill-after=5 "$timeout_seconds" "$executable" "$@" || status=$?
+  if (( status == 124 )) && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+    (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); then
+    printf '%s: maximum run time reached\n' "${CP_COMMAND_RESULT_COMMAND:-az}" >&2
+    return 75
+  fi
+  return "$status"
+}
+export -f az
+fi
+export -f cp_max_init cp_keep_signed_in
+
 # Sleeps for a poll interval of a long command, renewing the sign-in first when it is due.
 cp_sleep() {
+  local remaining="${1:-}" slice
+  [[ "$remaining" =~ ^-?[0-9]+$ ]] || {
+    echo "Invalid sleep interval." >&2
+    return 2
+  }
+  [[ "$remaining" != -* ]] || return 0
+  remaining="${remaining#"${remaining%%[!0]*}"}"
+  remaining="${remaining:-0}"
+  [ "$remaining" != 0 ] || return 0
+  cp_interrupted && return 75
   cp_keep_signed_in
-  sleep "$@"
+  while (( remaining > 0 )); do
+    slice=$remaining
+    (( slice <= 5 )) || slice=5
+    sleep "$slice" || return $?
+    cp_interrupted && return 75
+    remaining=$((remaining - slice))
+  done
+}
+
+cp_wait_transient_error() {
+  local error="$1"
+  grep -Eiq 'AuthorizationFailed|Forbidden|Invalid(Input|Template|ResourceType)|BadRequest|QuotaExceeded' <<<"$error" &&
+    return 1
+  grep -Eiq 'TooManyRequests|Throttl(ed|ing)|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+429([^0-9]|$)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+5[0-9]{2}([^0-9]|$)|Conflict|OperationInProgress|connection (reset|aborted)|ConnectionResetError|remote end closed connection' <<<"$error"
+}
+
+cp_mask_text() {
+  python3 -c '
+import re
+import sys
+
+sys.stdin.reconfigure(newline="")
+long_value = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
+token = re.compile(r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*")
+guid = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+email = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+ip = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}")
+
+for line in sys.stdin:
+    if re.fullmatch(r"PUBLIC_KEY_SPKI (platform|release)=[A-Za-z0-9+/]{40,1400}={0,2}\n?", line):
+        sys.stdout.write(line)
+        continue
+    def mask_long(match):
+        start, end = match.span()
+        prefix_start = start - len("sha256:")
+        if (match.group().isascii() and re.fullmatch(r"[0-9a-f]{64}", match.group())
+                and prefix_start >= 0 and line[start - len("sha256:"):start] == "sha256:"
+                and (prefix_start == 0 or line[prefix_start - 1] in " =@")
+                and (end == len(line.rstrip("\n")) or line[end] in " ,")):
+            return match.group()
+        return "<redacted>"
+
+    line = token.sub("<token>", line)
+    line = long_value.sub(mask_long, line)
+    line = guid.sub("<id>", line)
+    line = email.sub("<email>", line)
+    line = ip.sub("<ip>", line)
+    line = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", line)
+    sys.stdout.write(line)
+'
+}
+
+cp_release_version_valid() {
+  local version="${1:-}" masked
+  [[ "$version" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,38}$ ]] || return 1
+  [[ ! "$version" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  masked="$(printf '%s' "$version" | cp_mask_text)" || return 1
+  [[ "$masked" == "$version" ]]
+}
+
+cp_release_version_check() {
+  cp_release_version_valid "${1:-}" && return 0
+  printf 'Invalid release version.\n' >&2
+  return 3
+}
+
+cp_release_source() {
+  local root="$1" commit repository
+  commit="${CP_SOURCE_COMMIT:-$(git -C "$root" rev-parse HEAD 2>/dev/null || true)}"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || {
+    echo "Invalid source commit." >&2
+    return 3
+  }
+  repository="${CP_SOURCE_REPOSITORY:-$(git -C "$root" remote get-url origin 2>/dev/null || true)}"
+  if [[ "$repository" =~ ^git@([A-Za-z0-9.-]+):([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
+    repository="https://${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+  fi
+  [[ "$repository" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || {
+    echo "Invalid source repository." >&2
+    return 3
+  }
+  [[ "$repository" == *.git ]] || repository="$repository.git"
+  CP_SOURCE_COMMIT="$commit"
+  CP_SOURCE_REPOSITORY="$repository"
+  export CP_SOURCE_COMMIT CP_SOURCE_REPOSITORY
+}
+
+cp_release_default_version() {
+  local version
+  if [ "${CP_RELEASE_NUMBER+x}" ]; then
+    version="$CP_RELEASE_NUMBER"
+  else
+    [[ "${CP_SOURCE_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] || {
+      echo "Invalid source commit." >&2
+      return 3
+    }
+    version="${CP_SOURCE_COMMIT:0:7}-$(date -u +%Y%m%d%H%M)"
+  fi
+  cp_release_version_check "$version" || return $?
+  printf '%s\n' "$version"
+}
+
+cp_release_parse_markers() {
+  if [ "$#" -ne 1 ] || [[ "$1" != site && "$1" != images ]]; then
+    echo "Invalid release marker kind." >&2
+    return 2
+  fi
+  python3 -c '
+import re
+import sys
+
+read_kind = sys.argv[1]
+field = r"[A-Za-z0-9._:+-]{1,39}"
+digest = r"sha256:[0-9a-f]{64}"
+patterns = {
+    "RELEASE_FIELD": re.compile(rf"(version|image\.({field})\.path)=({field})"),
+    "RELEASE_DIGEST": re.compile(
+        rf"(platform|release|invalid-release|admission-image|admission-policy|image\.{field})=({digest})"
+    ),
+    "PUBLIC_KEY_SPKI": re.compile(r"(platform|release)=([A-Za-z0-9+/]{40,1400}={0,2})"),
+    "CHECK": re.compile(r"(tags|repositories|images)=(ok|mismatch)"),
+}
+items = []
+seen = set()
+unsafe = re.compile(
+    r"eyJ[A-Za-z0-9_-]{8,}|"
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|"
+    r"([0-9]{1,3}\.){3}[0-9]{1,3}"
+)
+def fail(reason):
+    print(f"Invalid release markers: {reason}.", file=sys.stderr)
+    sys.exit(1)
+
+try:
+    for line in sys.stdin:
+        line = line.removesuffix("\n")
+        kind, separator, content = line.partition(" ")
+        if not separator or kind not in patterns:
+            fail("unexpected line type")
+        key = content.partition("=")[0]
+        safe_key = (
+            re.fullmatch(r"[A-Za-z0-9._:+-]{1,39}", key)
+            and not unsafe.search(key)
+        )
+        label = f"{kind} {key}" if safe_key else kind
+        allowed = {
+            "RELEASE_FIELD": r"(?:version|image\." + field + r"\.path)",
+            "RELEASE_DIGEST": r"(?:platform|release|invalid-release|admission-image|"
+                              r"admission-policy|image\." + field + r")",
+            "PUBLIC_KEY_SPKI": r"(?:platform|release)",
+            "CHECK": r"(?:tags|repositories|images)",
+        }
+        if not re.fullmatch(allowed[kind], key):
+            fail(f"unexpected {label}")
+        match = patterns[kind].fullmatch(content)
+        if match is None:
+            fail(f"malformed {label}")
+        key, value = content.split("=", 1)
+        name = f"{kind}.{key}"
+        if name in seen:
+            fail(f"duplicate {label}")
+        if kind == "CHECK" and value != "ok":
+            fail(f"mismatch {label}")
+        if kind == "RELEASE_FIELD":
+            if unsafe.search(content):
+                fail(f"malformed {label}")
+            if key == "version" and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,38}", value):
+                fail(f"malformed {label}")
+        if key.startswith("image.") and (
+            unsafe.search(key) or re.search(r"[A-Za-z0-9+/=_-]{40,}", line.split("sha256:")[0])
+        ):
+            fail(f"malformed {label}")
+        if read_kind == "site" and (key.startswith("image.") or name == "CHECK.images"):
+            fail(f"unexpected {label}")
+        seen.add(name)
+        items.append(f"{name}={value}")
+except UnicodeError:
+    fail("invalid encoding")
+required = [
+    "RELEASE_FIELD.version", "CHECK.tags", "CHECK.repositories",
+    "RELEASE_DIGEST.platform", "RELEASE_DIGEST.release",
+    "PUBLIC_KEY_SPKI.platform", "PUBLIC_KEY_SPKI.release",
+]
+if read_kind == "images":
+    required.append("CHECK.images")
+for name in required:
+    if name not in seen:
+        fail(f"missing {name.replace(chr(46), chr(32), 1)}")
+if read_kind == "images":
+    digests = {name[len("RELEASE_DIGEST.image."):] for name in seen
+               if name.startswith("RELEASE_DIGEST.image.")}
+    paths = {name[len("RELEASE_FIELD.image."):-len(".path")] for name in seen
+             if name.startswith("RELEASE_FIELD.image.") and name.endswith(".path")}
+    for key in sorted(digests - paths):
+        fail(f"missing RELEASE_FIELD image.{key}.path")
+    for key in sorted(paths - digests):
+        fail(f"missing RELEASE_DIGEST image.{key}")
+    if not digests:
+        fail("missing RELEASE_DIGEST image")
+print("\n".join(items))
+' "$1"
+}
+
+cp_release_public_key_pem() {
+  python3 -c '
+import base64
+import binascii
+import hashlib
+import re
+import subprocess
+import sys
+
+name = sys.argv[1] if len(sys.argv) == 2 else ""
+label = name if name in ("platform", "release") else "unknown"
+try:
+    if label == "unknown":
+        raise ValueError()
+    value = sys.stdin.read().removesuffix("\n")
+    if not re.fullmatch(r"[A-Za-z0-9+/]{40,1400}={0,2}", value):
+        raise ValueError()
+    der = base64.b64decode(value, validate=True)
+    if base64.b64encode(der).decode("ascii") != value:
+        raise ValueError()
+    def openssl(*options):
+        return subprocess.run(
+            ["openssl", "pkey", "-pubin", "-inform", "DER", *options],
+            input=der, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+        ).stdout
+    details = openssl("-text", "-noout")
+    if not re.search(rb"(?m)^ASN1 OID: prime256v1$", details):
+        raise ValueError()
+    if openssl("-pubout", "-outform", "DER") != der:
+        raise ValueError()
+    pem = openssl("-pubout")
+except (binascii.Error, OSError, UnicodeError, ValueError, subprocess.SubprocessError):
+    print(f"Invalid release public key: {label}.", file=sys.stderr)
+    sys.exit(1)
+print(f"{label} sha256:{hashlib.sha256(der).hexdigest()}", file=sys.stderr)
+sys.stdout.buffer.write(pem)
+' "$@"
+}
+
+cp_release_summary_from_markers() {
+  local kind="${1:-}" registry="${2:-}" platform_repository="${3:-}" release_repository="${4:-}"
+  local parsed version platform_key release_key invalid_tag image_tag policy_tag
+  [[ "$kind" == site || "$kind" == images ]] || return 2
+  [[ "$registry" =~ ^[a-z0-9-]+\.azurecr\.io$ ]] || return 1
+  parsed="$(jq -Rn '
+    reduce inputs as $line ({};
+      ($line | index("=")) as $i |
+      if $i == null or has($line[:$i]) then error("invalid markers")
+      else .[$line[:$i]] = $line[($i + 1):] end)
+  ')" || return 1
+  version="$(jq -er '.["RELEASE_FIELD.version"]' <<<"$parsed")" || return 1
+  cp_release_version_valid "$version" || return 1
+  platform_key="$(jq -er '.["PUBLIC_KEY_SPKI.platform"]' <<<"$parsed" |
+    cp_release_public_key_pem platform)" || return 1
+  release_key="$(jq -er '.["PUBLIC_KEY_SPKI.release"]' <<<"$parsed" |
+    cp_release_public_key_pem release)" || return 1
+  invalid_tag="$(cp_release_artefact_tag "$version" invalid)" || return 1
+  image_tag="$(cp_release_artefact_tag "$version" admission-image)" || return 1
+  policy_tag="$(cp_release_artefact_tag "$version" admission-policy)" || return 1
+  jq -cn --argjson markers "$parsed" --arg kind "$kind" --arg version "$version" \
+    --arg registry "$registry" --arg platformRepository "$platform_repository" \
+    --arg releaseRepository "$release_repository" --arg platformKey "$platform_key" \
+    --arg releaseKey "$release_key" --arg invalidTag "$invalid_tag" \
+    --arg imageTag "$image_tag" --arg policyTag "$policy_tag" '
+      def artefact($key; $tag):
+        if $markers["RELEASE_DIGEST." + $key] == null then null
+        else {tag: $tag, digest: $markers["RELEASE_DIGEST." + $key]} end;
+      if $kind == "images" then
+        {version: $version, images: (
+          reduce ($markers | keys[] | select(startswith("RELEASE_DIGEST.image."))) as $name
+            ({}; ($name | ltrimstr("RELEASE_DIGEST.image.")) as $key |
+              .[$key] = ($registry + "/" + $markers["RELEASE_FIELD.image." + $key + ".path"] +
+                "@" + $markers[$name])))}
+      else
+        (artefact("admission-image"; $imageTag)) as $image |
+        (artefact("admission-policy"; $policyTag)) as $policy |
+        {version: $version, platformRepository: $platformRepository,
+         releaseRepository: $releaseRepository,
+         platformArtefact: artefact("platform"; $version),
+         releaseArtefact: artefact("release"; $version),
+         invalidReleaseArtefact: artefact("invalid-release"; $invalidTag),
+         admissionProbeArtefacts:
+           (if $image == null and $policy == null then null
+            else ({} + (if $image == null then {} else {image: $image} end)
+                     + (if $policy == null then {} else {policy: $policy} end)) end),
+         platformPublicKey: ($platformKey + "\n"), releasePublicKey: ($releaseKey + "\n")}
+      end'
+}
+
+cp_wait_error_message() {
+  printf '%s\n' "$1" | awk '
+    /^[[:space:]]*ERROR([[:space:]:]|$)/ { print; found = 1; exit }
+    !first && /[^[:space:]]/ { first = $0 }
+    END { if (!found && first) print first }
+  ' | cp_mask_text | tr '\t' ' ' | cut -c1-240
+}
+
+# A probe prints its progress token and returns 0 when complete or 1 while pending.
+# It sets CP_WAIT_ACTIVE=true when an Azure operation it read is still non-terminal.
+cp_wait_progress() {
+  local description="$1" stall="$2"
+  shift 2
+  cp_max_init || return $?
+  local interval="${CP_WAIT_INTERVAL:-15}" progress_interval="${CP_PROGRESS_SECONDS:-60}"
+  local directory token previous="" signal="waiting for first observation" error="" last_error=""
+  local last_progress="$SECONDS" next_progress="$SECONDS" status now remaining delay
+  [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[0-9]+$ &&
+     "$progress_interval" =~ ^[1-9][0-9]*$ &&
+     ( -z "${CP_MAX_END_EPOCH:-}" || "${CP_MAX_END_EPOCH}" =~ ^[0-9]+$ ) ]] || {
+    echo "Invalid progress wait interval." >&2
+    return 2
+  }
+  directory="$(mktemp -d)" || return 1
+  while true; do
+    if cp_interrupted; then
+      rm -rf -- "$directory"
+      return 75
+    fi
+    now="$(date +%s)"
+    if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= 10#$CP_MAX_END_EPOCH )); then
+      rm -rf -- "$directory"
+      return 75
+    fi
+    if (( ${CP_WAIT_LIMIT_END:-0} > 0 && SECONDS >= CP_WAIT_LIMIT_END )); then
+      printf '%s\n' "Run Command did not finish within the execution time limit." >&2
+      rm -rf -- "$directory"
+      return 1
+    fi
+    CP_WAIT_ACTIVE=false
+    status=0
+    "$@" >"$directory/token" 2>"$directory/error" || status=$?
+    if cp_interrupted; then
+      rm -rf -- "$directory"
+      return 75
+    fi
+    if (( status >= 128 )); then
+      rm -rf -- "$directory"
+      return "$status"
+    fi
+    if [[ "${CP_WAIT_PRESERVE_STATUS:-}" == "$status" ]]; then
+      rm -rf -- "$directory"
+      return "$status"
+    fi
+    error="$(<"$directory/error")"
+    now="$(date +%s)"
+    if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= 10#$CP_MAX_END_EPOCH )); then
+      rm -rf -- "$directory"
+      return 75
+    fi
+    if (( ${CP_WAIT_LIMIT_END:-0} > 0 && SECONDS >= CP_WAIT_LIMIT_END )); then
+      printf '%s\n' "Run Command did not finish within the execution time limit." >&2
+      rm -rf -- "$directory"
+      return 1
+    fi
+    if (( status <= 1 )) && ! grep -Eq '^[[:space:]]*ERROR([[:space:]:]|$)' <<<"$error"; then
+      error=""
+    fi
+    if (( status == 0 )) && [ -z "$error" ]; then
+      rm -rf -- "$directory"
+      return 0
+    fi
+    if [ -n "$error" ]; then
+      last_error="$error"
+    fi
+    if { (( status != 1 )) || [ -n "$error" ]; } &&
+      ! { [ -n "$error" ] && cp_wait_transient_error "$error"; }; then
+      printf '%s: probe failed (code %s).\n' "$description" \
+        "$(cp_az_error_code "$error")" >&2
+      [ -z "$error" ] || cp_wait_error_message "$error" >&2
+      rm -rf -- "$directory"
+      case "$status" in
+        4|75) return "$status" ;;
+        *) return 1 ;;
+      esac
+    fi
+    if [ -z "$error" ]; then
+      token="$(<"$directory/token")"
+      if [ "$token" != "$previous" ]; then
+        previous="$token"
+        last_progress=$SECONDS
+        signal="progress token changed"
+      fi
+      if [ "$CP_WAIT_ACTIVE" = true ]; then
+        last_progress=$SECONDS
+        signal="operation running"
+      fi
+    fi
+    now="$(date +%s)"
+    if [ -n "${CP_MAX_END_EPOCH:-}" ] && (( now >= 10#$CP_MAX_END_EPOCH )); then
+      rm -rf -- "$directory"
+      return 75
+    fi
+    if [ "$CP_WAIT_ACTIVE" = true ]; then
+      last_progress=$SECONDS
+      signal="operation running"
+    elif (( SECONDS - last_progress >= stall )); then
+      printf '%s: stalled (last signal: %s, age %ss).\n' \
+        "$description" "$signal" "$((SECONDS - last_progress))" >&2
+      if [ -n "$last_error" ]; then
+        printf 'Last probe error (code %s):\n' "$(cp_az_error_code "$last_error")" >&2
+        cp_wait_error_message "$last_error" >&2
+      fi
+      rm -rf -- "$directory"
+      return 4
+    fi
+    if (( SECONDS >= next_progress )); then
+      printf '%s %s: waiting; last signal: %s, age %ss.\n' \
+        "$(date -u +%H:%M:%SZ)" "$description" "$signal" "$((SECONDS - last_progress))"
+      next_progress=$((SECONDS + progress_interval))
+    fi
+    delay=$interval
+    remaining=$((stall - (SECONDS - last_progress)))
+    (( delay <= remaining )) || delay=$remaining
+    remaining=$((next_progress - SECONDS))
+    (( delay <= remaining )) || delay=$remaining
+    if [ -n "${CP_MAX_END_EPOCH:-}" ]; then
+      remaining=$((10#$CP_MAX_END_EPOCH - now))
+      (( delay <= remaining )) || delay=$remaining
+    fi
+    if (( ${CP_WAIT_LIMIT_END:-0} > 0 )); then
+      remaining=$((CP_WAIT_LIMIT_END - SECONDS))
+      (( delay <= remaining )) || delay=$remaining
+    fi
+    cp_sleep "$delay" || {
+      status=$?
+      rm -rf -- "$directory"
+      return "$status"
+    }
+  done
+}
+
+cp_vm_run_command_read() {
+  az vm run-command show --resource-group "$CP_VM_RUN_COMMAND_RESOURCE_GROUP" \
+    --vm-name "$CP_VM_RUN_COMMAND_VM" --run-command-name "$CP_VM_RUN_COMMAND_NAME" \
+    --expand instanceView -o json --only-show-errors
+}
+
+cp_vm_run_command_probe() {
+  local state provisioning
+  CP_VM_RUN_COMMAND_RESOURCE="$(cp_vm_run_command_read)" || return $?
+  if ! jq -e 'type == "object" and (.properties | type == "object")' \
+    <<<"$CP_VM_RUN_COMMAND_RESOURCE" >/dev/null 2>&1; then
+    if jq -e 'true' <<<"$CP_VM_RUN_COMMAND_RESOURCE" >/dev/null 2>&1; then
+      CP_VM_RUN_COMMAND_PROBE_ERROR="The run command response holds no status."
+    else
+      CP_VM_RUN_COMMAND_PROBE_ERROR="The run command response is not JSON."
+    fi
+    return 5
+  fi
+  state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
+    "unknown" | strings' <<<"$CP_VM_RUN_COMMAND_RESOURCE")" || return 1
+  provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
+    "unknown" | strings' <<<"$CP_VM_RUN_COMMAND_RESOURCE")" || return 1
+  printf '%s\n' "$(jq -r '[.properties.provisioningState // "",
+    .properties.instanceView.executionState // .instanceView.executionState // "",
+    .properties.instanceView.exitCode // .instanceView.exitCode // "",
+    .properties.instanceView.startTime // .instanceView.startTime // "",
+    .properties.instanceView.endTime // .instanceView.endTime // ""] | @tsv' \
+    <<<"$CP_VM_RUN_COMMAND_RESOURCE")"
+  case "${provisioning,,}" in
+    creating|updating|deleting|accepted) return 1 ;;
+    failed) return 0 ;;
+  esac
+  case "${state,,}" in
+    succeeded|failed|canceled|cancelled|timedout|timed_out|completed) return 0 ;;
+    running) CP_WAIT_ACTIVE=true ;;
+  esac
+  return 1
+}
+
+cp_vm_run_command_mask() {
+  local text="$1" parameter secret
+  shift
+  for parameter in "$@"; do
+    secret="${parameter#*=}"
+    [ -z "$secret" ] || text="${text//"$secret"/<redacted>}"
+  done
+  printf '%s\n' "$text" | cp_mask_text
+}
+
+cp_vm_run_command_failure() {
+  local error="$1" code message
+  shift
+  code="$(cp_az_error_code "$error")"
+  if [[ "$error" == $'ERROR: ('*' attempt '[0-9]*$'\n'* ]]; then
+    error="${error#*$'\n'}"
+  fi
+  message="$(cp_wait_error_message "$(cp_vm_run_command_mask "$error" "$@")")"
+  if [ "$code" != Unknown ] || [ -n "$message" ]; then
+    printf 'Run Command %s failed (code %s).\n' "$CP_VM_RUN_COMMAND_NAME" "$code" >&2
+  fi
+  [ -z "$message" ] || printf '%s\n' "$message" >&2
+}
+
+cp_vm_run_command_delete() {
+  local resource_group="$1" vm="$2" name="$3" response status=0
+  shift 3
+  response="$(az vm run-command delete --resource-group "$resource_group" --vm-name "$vm" \
+    --run-command-name "$name" --yes --only-show-errors -o none 2>&1)" || status=$?
+  if (( status == 0 )) || cp_is_not_found "$response"; then
+    return 0
+  fi
+  if (( status != 4 && status != 75 )); then
+    cp_vm_run_command_failure "$response" "$@"
+    status=1
+  fi
+  return "$status"
+}
+
+cp_vm_run_command_wait() {
+  local CP_WAIT_PRESERVE_STATUS=5
+  local CP_AZ_WAIT_DEADLINE="${CP_AZ_WAIT_DEADLINE:-0}"
+  local status=0
+  if (( CP_WAIT_LIMIT_END > 0 )) &&
+    (( CP_AZ_WAIT_DEADLINE == 0 || CP_WAIT_LIMIT_END < CP_AZ_WAIT_DEADLINE )); then
+    CP_AZ_WAIT_DEADLINE=$CP_WAIT_LIMIT_END
+  fi
+  cp_wait_progress "VM run command $CP_VM_RUN_COMMAND_NAME" \
+    "${CP_VM_RUN_COMMAND_STALL_SECONDS:-1200}" cp_vm_run_command_probe >&2 || status=$?
+  if (( status == 5 )); then
+    if [ "${CP_VM_RUN_COMMAND_CAPTURE_DIAGNOSTIC:-false}" = true ]; then
+      printf '%s\n' "$CP_VM_RUN_COMMAND_PROBE_ERROR"
+    else
+      printf '%s\n' "$CP_VM_RUN_COMMAND_PROBE_ERROR" >&2
+    fi
+    return 1
+  fi
+  (( status == 0 )) && return 0
+  return "$status"
+}
+
+cp_vm_run_command() {
+  [ "$#" -ge 4 ] || {
+    echo "cp_vm_run_command requires a resource group, VM, operation, and script." >&2
+    return 2
+  }
+  local resource_group="$1" vm="$2" operation="$3" script="$4"
+  shift 4
+  local run_command hash resource existing_hash state wait_status=0 response status=0 reuse=false
+  local output error exit_code location provisioning message
+  local command_id="RunShellScript"
+  local timeout="${CP_VM_RUN_COMMAND_TIMEOUT_SECONDS:-86400}"
+  local CP_VM_RUN_COMMAND_RESOURCE="" CP_VM_RUN_COMMAND_PROBE_ERROR=""
+  local CP_WAIT_LIMIT_END=0
+  local -a parameters=() protected_parameters=() create_args hash_input
+  while (($#)); do
+    case "$1" in
+      --parameters)
+        shift
+        while (($#)) && [[ "$1" != --* ]]; do
+          parameters+=("$1")
+          shift
+        done
+        ;;
+      --protected-parameters)
+        shift
+        while (($#)) && [[ "$1" != --* ]]; do
+          protected_parameters+=("$1")
+          shift
+        done
+        ;;
+      --command-id)
+        shift
+        (($#)) || {
+          echo "cp_vm_run_command requires a command ID." >&2
+          return 2
+        }
+        command_id="$1"
+        shift
+        ;;
+      *)
+        echo "cp_vm_run_command received an invalid parameter option." >&2
+        return 2
+        ;;
+    esac
+  done
+  [[ "$resource_group" =~ ^[A-Za-z0-9_.()-]{1,90}$ &&
+     "$vm" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,63}$ &&
+     "$operation" =~ ^[a-z0-9][a-z0-9-]{0,56}$ && -n "$script" ]] || {
+    echo "cp_vm_run_command received an invalid resource group, VM, operation, or script." >&2
+    return 2
+  }
+  location="${AZURE_LOCATION:-${CP_LOCATION:-}}"
+  [[ "$location" =~ ^[a-z0-9]{3,30}$ ]] || {
+    echo "cp_vm_run_command requires a valid Azure location." >&2
+    return 2
+  }
+  [[ "$timeout" =~ ^[1-9][0-9]{0,8}$ ]] || {
+    echo "cp_vm_run_command requires a positive execution timeout." >&2
+    return 2
+  }
+  if (( timeout < 86400 )); then
+    CP_WAIT_LIMIT_END=$((SECONDS + timeout + 120))
+  fi
+  if [[ "$script" == @* ]]; then
+    [ -f "${script#@}" ] || {
+      echo "cp_vm_run_command script file is unavailable." >&2
+      return 1
+    }
+    script="$(<"${script#@}")"
+  fi
+  for parameter in "${parameters[@]}" "${protected_parameters[@]}"; do
+    [[ "$parameter" =~ ^[A-Za-z][A-Za-z0-9_]*= ]] || {
+      echo "cp_vm_run_command parameters must be named." >&2
+      return 2
+    }
+  done
+  [[ "$command_id" =~ ^Run(Shell|PowerShell)Script$ ]] || {
+    echo "cp_vm_run_command received an invalid command ID." >&2
+    return 2
+  }
+  if [ "$command_id" = RunShellScript ]; then
+    hash_input=("$script" "${parameters[@]}")
+  else
+    hash_input=("$script" "command-id=$command_id" "${parameters[@]}")
+  fi
+  hash="$(printf '%s\0' "${hash_input[@]}" |
+    python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')" ||
+    return 1
+  run_command="cp-$operation"
+  CP_VM_RUN_COMMAND_RESOURCE_GROUP="$resource_group"
+  CP_VM_RUN_COMMAND_VM="$vm"
+  CP_VM_RUN_COMMAND_NAME="$run_command"
+  if resource="$(cp_vm_run_command_read 2>&1)"; then
+    existing_hash="$(jq -r '.tags["cp-script-hash"] // empty' <<<"$resource")" || return 1
+    state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
+      "unknown" | strings' <<<"$resource")" || return 1
+    provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
+      "unknown" | strings' <<<"$resource")" || return 1
+    case "${provisioning,,}" in
+      creating|updating|deleting|accepted) state=unknown ;;
+      failed) state=failed ;;
+    esac
+    case "${state,,}" in
+      running|pending|unknown|"")
+        if [ "$existing_hash" = "$hash" ]; then
+          reuse=true
+        else
+          cp_vm_run_command_wait || wait_status=$?
+          [ "$wait_status" -eq 0 ] || return "$wait_status"
+          cp_vm_run_command_delete "$resource_group" "$vm" "$run_command" \
+            "${protected_parameters[@]}" || return $?
+        fi
+        ;;
+      succeeded|failed|canceled|cancelled|timedout|timed_out|completed)
+        cp_vm_run_command_delete "$resource_group" "$vm" "$run_command" \
+          "${protected_parameters[@]}" || return $?
+        ;;
+      *)
+        cp_vm_run_command_failure "ERROR: (InvalidRunCommandState) $state" \
+          "${protected_parameters[@]}"
+        return 1
+        ;;
+    esac
+  else
+    status=$?
+    (( status < 128 )) || return "$status"
+    if ! cp_is_not_found "$resource"; then
+      cp_vm_run_command_failure "$resource" "${protected_parameters[@]}"
+      return 1
+    fi
+    status=0
+  fi
+
+  if [ "$reuse" = false ]; then
+    create_args=(vm run-command create --resource-group "$resource_group" --vm-name "$vm"
+      --run-command-name "$run_command" --location "$location" --async-execution true
+      --timeout-in-seconds "$timeout"
+      --script "$script" --tags "cp-script-hash=$hash" --only-show-errors -o none)
+    [ "$command_id" = RunShellScript ] || create_args+=(--command-id "$command_id")
+    [ "${#parameters[@]}" -eq 0 ] || create_args+=(--parameters "${parameters[@]}")
+    [ "${#protected_parameters[@]}" -eq 0 ] ||
+      create_args+=(--protected-parameters "${protected_parameters[@]}")
+    if response="$(az "${create_args[@]}" 2>&1)"; then
+      state=""
+    else
+      status=$?
+      (( status < 128 )) || return "$status"
+      [ "$status" -eq 4 ] || [ "$status" -eq 75 ] ||
+        cp_vm_run_command_failure "$response" "${protected_parameters[@]}"
+      [ "$status" -eq 4 ] || [ "$status" -eq 75 ] || status=1
+      return "$status"
+    fi
+  fi
+
+  cp_vm_run_command_wait || return $?
+  response="$CP_VM_RUN_COMMAND_RESOURCE"
+  state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
+    "unknown" | strings' <<<"$response")" || return 1
+  provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
+    "unknown" | strings' <<<"$response")" || return 1
+  [ "${provisioning,,}" != failed ] || state=failed
+  exit_code="$(jq -r '(.properties.instanceView.exitCode // .instanceView.exitCode // "unknown")
+    | tostring' <<<"$response")" || return 1
+  output="$(jq -r '.properties.instanceView.output // .instanceView.output // "" | strings' \
+    <<<"$response")" || return 1
+  error="$(jq -r '.properties.instanceView.error // .instanceView.error // "" | strings' \
+    <<<"$response")" || return 1
+  output="$(cp_vm_run_command_mask "$output" "${protected_parameters[@]}")"
+  error="$(cp_vm_run_command_mask "$error" "${protected_parameters[@]}")"
+  if [[ "${state,,}" != succeeded || "$exit_code" != 0 ]]; then
+    [ -n "$error" ] || error="$output"
+    if [ "${CP_VM_RUN_COMMAND_CAPTURE_DIAGNOSTIC:-false}" != true ]; then
+      cp_vm_run_command_failure "$error" "${protected_parameters[@]}"
+    fi
+    return 1
+  fi
+  printf -v message 'Enable succeeded: \n[stdout]\n%s\n\n[stderr]\n%s' "$output" "$error"
+  jq -cn --arg message "$message" \
+    '{value:[{code:"ProvisioningState/succeeded",message:$message}]}'
 }
 
 cp_wait() {
@@ -353,12 +1341,125 @@ cp_wait() {
   done
 }
 
+cp_is_resource_group_not_found() {
+  grep -Eiq 'ResourceGroupNotFound|resource[[:space:]]+group[^[:cntrl:]]*(not found|could not be found)' \
+    <<<"$1"
+}
+
+cp_stack_active_state() {
+  case "${1,,}" in
+    initializing|validating|waiting|deploying|creating|deleting|running|accepted|inprogress) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+cp_stack_settle_probe() {
+  local name="$1" resource_group="$2" baseline="${3-}" stack_json state deployment_id deployment operations
+  local resource_count operation_token
+  if ! stack_json="$(az stack group show --name "$name" --resource-group "$resource_group" \
+    -o json --only-show-errors 2>&1)"; then
+    if cp_is_resource_group_not_found "$stack_json"; then
+      printf 'ERROR: (ResourceGroupNotFound) Resource group %s was not found.\n' "$resource_group" >&2
+      return 2
+    fi
+    if cp_is_not_found "$stack_json"; then
+      CP_STACK_SETTLED_STATE=not-found
+      printf 'not-found\n'
+      [ "$baseline" != "not-found" ] || return 1
+      return 0
+    fi
+    printf 'Unable to read deployment stack state (code %s).\n' \
+      "$(cp_az_error_code "$stack_json")" >&2
+    printf '%s\n' "$stack_json" >&2
+    return 1
+  fi
+  state="$(jq -er '(.properties.provisioningState // .provisioningState // "unknown")
+    | ascii_downcase' <<<"$stack_json")" || return 1
+  resource_count="$(jq -er '(.properties.resources // .resources // []) | length' \
+    <<<"$stack_json")" || return 1
+  deployment_id="$(jq -r '.properties.deploymentId // .deploymentId // empty' \
+    <<<"$stack_json")" || return 1
+  if ! cp_stack_active_state "$state"; then
+    CP_STACK_SETTLED_STATE="$state"
+    printf '%s|%s\n' "$state" "$resource_count"
+    [ -z "$baseline" ] || {
+      [ "$baseline" != "id:$deployment_id" ] &&
+        [ "$baseline" != "id:$deployment_id|state:$state" ]
+    } || return 1
+    return 0
+  fi
+  deployment="${deployment_id##*/}"
+  operations='[]'
+  if [ -n "$deployment" ]; then
+    if ! operations="$(az deployment operation group list --resource-group "$resource_group" \
+      --name "$deployment" -o json --only-show-errors 2>&1)"; then
+      if cp_is_resource_group_not_found "$operations"; then
+        printf 'ERROR: (ResourceGroupNotFound) Resource group %s was not found.\n' "$resource_group" >&2
+        return 2
+      fi
+      if ! cp_is_not_found "$operations"; then
+        printf '%s\n' "$operations" >&2
+        return 1
+      fi
+      operations='[]'
+    fi
+  fi
+  if jq -e 'any(.[]?; ((.properties.provisioningState // .status // "") | ascii_downcase) as $state
+    | ["initializing", "validating", "waiting", "running", "accepted", "inprogress",
+       "deploying", "creating", "deleting"] | index($state) != null
+  )' <<<"$operations" >/dev/null 2>&1; then
+    CP_WAIT_ACTIVE=true
+  fi
+  operation_token="$(jq -c '[.[]? | [
+    (.properties.provisioningState // .status // ""),
+    (.properties.timestamp // .properties.startTime // ""),
+    (.properties.targetResource.id // "")
+  ]]' <<<"$operations")" || return 1
+  printf '%s|%s|%s\n' "$state" "$resource_count" "$operation_token"
+  return 1
+}
+
+cp_stack_settle() {
+  local name="$1" resource_group="$2" baseline="${3-}" state
+  CP_STACK_SETTLED_STATE=""
+  if [ -n "$baseline" ]; then
+    cp_wait_progress "deployment stack $name after submission" \
+      "${CP_STALL_SECONDS:-1200}" cp_stack_settle_probe "$name" "$resource_group" "$baseline"
+    return $?
+  fi
+  state="$(cp_stack_state "$name" "$resource_group")" || return $?
+  if cp_stack_active_state "$state"; then
+    cp_wait_progress "deployment stack $name in state $state" \
+      "${CP_STALL_SECONDS:-1200}" cp_stack_settle_probe "$name" "$resource_group"
+  else
+    return 0
+  fi
+}
+
+cp_stack_deployment_marker() {
+  local name="$1" resource_group="$2" result
+  if result="$(az stack group show --name "$name" --resource-group "$resource_group" \
+    --query deploymentId -o tsv --only-show-errors 2>&1)"; then
+    [ "$result" != None ] || result=""
+    printf 'id:%s\n' "$result"
+  elif cp_is_resource_group_not_found "$result"; then
+    printf 'Resource group %s was not found.\n' "$resource_group" >&2
+    return 1
+  elif cp_is_not_found "$result"; then
+    printf 'not-found\n'
+  else
+    printf 'Unable to read deployment stack deployment (code %s).\n' \
+      "$(cp_az_error_code "$result")" >&2
+    return 1
+  fi
+}
+
 cp_stack_up() {
   [ "$#" -ge 5 ] || { echo "cp_stack_up requires a name, group, template, parameters file and deny mode."; return 1; }
-  local name="$1" resource_group="$2" template="$3" parameters="$4" deny_mode="$5"
+  local name="$1" resource_group="$2" template="$3" parameter_file="$4" deny_mode="$5"
   shift 5
   cp_keep_signed_in
-  local generation layer
+  local generation layer marker status
   local -a excluded=() overrides=() tags args
   case "$name" in
     cp-platform) layer=platform ;;
@@ -371,6 +1472,14 @@ cp_stack_up() {
       return 1
       ;;
   esac
+  status=0
+  cp_stack_settle "$name" "$resource_group" || status=$?
+  if (( status != 0 )); then
+    if (( status != 75 )); then
+      cp_report_stack_failure "$name" "$resource_group" >&2
+    fi
+    return "$status"
+  fi
   while [ "$#" -gt 0 ]; do
     if [ "$1" = "--" ]; then
       shift
@@ -388,7 +1497,7 @@ cp_stack_up() {
   fi
   [ -z "${CP_CREATED_AT:-}" ] || tags+=("createdAt=$CP_CREATED_AT")
   args=(stack group create --name "$name" --resource-group "$resource_group"
-    --template-file "$template" --parameters "@$parameters"
+    --template-file "$template" --parameters "@$parameter_file"
     --action-on-unmanage deleteAll --deny-settings-mode "$deny_mode")
   if [ "${#excluded[@]}" -gt 0 ]; then
     # The CLI takes the excluded actions as one value separated by spaces.
@@ -397,21 +1506,80 @@ cp_stack_up() {
   # The stack JSON is not printed: callers read outputs with cp_stack_output, and the
   # result comment has a size limit that the failure diagnostics need.
   args+=(--tags "${tags[@]}" --yes --only-show-errors --output none)
-  [ "${CP_STACK_NO_WAIT:-false}" != true ] || args+=(--no-wait)
+  if [ "${CP_STACK_NO_WAIT:-false}" = true ]; then
+    marker="$(cp_stack_deployment_marker "$name" "$resource_group")" || return $?
+    args+=(--no-wait)
+  fi
   args+=("${overrides[@]}")
+  status=0
   if [ "${CP_STACK_EXTERNAL_RETRY:-false}" = true ]; then
-    CP_AZ_RETRY_NO_REPLAY=true CP_AZ_RETRY_TRANSIENT_EXIT=true az "${args[@]}"
+    CP_AZ_RETRY_NO_REPLAY=true CP_AZ_RETRY_TRANSIENT_EXIT=true az "${args[@]}" || status=$?
   else
-    az "${args[@]}"
+    az "${args[@]}" || status=$?
+  fi
+  if (( status != 0 )); then
+    if (( status != 75 )); then
+      cp_report_stack_failure "$name" "$resource_group" >&2
+    fi
+    return "$status"
+  fi
+  if [ "${CP_STACK_NO_WAIT:-false}" = true ]; then
+    status=0
+    cp_stack_settle "$name" "$resource_group" "$marker" || status=$?
+    if (( status != 0 )); then
+      if (( status != 75 )); then
+        cp_report_stack_failure "$name" "$resource_group" >&2
+      fi
+      return "$status"
+    fi
+    if [ "$CP_STACK_SETTLED_STATE" != succeeded ]; then
+      printf 'Deployment stack %s ended in state %s.\n' "$name" "$CP_STACK_SETTLED_STATE" >&2
+      cp_report_stack_failure "$name" "$resource_group" >&2
+      return 1
+    fi
   fi
 }
 
 cp_stack_down() {
-  local name="$1" resource_group="$2" state
+  local name="$1" resource_group="$2" state marker status=0
+  local -a args=(stack group delete --name "$name" --resource-group "$resource_group"
+    --action-on-unmanage deleteAll --yes --only-show-errors)
+  cp_stack_settle "$name" "$resource_group" || status=$?
+  if (( status != 0 )); then
+    if (( status != 75 )); then
+      cp_report_stack_failure "$name" "$resource_group" >&2
+    fi
+    return "$status"
+  fi
   state="$(cp_stack_state "$name" "$resource_group")" || return $?
   [[ "$state" != "not-found" ]] || return 0
-  az stack group delete --name "$name" --resource-group "$resource_group" \
-    --action-on-unmanage deleteAll --yes --only-show-errors
+  if [ "${CP_STACK_NO_WAIT:-false}" = true ]; then
+    marker="$(cp_stack_deployment_marker "$name" "$resource_group")" || return $?
+    marker="$marker|state:$state"
+    args+=(--no-wait)
+  fi
+  az "${args[@]}" || status=$?
+  if (( status != 0 )); then
+    if (( status != 75 )); then
+      cp_report_stack_failure "$name" "$resource_group" >&2
+    fi
+    return "$status"
+  fi
+  if [ "${CP_STACK_NO_WAIT:-false}" = true ]; then
+    status=0
+    cp_stack_settle "$name" "$resource_group" "$marker" || status=$?
+    if (( status != 0 )); then
+      if (( status != 75 )); then
+        cp_report_stack_failure "$name" "$resource_group" >&2
+      fi
+      return "$status"
+    fi
+    if [ "$CP_STACK_SETTLED_STATE" != not-found ]; then
+      printf 'Deployment stack %s ended in state %s.\n' "$name" "$CP_STACK_SETTLED_STATE" >&2
+      cp_report_stack_failure "$name" "$resource_group" >&2
+      return 1
+    fi
+  fi
 }
 
 cp_stack_output() {
@@ -428,6 +1596,10 @@ cp_stack_state() {
     state="${state:-unknown}"
     printf '%s\n' "${state,,}"
   elif cp_is_not_found "$state"; then
+    if cp_is_resource_group_not_found "$state"; then
+      printf 'Resource group %s was not found.\n' "$2" >&2
+      return 1
+    fi
     printf 'not-found\n'
   else
     printf 'Unable to read deployment stack state (code %s).\n' \
@@ -441,7 +1613,7 @@ cp_stack_state() {
 # and the start of the error message.
 cp_failed_operations() {
   local resource_group="$1" deployment="$2" depth="${3:-0}" messages="${4:-true}"
-  local operations nested_group nested_name
+  local operations nested_group nested_name row_type row_name row_status row_code row_message
   (( depth < 4 )) || return 0
   operations="$(az deployment operation group list --resource-group "$resource_group" \
     --name "$deployment" -o json --only-show-errors 2>/dev/null)" || return 0
@@ -453,8 +1625,16 @@ cp_failed_operations() {
       (.properties.statusMessage.error.code // "-" | tostring)] +
       (if $messages == "true" then
         [((.properties.statusMessage.error.message // "") | tostring
-          | gsub("[\t\r\n|`]"; " ") | .[0:240])]
-       else [] end) | @tsv' <<<"$operations" 2>/dev/null || true
+          | gsub("[\t\r\n|`]"; " "))]
+       else [] end) | @tsv' <<<"$operations" 2>/dev/null |
+    while IFS=$'\t' read -r row_type row_name row_status row_code row_message; do
+      if [ "$messages" = true ]; then
+        row_message="$(cp_wait_error_message "$row_message" | tr '|`' '  ')"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$row_type" "$row_name" "$row_status" "$row_code" "$row_message"
+      else
+        printf '%s\t%s\t%s\t%s\n' "$row_type" "$row_name" "$row_status" "$row_code"
+      fi
+    done || true
   while IFS=$'\t' read -r nested_group nested_name; do
     [ -n "$nested_name" ] || continue
     cp_failed_operations "$nested_group" "$nested_name" "$((depth + 1))" "$messages"
@@ -540,13 +1720,15 @@ cp_fail() {
 cp_release_read() (
   set -euo pipefail
   local version="${1:-}" kind="${2:-}" outputs registry client_id machine state response summary
+  local marker_output parsed platform_repository release_repository
   local started_machine=false status
-  [[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || {
+  cp_release_version_valid "$version" || {
     echo "Invalid release version." >&2
     return 1
   }
   [[ "$kind" == site || "$kind" == images ]] || return 1
   cp_init || return 1
+  cp_interrupt_init || return $?
   if [ "${CP_DEADLINE:-0}" -eq 0 ]; then
     cp_deadline 20
   fi
@@ -563,6 +1745,7 @@ cp_release_read() (
         status=1
       fi
     fi
+    cp_interrupt_cleanup
     exit "$status"
   }
   run_bounded() {
@@ -572,6 +1755,7 @@ cp_release_read() (
     cp_bounded "$@"
   }
   trap cleanup EXIT
+  trap 'cp_interrupt_request; exit 75' TERM INT
 
   outputs="$(run_bounded az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
     --query outputs --output json --only-show-errors 2>/dev/null)" || {
@@ -589,6 +1773,8 @@ cp_release_read() (
     echo "Required release platform outputs are invalid." >&2
     return 1
   }
+  platform_repository="oci://$registry/releases/platform"
+  release_repository="oci://$registry/releases/local-zone"
   state="$(run_bounded az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
     --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
     --output tsv --only-show-errors 2>/dev/null)" || {
@@ -614,7 +1800,7 @@ cp_release_read() (
   # A build machine that has just started can fail the first read (for example while its
   # managed identity endpoint is not ready yet), so a failed or invalid read is repeated up to
   # CP_RELEASE_READ_ATTEMPTS times, CP_RELEASE_READ_PAUSE seconds apart, within the deadline.
-  local root attempt=1 problem read_status
+  local root attempt=1 problem read_status remaining probe_shape=""
   local attempts="${CP_RELEASE_READ_ATTEMPTS:-3}" pause="${CP_RELEASE_READ_PAUSE:-30}"
   [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=3
   [[ "$pause" =~ ^[0-9]+$ ]] || pause=30
@@ -623,29 +1809,68 @@ cp_release_read() (
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   while :; do
     summary=""
-    if response="$(run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" \
-      --name "$machine" --command-id RunShellScript \
-      --scripts "@$root/scripts/build/read-summary.sh" \
-      --parameters "arg1=$registry" "arg2=$version" "arg3=$client_id" "arg4=$kind" \
-      --output json --only-show-errors 2>/dev/null)"; then
-      summary="$(jq -er '
+    probe_shape=""
+    remaining="$(cp_remaining)"
+    if (( remaining > 86400 )); then remaining=86400; fi
+    if (( remaining > 0 )) &&
+      response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$remaining" \
+        CP_VM_RUN_COMMAND_CAPTURE_DIAGNOSTIC=true cp_vm_run_command \
+        "$RG_PLATFORM" "$machine" "release-summary-$kind" \
+        "@$root/scripts/build/read-summary.sh" \
+        --parameters "arg1=$registry" "arg2=$version" "arg3=$client_id" "arg4=$kind" \
+        "arg5=$platform_repository" "arg6=$release_repository")"; then
+      marker_output="$(jq -er '
         .value | select(type == "array" and length == 1) | .[0] |
         select(.code == "ProvisioningState/succeeded") | .message | strings |
-        capture("^(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[^\\n]+)\\n\\n?\\[stderr\\]\\n$") | .out
-      ' <<<"$response" 2>/dev/null)" || summary=""
+        capture("(?s)^(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>.*)\\n\\n?\\[stderr\\]\\n$") | .out
+      ' <<<"$response" 2>/dev/null)" || marker_output=""
+      parsed="$(printf '%s\n' "$marker_output" |
+        cp_release_parse_markers "$kind" 2>/dev/null)" || parsed=""
+      if [ -n "$parsed" ]; then
+        summary="$(printf '%s\n' "$parsed" |
+          cp_release_summary_from_markers "$kind" "$registry" \
+            "$platform_repository" "$release_repository" 2>/dev/null)" || summary=""
+      else
+        summary=""
+      fi
       [ -z "$summary" ] || break
       problem="The build machine returned an invalid release summary."
     else
       read_status=$?
-      response=""
-      problem="The release summary could not be read on the build machine."
+      case "$response" in
+        "The run command response is not JSON." | \
+          "The run command response holds no status.")
+          probe_shape="$response"
+          response=""
+          problem="The build machine returned an invalid release summary."
+          ;;
+        *)
+          response=""
+          probe_shape=""
+          problem="The release summary could not be read on the build machine."
+          ;;
+      esac
+      (( remaining > 0 )) || read_status=75
+      if (( read_status == 75 )); then
+        if (( attempt > 1 )); then
+          echo "$problem" >&2
+          printf 'Release summary read attempts: %s.\n' "$attempt" >&2
+        fi
+        return 75
+      fi
       if (( read_status >= 128 )); then
-        attempts=$attempt
+        echo "$problem" >&2
+        if (( attempt > 1 )); then
+          printf 'Release summary read attempts: %s.\n' "$attempt" >&2
+        fi
+        return "$read_status"
       fi
     fi
     if (( attempt >= attempts )) || (( $(cp_remaining) <= pause )); then
       echo "$problem" >&2
-      if [ -n "$response" ]; then
+      if [ -n "$probe_shape" ]; then
+        printf '%s\n' "$probe_shape" >&2
+      elif [ -n "$response" ]; then
         cp_release_read_shape "$response" >&2
         cp_release_read_errors "$response" "$registry" >&2
       fi
@@ -655,7 +1880,7 @@ cp_release_read() (
       return 1
     fi
     attempt=$((attempt + 1))
-    sleep "$pause" || return 1
+    cp_sleep "$pause" || return $?
   done
   printf '%s\n' "$summary"
 )
@@ -739,6 +1964,10 @@ cp_bounded() {
   local remaining
   remaining="$(cp_remaining)"
   (( remaining > 0 )) || return 124
+  if (( ${CP_DEADLINE:-0} == 0 )); then
+    "$@"
+    return $?
+  fi
   if [ "${1:-}" = az ] && [ "${CP_AZ_RETRY:-false}" = true ] &&
     declare -F az >/dev/null; then
     shift

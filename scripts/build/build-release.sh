@@ -22,9 +22,17 @@ export PATH="$tool_dir/bin:$PATH"
 export AZURE_CLIENT_ID="$client_id"
 export HOME="${HOME:-/root}"
 
+release_version_valid() {
+  local value="$1"
+  [[ "$value" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,38}$ ]] || return 1
+  [[ ! "$value" =~ eyJ[A-Za-z0-9_-]{8,} ]] || return 1
+  [[ ! "$value" =~ [0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12} ]] || return 1
+  [[ ! "$value" =~ ([0-9]{1,3}\.){3}[0-9]{1,3} ]]
+}
+
 if [[ ! "$repository_url" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?$ ]] ||
   [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]] ||
-  [[ ! "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] ||
+  ! release_version_valid "$version" ||
   [[ ! "$registry" =~ ^[a-z0-9-]+\.azurecr\.io$ ]] ||
   [[ ! "$key_vault" =~ ^[A-Za-z0-9-]{3,24}$ ]] ||
   [[ ! "$release_key" =~ ^[A-Za-z0-9-]+$ ]] ||
@@ -663,20 +671,15 @@ publish_summary() {
   (cd "$work" && oras push "$registry/releases/summary:$version" \
     summary.json:application/json) >/dev/null 2>&1 || return 1
   receipt="$(jq -n -c \
-    --arg version "$version" --arg commit "$commit" \
-    --arg platformArtefact "$platform_digest" --arg releaseArtefact "$release_digest" \
-    --arg invalidReleaseArtefact "$invalid_release_digest" \
-    --arg admissionImageTag "$admission_image_tag" --arg admissionImageDigest "$admission_image_digest" \
-    --arg admissionPolicyTag "$admission_policy_tag" --arg admissionPolicyDigest "$admission_policy_digest" \
-    --argjson images "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | split("@")[-1]))' <"$images_file")" \
+    --arg version "$version" \
+    --arg admissionImageTag "$admission_image_tag" \
+    --arg admissionPolicyTag "$admission_policy_tag" \
+    --argjson images "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = null)' <"$images_file")" \
     --argjson scan "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | fromjson | [.CRITICAL,.HIGH,.MEDIUM,.LOW,.UNKNOWN]))' <"$scans_file")" \
-    '{version:$version,commit:$commit,images:$images,scan:$scan,
-      platformArtefact:$platformArtefact,releaseArtefact:$releaseArtefact,
+    '{version:$version,images:$images,scan:$scan,
       admissionProbeArtefacts:{
-        image:{tag:$admissionImageTag,digest:$admissionImageDigest},
-        policy:{tag:$admissionPolicyTag,digest:$admissionPolicyDigest}}}')" || return 1
-  receipt="$(jq -c --arg invalidReleaseArtefact "$invalid_release_digest" \
-    '. + {invalidReleaseArtefact:$invalidReleaseArtefact}' <<<"$receipt")" || return 1
+        image:{tag:$admissionImageTag},
+        policy:{tag:$admissionPolicyTag}}}')" || return 1
   printf '%s\n' "$receipt"
 }
 
@@ -699,3 +702,12 @@ if ! publish_summary >"$work/step.log" 2>&1; then
   exit 1
 fi
 cat "$work/step.log"
+jq -r '
+  (.images | to_entries[] | "BUILD_DIGEST images/\(.key)=\(.value)"),
+  "BUILD_DIGEST platform=\(.platformArtefact.digest)",
+  "BUILD_DIGEST release=\(.releaseArtefact.digest)",
+  "BUILD_DIGEST invalid-release=\(.invalidReleaseArtefact.digest)",
+  "BUILD_DIGEST admission-image=\(.admissionProbeArtefacts.image.digest)",
+  "BUILD_DIGEST admission-policy=\(.admissionProbeArtefacts.policy.digest)",
+  "BUILD_COMMIT \(.commit[0:12])"
+' "$work/summary.json"

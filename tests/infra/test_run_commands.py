@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import subprocess  # noqa: S404
+import time
 from pathlib import Path
 
 import pytest
@@ -168,9 +169,7 @@ echo "result $1 11111111-2222-3333-4444-555555555555"
         assert (state / f"{step}.cleanup").read_text().strip() == (
             "false" if step == "site-up" else "unset"
         )
-        assert (state / f"{step}.budget").read_text().strip() == (
-            "4200" if step == "site-up" else "unset"
-        )
+        assert (state / f"{step}.budget").read_text().strip() == "unset"
     runs = {line.split(":")[1] for line in (state / "order").read_text().splitlines()}
     assert len(runs) == 1
     assert "| Step | Result | Minutes |" in result.stdout
@@ -178,13 +177,31 @@ echo "result $1 11111111-2222-3333-4444-555555555555"
     assert_private(result)
 
 
-@pytest.mark.parametrize(("deployment_seconds", "test_limit"), [(0, 1800), (4200, 900)])
+def test_tier_a_run_reuses_supplied_run(
+    commands: tuple[dict[str, str], Path],
+) -> None:
+    env, state = commands
+    fake = Path(env["CP_COMMAND_DIR"])
+    (fake / "site-up.sh").write_text(
+        'mkdir -p "$STATE/sites/$1"\necho "$1" >> "$STATE/deployments"\n'
+    )
+    for step in ("tier-a-test", "site-down"):
+        (fake / f"{step}.sh").write_text('echo "$1" >> "$STATE/steps"\n')
+    for _ in range(2):
+        result = run("tier-a-run", env | {"CP_RUN_ID": "r123abc"})
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert (state / "deployments").read_text().splitlines() == ["r123abc", "r123abc"]
+    assert [path.name for path in (state / "sites").iterdir()] == ["r123abc"]
+    assert (state / "steps").read_text().splitlines() == ["r123abc"] * 4
+
+
+@pytest.mark.parametrize(("deployment_seconds", "test_limit"), [(0, 5100), (4100, 1000)])
 def test_tier_a_run_budgets_keep_the_removal_reserve(
     commands: tuple[dict[str, str], Path], deployment_seconds: int, test_limit: int
 ) -> None:
     env, _ = commands
     script = (COMMANDS / "tier-a-run.sh").read_text()
-    main = script.split("main() {", 1)[1].split("\nexec > ", 1)[0]
+    main = script.split("main() {", 1)[1].split("\nexec 3>&1", 1)[0]
     harness = f"""
 source "{COMMANDS / "lib.sh"}"
 unset SECONDS
@@ -200,7 +217,7 @@ echo "deadline:$CP_DEADLINE"
 """
     result = subprocess.run(  # noqa: S603
         ["/bin/bash", "-c", harness],
-        env=env,
+        env=env | {"CP_MAX_MINUTES": "110", "CP_MAX_END_EPOCH": ""},
         capture_output=True,
         text=True,
         check=True,
@@ -208,7 +225,7 @@ echo "deadline:$CP_DEADLINE"
     )
     limits = dict(line.split(":") for line in result.stdout.splitlines())
     assert int(limits["deadline"]) == 6600
-    assert int(limits["site-up"]) == 4200
+    assert int(limits["site-up"]) == 5100
     assert int(limits["tier-a-test"]) == test_limit
     assert int(limits["site-down"]) - test_limit >= 1500
 
@@ -225,19 +242,107 @@ def test_tier_a_run_passes_effective_site_up_limit(
     harness = f"""
 source "{COMMANDS / "lib.sh"}"
 run_step() {{{run_step}
-cp_remaining() {{ echo 42; }}
+step_grace=120
 declare -A results minutes
-run_step site-up 4200 run version
+run_step site-up 320 run version
 """
     subprocess.run(  # noqa: S603
         ["/bin/bash", "-c", harness],
-        env=env,
+        env=env | {"CP_MAX_MINUTES": "110"},
         capture_output=True,
         text=True,
         check=True,
         timeout=10,
     )
-    assert (state / "effective-budget").read_text().strip() == "42"
+    assert (state / "effective-budget").read_text().strip() == "200"
+
+
+def test_tier_a_run_passes_test_budget_and_keeps_configuration(
+    commands: tuple[dict[str, str], Path],
+) -> None:
+    env, state = commands
+    (Path(env["CP_COMMAND_DIR"]) / "tier-a-test.sh").write_text(
+        'echo "$CP_TIER_A_TEST_BUDGET_SECONDS:$TIER_A_TEST_KEEP_CONFIGURATION" '
+        '> "$STATE/effective-budget"\n'
+    )
+    script = (COMMANDS / "tier-a-run.sh").read_text()
+    run_step = script.split("run_step() {", 1)[1].split("\nfinish()", 1)[0]
+    harness = f"""
+source "{COMMANDS / "lib.sh"}"
+run_step() {{{run_step}
+step_grace=120
+declare -A results minutes
+run_step tier-a-test 1000 run
+"""
+    subprocess.run(  # noqa: S603
+        ["/bin/bash", "-c", harness],
+        env=env | {"CP_MAX_MINUTES": "110"},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    assert (state / "effective-budget").read_text().strip() == "880:true"
+
+
+def test_tier_a_run_skips_step_with_insufficient_budget(
+    commands: tuple[dict[str, str], Path],
+) -> None:
+    env, state = commands
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(ROOT / "scripts/azure-ops.sh"), "/azure tier-a-run 0123456-42"],
+        env=env
+        | {
+            "CP_RUN_ID": "r123abc",
+            "CP_MAX_MINUTES": "2",
+            "CP_MAX_END_EPOCH": "",
+            "CP_TIER_A_TEARDOWN_RESERVE_SECONDS": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 75
+    assert not (state / "run").exists()
+    assert "Remove this run with: site-down r123abc" in result.stdout
+    assert (
+        "RESULT command=tier-a-run status=incomplete exit=75 "
+        'resume="CP_RUN_ID=r123abc tier-a-run 0123456-42"' in result.stdout
+    )
+
+
+def test_tier_a_run_skips_cleanup_below_reserve(commands: tuple[dict[str, str], Path]) -> None:
+    env, _ = commands
+    script = (COMMANDS / "tier-a-run.sh").read_text()
+    main = script.split("main() {", 1)[1].split("\nexec 3>&1", 1)[0]
+    finish = script.split("finish() {", 1)[1].split("\nmain()", 1)[0]
+    harness = f"""
+source "{COMMANDS / "lib.sh"}"
+unset SECONDS
+SECONDS=0
+exec 3>&1
+finish() {{{finish}
+main() {{{main}
+run_step() {{
+  echo "step:$1"
+  if [ "$1" = site-up ]; then SECONDS=$((SECONDS + 4100)); fi
+  if [ "$1" = tier-a-test ]; then SECONDS=$((SECONDS + 1100)); fi
+}}
+main 0123456-42
+"""
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", "-c", harness],
+        env=env | {"CP_MAX_MINUTES": "110", "CP_MAX_END_EPOCH": "", "CP_RUN_ID": "r123abc"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 75
+    assert "step:site-up" in result.stdout and "step:tier-a-test" in result.stdout
+    assert "step:site-down" not in result.stdout
+    assert "Remove this run with: site-down r123abc" in result.stdout
 
 
 def test_tier_a_run_preserves_sanitised_output_after_step_timeout(
@@ -252,21 +357,24 @@ def test_tier_a_run_preserves_sanitised_output_after_step_timeout(
     )
     (fake / "site-down.sh").write_text('touch "$STATE/down"\n')
     wrapper = Path(env["PATH"].split(":")[0]) / "timeout"
-    wrapper.write_text('#!/bin/bash\nshift 2\nexec /usr/bin/timeout --kill-after=1 1 "$@"\n')
+    wrapper.write_text('#!/bin/bash\nshift 3\nexec /usr/bin/timeout --kill-after=1 1 "$@"\n')
     wrapper.chmod(0o755)
 
     result = run("tier-a-run", env)
 
-    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.returncode == 75, result.stdout + result.stderr
     assert "deployment phase <id>" in result.stdout
     assert "| site-up | failed |" in result.stdout
     assert "| tier-a-test | skipped |" in result.stdout
-    assert "| site-down | passed |" in result.stdout
-    assert (state / "down").exists()
-    assert_private(result)
+    assert "| site-down | skipped |" in result.stdout
+    assert not (state / "down").exists()
+    stdout = re.sub(r"Remove this run with: site-down r[0-9a-f]{6}\n", "", result.stdout)
+    assert_private(
+        subprocess.CompletedProcess(result.args, result.returncode, stdout, result.stderr)
+    )
 
 
-def test_tier_a_run_removes_run_after_term(commands: tuple[dict[str, str], Path]) -> None:
+def test_tier_a_run_leaves_run_after_term(commands: tuple[dict[str, str], Path]) -> None:
     env, state = commands
     ready = state / "ready-pipe"
     block = state / "block-pipe"
@@ -280,7 +388,7 @@ def test_tier_a_run_removes_run_after_term(commands: tuple[dict[str, str], Path]
     (fake / "site-down.sh").write_text('echo "$1" > "$STATE/down"\n')
     with subprocess.Popen(  # noqa: S603
         ["/bin/bash", str(COMMANDS / "tier-a-run.sh"), "0123456-42"],
-        env=env,
+        env=env | {"CP_RUN_ID": "r123abc", "CP_TIER_A_STEP_GRACE_SECONDS": "1"},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -289,11 +397,74 @@ def test_tier_a_run_removes_run_after_term(commands: tuple[dict[str, str], Path]
             assert pipe.readline().strip() == "ready"
         process.send_signal(signal.SIGTERM)
         stdout, stderr = process.communicate(timeout=10)
-        assert process.returncode == 1, stdout + stderr
-    assert (state / "down").read_text() == (state / "run").read_text()
+        assert process.returncode == 75, stdout + stderr
+    assert not (state / "down").exists()
+    assert "Remove this run with: site-down r123abc" in stdout
     assert "| site-up | failed |" in stdout
-    assert "| site-down | passed |" in stdout
-    assert_private(subprocess.CompletedProcess([], 1, stdout, stderr))
+    assert "| site-down | skipped |" in stdout
+
+
+@pytest.mark.parametrize("ignore_term", [False, True])
+def test_dispatcher_stops_tier_a_step(
+    commands: tuple[dict[str, str], Path], ignore_term: bool
+) -> None:
+    env, state = commands
+    fake = Path(env["CP_COMMAND_DIR"])
+    handler = "''" if ignore_term else "': > \"$STATE/handled\"; exit 0'"
+    (fake / "site-up.sh").write_text(
+        f"trap {handler} TERM\n"
+        'mkfifo "$STATE/fifo"\nexec 3<>"$STATE/fifo"\n'
+        'echo $$ > "$STATE/step-pid"\n: > "$STATE/ready"\n'
+        "while :; do read -r -t 0.1 -u 3 _ || :; done\n"
+    )
+    (fake / "site-down.sh").write_text('touch "$STATE/down"\n')
+    with subprocess.Popen(  # noqa: S603
+        ["/bin/bash", str(ROOT / "scripts/azure-ops.sh"), "/azure tier-a-run 0123456-42"],
+        env=env
+        | {
+            "CP_RUN_ID": "r123abc",
+            "CP_TIER_A_STEP_GRACE_SECONDS": "10" if not ignore_term else "1",
+            "CP_STOP_GRACE_SECONDS": "20" if not ignore_term else "5",
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    ) as process:
+        deadline = time.monotonic() + 10
+        while not (state / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert (state / "ready").exists()
+        pid = int((state / "step-pid").read_text())
+        started = time.monotonic()
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=30 if not ignore_term else 10)
+        assert process.returncode == 75, stdout + stderr
+    process_stat = Path("/proc") / str(pid) / "stat"
+    if not ignore_term:
+        if process_stat.exists():
+            assert process_stat.read_text().split()[2] == "Z", (
+                "tier-a-run returned before its step process ended"
+            )
+        assert (state / "handled").exists(), (
+            f"step was killed before its TERM trap ran\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        )
+    else:
+        deadline = time.monotonic() + 2
+        while process_stat.exists() and process_stat.read_text().split()[2] != "Z":
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        assert not (state / "handled").exists()
+    assert not (state / "down").exists()
+    assert "Remove this run with: site-down r123abc" in stdout
+    assert [line for line in stdout.splitlines() if line.startswith("RESULT ")] == [
+        "RESULT command=tier-a-run status=incomplete exit=75 "
+        'resume="CP_RUN_ID=r123abc tier-a-run 0123456-42"'
+    ]
+    if ignore_term:
+        assert time.monotonic() - started >= 0.8
+        assert not process_stat.exists() or process_stat.read_text().split()[2] == "Z"
 
 
 def test_cancel_check_sweeps_after_term(commands: tuple[dict[str, str], Path]) -> None:
@@ -329,14 +500,14 @@ def test_run_commands_reject_bad_version_without_starting_children(
 ) -> None:
     env, state = commands
     result = subprocess.run(  # noqa: S603
-        ["/bin/bash", str(COMMANDS / f"{name}.sh"), "invalid"],
+        ["/bin/bash", str(COMMANDS / f"{name}.sh"), "invalid/version"],
         env=env,
         capture_output=True,
         text=True,
         check=False,
         timeout=10,
     )
-    assert result.returncode == 1
+    assert result.returncode == 3
     assert not (state / "calls").exists()
     assert not (state / "run").exists()
     assert_private(result)
@@ -363,7 +534,7 @@ def test_signal_before_child_process_group_exists_does_not_block_cleanup(
     (Path(env["CP_COMMAND_DIR"]) / "site-down.sh").write_text('touch "$STATE/down"\n')
     with subprocess.Popen(  # noqa: S603
         ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42"],
-        env=env,
+        env=env | {"CP_TIER_A_STEP_GRACE_SECONDS": "1"},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -372,8 +543,12 @@ def test_signal_before_child_process_group_exists_does_not_block_cleanup(
             assert pipe.readline().strip() == "ready"
         process.send_signal(signal.SIGTERM)
         stdout, stderr = process.communicate(timeout=10)
-        assert process.returncode == 1, stdout + stderr
+        assert process.returncode == (75 if name == "tier-a-run" else 1), stdout + stderr
     child = Path("/proc") / (state / "pending").read_text().strip() / "stat"
     assert not child.exists() or child.read_text().split()[2] == "Z"
-    assert (state / ("sweeping" if name == "cancel-check" else "down")).exists()
+    assert (state / ("sweeping" if name == "cancel-check" else "down")).exists() == (
+        name == "cancel-check"
+    )
+    if name == "tier-a-run":
+        stdout = re.sub(r"Remove this run with: site-down r[0-9a-f]{6}\n", "", stdout)
     assert_private(subprocess.CompletedProcess([], 1, stdout, stderr))

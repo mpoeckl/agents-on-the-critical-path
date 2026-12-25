@@ -116,7 +116,6 @@ def test_setup_reports_provider_query_timeout(tmp_path: Path) -> None:
     provider = source.split("provider_state_before_deadline() {", 1)[1].split("\ninspect() {", 1)[0]
     setup = source.split("setup() {", 1)[1].split("\nsoft_deleted() {", 1)[0]
     source = "provider_state_before_deadline() {" + provider + "\nsetup() {" + setup
-    source = source.replace("deadline=$((SECONDS + 900))", "deadline=$((SECONDS + 2))")
     result = subprocess.run(
         [
             "bash",
@@ -133,6 +132,7 @@ def test_setup_reports_provider_query_timeout(tmp_path: Path) -> None:
             **os.environ,
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "MARKER": str(tmp_path / "called"),
+            "CP_AZ_CALL_TIMEOUT": "2",
         },
         cwd=ROOT,
         timeout=60,
@@ -140,6 +140,59 @@ def test_setup_reports_provider_query_timeout(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert "Provider registration timed out or could not be read" in result.stderr
     assert "Example" in result.stderr
+
+
+def test_provider_wait_continues_when_pending_set_shrinks() -> None:
+    source = SCRIPT.read_text(encoding="utf-8").split("wait_for_providers() {", 1)[1]
+    source = "wait_for_providers() {" + source.split("\ninspect() {", 1)[0]
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "set -euo pipefail\n"
+            + source
+            + "\nproviders=(One Two Three)\n"
+            + "provider_state_before_deadline() { "
+            + 'state=Registering; if (( SECONDS >= 600 )) && [ "$1" = One ]; then '
+            + "state=Registered; fi; "
+            + 'if (( SECONDS >= 1200 )) && [ "$1" = Two ]; then '
+            + "state=Registered; fi; "
+            + "if (( SECONDS >= 1800 )); then state=Registered; fi; }\n"
+            + "sleep() { SECONDS=$((SECONDS + 600)); }\n"
+            + "SECONDS=0\nwait_for_providers\n",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        cwd=ROOT,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Three" in result.stdout
+
+
+def test_provider_wait_reports_stalled_pending_providers() -> None:
+    source = SCRIPT.read_text(encoding="utf-8").split("wait_for_providers() {", 1)[1]
+    source = "wait_for_providers() {" + source.split("\ninspect() {", 1)[0]
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "set -euo pipefail\n"
+            + source
+            + "\nproviders=(Example)\nCP_STALL_SECONDS=1200\n"
+            + "provider_state_before_deadline() { state=Registering; }\n"
+            + "sleep() { SECONDS=$((SECONDS + 600)); }\n"
+            + "SECONDS=0\nwait_for_providers\n",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        cwd=ROOT,
+        timeout=10,
+    )
+    assert result.returncode == 4
+    assert "stalled: Example" in result.stderr
 
 
 @pytest.fixture
@@ -576,7 +629,10 @@ def test_pipeline_setup_check_runs_real_inspection_without_github(
         timeout=30,
     )
     assert result.returncode == 0, _output(result)
-    assert result.stdout.splitlines()[-1] == "Result: gaps"
+    assert result.stdout.splitlines()[-2:] == [
+        "Result: gaps",
+        "RESULT command=setup-check status=ok exit=0",
+    ]
     assert "| Provisioned item | Status |" in result.stdout
     assert "| Capability | Needed | Available | Result |" in result.stdout
     assert not _mutations(_calls(env, "az"))

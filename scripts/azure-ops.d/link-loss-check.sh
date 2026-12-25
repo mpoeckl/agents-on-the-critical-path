@@ -35,6 +35,7 @@ NODE_OUTPUT=""
 CALL_OUTPUT=""
 CALL_RELEASE=false
 CALL_TIER_A=false
+CALL_INTERRUPT_DIR=""
 PROBE_OUTPUT=""
 FLOW_DEADLINE=0
 CLEANUP_MODE=false
@@ -104,7 +105,7 @@ capture_descendants() {
   done
 }
 
-signal_leaves() {
+capture_leaves() {
   local pid="$1" child children stat IFS=$' \t\n'
   children="$(ps -o pid= --ppid "$pid" || true)"
   if [ -z "$children" ]; then
@@ -113,13 +114,26 @@ signal_leaves() {
       set -- $stat
       LEAVES+=("$pid:${20}")
     fi
-    kill -TERM "$pid" 2>/dev/null || true
   else
-    for child in $children; do signal_leaves "$child"; done
+    for child in $children; do capture_leaves "$child"; done
   fi
 }
 
 kill_recorded() {
+  local signal="$1" entry pid started stat IFS=$' \t\n'
+  shift
+  for entry in "$@"; do
+    pid="${entry%%:*}"
+    started="${entry#*:}"
+    if { read -r stat <"/proc/$pid/stat"; } 2>/dev/null; then
+      stat="${stat##*) }"
+      set -- $stat
+      [ "${20:-}" != "$started" ] || kill "-$signal" "$pid" 2>/dev/null || true
+    fi
+  done
+}
+
+recorded_alive() {
   local entry pid started stat IFS=$' \t\n'
   for entry in "$@"; do
     pid="${entry%%:*}"
@@ -127,9 +141,10 @@ kill_recorded() {
     if { read -r stat <"/proc/$pid/stat"; } 2>/dev/null; then
       stat="${stat##*) }"
       set -- $stat
-      [ "${20:-}" != "$started" ] || kill -KILL "$pid" 2>/dev/null || true
+      if [ "${20:-}" = "$started" ] && [ "${1:-}" != Z ]; then return 0; fi
     fi
   done
+  return 1
 }
 
 stop_call() {
@@ -138,14 +153,18 @@ stop_call() {
   if [ -z "$NODE_PID" ]; then
     if [ -n "$NODE_OUTPUT_FILE" ]; then rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; fi
     if [ -n "$NODE_ERROR_FILE" ]; then rm -f -- "$NODE_ERROR_FILE"; NODE_ERROR_FILE=""; fi
+    if [ -n "$CALL_INTERRUPT_DIR" ]; then rm -rf -- "$CALL_INTERRUPT_DIR"; CALL_INTERRUPT_DIR=""; fi
     return 0
   fi
   capture_descendants "$NODE_PID"
   if [ "$CALL_RELEASE" = true ]; then
     # Let the release helper unwind and deallocate a machine it started.
-    for child in $(ps -o pid= --ppid "$NODE_PID"); do signal_leaves "$child"; done
+    for child in $(ps -o pid= --ppid "$NODE_PID"); do capture_leaves "$child"; done
+    CP_INTERRUPT_FILE="$CALL_INTERRUPT_DIR/interrupted" cp_interrupt_request
+    kill -TERM "$NODE_PID" 2>/dev/null || true
+    kill_recorded TERM "${LEAVES[@]}"
     sleep 1
-    kill_recorded "${LEAVES[@]}"
+    kill_recorded KILL "${LEAVES[@]}"
   else
     for entry in "${DESCENDANTS[@]}"; do
       kill -TERM "${entry%%:*}" 2>/dev/null || true
@@ -163,18 +182,21 @@ stop_call() {
       deadline=$((SECONDS + 5))
     fi
     # Waiting for the group would also wait for detached, uncooperative children.
-    while (( SECONDS < deadline )) && kill -0 "$NODE_PID" 2>/dev/null; do
+    while (( SECONDS < deadline )) &&
+      { kill -0 "$NODE_PID" 2>/dev/null ||
+        { [ "$CALL_RELEASE" = true ] && recorded_alive "${DESCENDANTS[@]}"; }; }; do
       sleep 0.1
     done
   fi
   capture_descendants "$NODE_PID"
   # The job may have exited while descendants still occupy its process group.
   kill -KILL -- "-$NODE_PID" 2>/dev/null || true
-  kill_recorded "${DESCENDANTS[@]}"
+  kill_recorded KILL "${DESCENDANTS[@]}"
   wait "$NODE_PID" 2>/dev/null || true
   NODE_PID=""
   if [ -n "$NODE_OUTPUT_FILE" ]; then rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; fi
   if [ -n "$NODE_ERROR_FILE" ]; then rm -f -- "$NODE_ERROR_FILE"; NODE_ERROR_FILE=""; fi
+  if [ -n "$CALL_INTERRUPT_DIR" ]; then rm -rf -- "$CALL_INTERRUPT_DIR"; CALL_INTERRUPT_DIR=""; fi
   CALL_RELEASE=false
   CALL_TIER_A=false
 }
@@ -190,8 +212,20 @@ bounded_call() {
   if (( deadline <= SECONDS )); then CALL_ERROR="CLI-124"; return 124; fi
   NODE_OUTPUT_FILE="$(mktemp)" || return 1
   NODE_ERROR_FILE="$(mktemp)" || { rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; return 1; }
+  if [ "$CALL_RELEASE" = true ]; then
+    CALL_INTERRUPT_DIR="$(mktemp -d)" || {
+      rm -f -- "$NODE_OUTPUT_FILE" "$NODE_ERROR_FILE"
+      NODE_OUTPUT_FILE=""
+      NODE_ERROR_FILE=""
+      return 1
+    }
+  fi
   set -m
-  ( CP_AZ_TIMEOUT=$((deadline - SECONDS)); export CP_AZ_TIMEOUT; "$@" ) \
+  ( CP_AZ_TIMEOUT=$((deadline - SECONDS)); export CP_AZ_TIMEOUT
+    if [ "$CALL_RELEASE" = true ]; then
+      CP_INTERRUPT_FILE="$CALL_INTERRUPT_DIR/interrupted"; export CP_INTERRUPT_FILE
+    fi
+    "$@" ) \
     >"$NODE_OUTPUT_FILE" 2>"$NODE_ERROR_FILE" &
   pid=$!
   NODE_PID=$pid
@@ -217,6 +251,7 @@ bounded_call() {
     return 124
   fi
   NODE_PID=""
+  if [ -n "$CALL_INTERRUPT_DIR" ]; then rm -rf -- "$CALL_INTERRUPT_DIR"; CALL_INTERRUPT_DIR=""; fi
   CALL_RELEASE=false
   CALL_TIER_A=false
   response="$(cat "$NODE_OUTPUT_FILE"; printf '.')"
@@ -278,10 +313,9 @@ bounded_sleep() {
 # `set -o pipefail`, so every script starts with the bash interpreter line.
 node_script() {
   local result
-  bounded_call "$NODE_TIMEOUT" az vm run-command invoke --resource-group "$RG_SITE" \
-    --name "$(site_node_name)" --command-id RunShellScript \
-    --scripts "$(printf '#!/usr/bin/env bash\n%s' "$1")" \
-    --output json --only-show-errors 2>/dev/null || return $?
+  CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$NODE_TIMEOUT" bounded_call "$NODE_TIMEOUT" cp_vm_run_command \
+    "$RG_SITE" "$(site_node_name)" link-loss-check \
+    "$(printf '#!/usr/bin/env bash\n%s' "$1")" || return $?
   result="$(jq -er '.value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
     capture("(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out' \
@@ -338,7 +372,7 @@ check_cloud_images() {
     return $?
   version="$NODE_OUTPUT"
   checkpoint "release version"
-  [[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || return 1
+  cp_release_version_valid "$version" || return 1
   checkpoint "release images"
   CALL_RELEASE=true
   bounded_call 1200 cp_release_images "$version" || return $?
@@ -504,13 +538,17 @@ phase_wait() {
        (.lines | type == "array")' <<<"$result" >/dev/null || return 1
     while IFS= read -r line; do
       [ -n "$line" ] || continue
-      if [ "$(jq -r '.step' <<<"$line")" = decision ]; then
+      if [ "$phase" = resume ] && [ "$(jq -r '.step' <<<"$line")" = decision ] &&
+        [ "$(jq -r '.outcome' <<<"$line")" = passed ]; then
         local candidate
-        candidate="$(jq -r '.decisionId // empty' <<<"$line")"
-        [ -z "$candidate" ] || DECISION_ID="$candidate"
+        candidate="$(jq -r '.decisionId // empty | strings' <<<"$line")"
+        cp_generated_id_ok "$candidate" || { echo "Invalid decisionId." >&2; return 1; }
+        DECISION_ID="$candidate"
       fi
-      if [ "$(jq -r '.step' <<<"$line")" = received ]; then
-        CORRELATION_ID="$(jq -er '.correlationId' <<<"$line")" || return 1
+      if [ "$(jq -r '.step' <<<"$line")" = received ] &&
+        [ "$(jq -r '.outcome' <<<"$line")" = passed ]; then
+        CORRELATION_ID="$(jq -r '.correlationId // empty | strings' <<<"$line")"
+        cp_generated_id_ok "$CORRELATION_ID" || { echo "Invalid correlationId." >&2; return 1; }
       fi
     done < <(jq -c '.lines[]' <<<"$result")
     if [ "$phase" = resume ] && [ "$CURRENT_STEP" = "proposal during the fault" ] &&
@@ -822,6 +860,7 @@ cleanup() {
   [ -z "$RUN_ID" ] || echo "Run: $RUN_ID"
   if (( original_status >= 128 )); then status=$original_status; fi
   [ -z "$CLEANUP_PARAMETER_DIR" ] || rm -rf -- "$CLEANUP_PARAMETER_DIR"
+  cp_interrupt_cleanup
   exit "$status"
 }
 
@@ -909,7 +948,7 @@ partner_vault_preflight() {
 }
 
 partner_submit() {
-  local secret assignment assignment_name body response
+  local secret assignment assignment_name body response message_id
   for secret in partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls; do
     checkpoint "partner role name"
     assignment_name="$(python3 -c 'from uuid import uuid4; print(uuid4())')" || return 1
@@ -937,8 +976,9 @@ partner_submit() {
     return $?
   response="$NODE_OUTPUT"
   checkpoint "partner message response"
-  jq -e '.httpStatus == 202 and (.messageId | type == "string") and
-    (.status | type == "string")' <<<"$response" >/dev/null || return 1
+  jq -e '.httpStatus == 202 and (.status | type == "string")' <<<"$response" >/dev/null || return 1
+  message_id="$(jq -r '.messageId // empty | strings' <<<"$response")"
+  cp_generated_id_ok "$message_id" || { echo "Invalid messageId." >&2; return 1; }
   checkpoint "partner role removal"
   remove_roles || return $?
   ROLE_ASSIGNMENT_IDS=()
@@ -1035,7 +1075,7 @@ main() {
   }
   cp_init
   cp_deadline 110
-  FLOW_DEADLINE=$((CP_DEADLINE - 1800))
+  FLOW_DEADLINE=$((SECONDS + $(cp_remaining) - 1800))
   trap cleanup EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT

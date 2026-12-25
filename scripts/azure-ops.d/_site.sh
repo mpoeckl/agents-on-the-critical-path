@@ -11,6 +11,13 @@ SITE_CUSTOM_DATA=""
 SITE_CREDENTIALS=""
 CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
 
+site_profile_valid() {
+  case "${1:-}" in
+    lean|gpu|fidelity) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 site_json_value() {
   jq -er 'if type == "string" then select(length > 0) else tostring end' <<<"$1"
 }
@@ -263,10 +270,8 @@ site_prepare() {
   local run="$1"
   CP_RUN_ID="$run"
   CP_SITE_PROFILE="${CP_SITE_PROFILE:-${SITE_WHATIF_PROFILE:-lean}}"
-  case "$CP_SITE_PROFILE" in
-    lean|gpu|fidelity) ;;
-    *) echo "Site profile must be lean, gpu or fidelity."; return 1 ;;
-  esac
+  site_profile_valid "$CP_SITE_PROFILE" ||
+    { echo "Site profile must be lean, gpu or fidelity."; return 1; }
   CP_CREATED_AT="${CP_CREATED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
   CP_IDENTITY_MODE="${CP_IDENTITY_MODE:-workload-identity}"
   case "$CP_IDENTITY_MODE" in
@@ -645,10 +650,11 @@ site_monitoring_state() {
 # Prints the output of a fixed diagnostic script that Run Command runs on a site node. The
 # scripts print container states, Warning event reasons and masked error lines only.
 site_node_script() {
-  local vm_name="$1" script="$2" limit="${3:-300}" response
-  response="$(timeout "$limit" az vm run-command invoke --resource-group "$RG_SITE" --name "$vm_name" \
-    --command-id RunShellScript --scripts "@$script" \
-    --output json --only-show-errors 2>/dev/null)" || return 1
+  local vm_name="$1" script="$2" limit="${3:-300}" response operation
+  operation="$(basename "$script" .sh)"
+  operation="${operation#_site-node-}"
+  response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$limit" cp_vm_run_command \
+    "$RG_SITE" "$vm_name" "site-node-$operation" "@$script")" || return $?
   jq -er '.value | select(type == "array" and length > 0) | .[0].message | strings
     | capture("\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out' <<<"$response"
 }

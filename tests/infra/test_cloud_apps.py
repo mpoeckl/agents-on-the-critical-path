@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess  # noqa: S404
 from pathlib import Path
 
@@ -493,6 +494,51 @@ def _release_stub(tmp_path: Path, env: dict[str, str]) -> None:
     env["BASH_ENV"] = str(stub)
 
 
+def test_provisioning_stream_reads_logs_without_timeout(tmp_path: Path) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for command in ("date", "rm"):
+        executable = shutil.which(command)
+        assert executable is not None
+        (tools / command).symlink_to(executable)
+    az = tools / "az"
+    az.write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$*" >"$AZ_STREAM_ARGUMENTS"\n'
+        "printf 'database: present\\nmigrations: 3 applied\\n' >\"$AZ_STREAM_CAPTURE\"\n",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    env = os.environ | {
+        "PATH": str(tools),
+        "AZ_STREAM_ARGUMENTS": str(tmp_path / "arguments"),
+        "AZ_STREAM_CAPTURE": str(tmp_path / "stream"),
+        "CP_LIBRARY": str(ROOT / "scripts/azure-ops.d/lib.sh"),
+        "CP_PROVISIONING_LIBRARY": str(ROOT / "scripts/azure-ops.d/_provisioning.sh"),
+        "RG_CLOUD": "rg-test",
+    }
+    result = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            'source "$CP_LIBRARY"; source "$CP_PROVISIONING_LIBRARY"; '
+            "CP_PROVISIONING_EXTENSION_DIR=extension; "
+            'cp_provisioning_stream execution-1 "$AZ_STREAM_CAPTURE" 0 false',
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        timeout=5,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "stream").read_text(encoding="utf-8").splitlines() == [
+        "database: present",
+        "migrations: 3 applied",
+    ]
+    assert "--follow false" in (tmp_path / "arguments").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     "output",
     [
@@ -544,11 +590,11 @@ def test_invalid_release_version_does_not_call_azure(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log = fake_az
-    for version in ("BAD-1", "123abc-1"):
+    for version in ("invalid/version", "1.2.3.4"):
         result = _run_up(env, version)
-        assert result.returncode == 1
+        assert result.returncode == 3
         assert not log.exists()
-        assert "Invalid release version" in result.stdout
+        assert "Invalid release version" in result.stderr
 
 
 def test_release_provisions_before_deploying_workers(
@@ -564,7 +610,7 @@ def test_release_provisions_before_deploying_workers(
     commands = log.read_text(encoding="utf-8")
     first = commands.index("stack group create")
     job = commands.index("containerapp job start")
-    wait = commands.index("containerapp job execution")
+    wait = commands.index("containerapp job execution show")
     second = commands.index("stack group create", first + 1)
     third = commands.index("stack group create", second + 1)
     health = commands.index("containerapp revision show")
@@ -581,11 +627,88 @@ def test_failed_provisioning_never_deploys_workers(
 ) -> None:
     env, log = fake_az
     _release_stub(tmp_path, env)
+    env["AZ_EXECUTION_LIST"] = json.dumps(
+        [
+            {
+                "name": "execution-running",
+                "properties": {
+                    "status": "Running",
+                    "startTime": "2026-12-22T00:00:00Z",
+                    "template": {
+                        "containers": [{"image": "registry.example.test/provision:current"}]
+                    },
+                },
+            }
+        ]
+    )
     env["AZ_EXECUTION_STATUS"] = "Failed"
     result = _run_up(env, "123abcd-1")
     assert result.returncode == 1
     commands = log.read_text(encoding="utf-8")
     assert commands.count("stack group create") == 2
+    assert "containerapp job start" not in commands
+    assert "--job-execution-name execution-running" in commands
     assert "containerapp job logs" in commands
     assert "Provisioning execution status: Failed" in result.stdout
     assert "failed:provisioning step=connection error=RuntimeError" in result.stdout
+    assert "test-token-canary" not in result.stdout
+    assert not re.search(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", result.stdout)
+
+
+def test_release_reuses_running_provisioning_execution(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, log = fake_az
+    _release_stub(tmp_path, env)
+    env["AZ_EXECUTION_LIST"] = json.dumps(
+        [
+            {
+                "name": "execution-running",
+                "properties": {
+                    "status": "Running",
+                    "startTime": "2026-12-22T00:00:00Z",
+                    "template": {
+                        "containers": [{"image": "registry.example.test/provision:current"}]
+                    },
+                },
+            }
+        ]
+    )
+    env["AZ_EXECUTION_SEQUENCE"] = "Running,Running,Succeeded"
+    env["CP_WAIT_INTERVAL"] = "1"
+    env["CP_PROVISIONING_STALL_SECONDS"] = "1"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8")
+    assert "containerapp job execution list" in commands
+    assert "containerapp job execution show" in commands
+    assert "--job-execution-name execution-running" in commands
+    assert "containerapp job start" not in commands
+
+
+def test_release_waits_for_different_image_before_starting_provisioning(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, log = fake_az
+    _release_stub(tmp_path, env)
+    env["AZ_EXECUTION_LIST"] = json.dumps(
+        [
+            {
+                "name": "execution-old",
+                "properties": {
+                    "status": "Running",
+                    "template": {"containers": [{"image": "registry.example.test/provision:old"}]},
+                },
+            }
+        ]
+    )
+    env["AZ_EXECUTION_SEQUENCE"] = "Running,Succeeded,Succeeded"
+    env["CP_WAIT_INTERVAL"] = "0"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8")
+    assert commands.count("containerapp job start") == 1
+    assert commands.index("--job-execution-name execution-old") < commands.index(
+        "containerapp job start"
+    )
+    assert "--job-execution-name execution-1" in commands

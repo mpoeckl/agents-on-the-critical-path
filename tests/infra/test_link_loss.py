@@ -54,16 +54,23 @@ if os.environ.get("AZ_RELEASE_TEST"):
         raise SystemExit(0)
     if args[:2] == ["vm", "deallocate"] and os.environ.get("AZ_FAIL_DEALLOCATE"):
         raise SystemExit(1)
+    if args[:2] == ["vm", "deallocate"] and os.environ.get("AZ_DEALLOCATE_FINISHED"):
+        time.sleep(3)
+        Path(os.environ["AZ_DEALLOCATE_FINISHED"]).touch()
     if args[:2] in (["vm", "start"], ["vm", "deallocate"]):
         raise SystemExit(0)
-    if args[:3] == ["vm", "run-command", "invoke"]:
+    if args[:3] == ["vm", "run-command", "create"]:
         if os.environ.get("AZ_RELEASE_FAIL"):
             raise SystemExit(1)
-        if os.environ.get("AZ_IGNORE_TERM"):
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
         Path(os.environ["RELEASE_STARTED"]).write_text(str(os.getpid()))
-        while True:
-            time.sleep(0.05)
+        Path(os.environ["AZ_RUN_COMMAND_STATE"]).write_text(json.dumps({
+            "hash": option("--tags").split("=", 1)[1],
+            "state": "Running",
+            "output": "",
+            "error": "",
+            "script": option("--script"),
+        }))
+        raise SystemExit(0)
 
 if os.environ.get("AZ_BLOCK_LIST") and (
     args[:3] == ["network", "private-endpoint", "list"] or
@@ -137,16 +144,29 @@ elif args[:2] == ["vm", "list"]:
     print('["vm-cp-site-r123abc-0"]')
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
     print("[]")
-elif args[:3] == ["vm", "run-command", "invoke"]:
+elif args[:3] == ["vm", "run-command", "show"]:
+    state_path = Path(os.environ["AZ_RUN_COMMAND_STATE"])
+    if not state_path.exists():
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+        raise SystemExit(1)
+    command = json.loads(state_path.read_text())
+    if os.environ.get("AZ_BLOCK_PROBE") and "link_loss.sh probe" in command["script"]:
+        Path(os.environ["AZ_BLOCK_PROBE"]).write_text("started")
+        while not Path(os.environ["AZ_RELEASE_PROBE"]).exists():
+            time.sleep(0.05)
+    print(json.dumps({
+        "tags": {"cp-script-hash": command["hash"]},
+        "properties": {"provisioningState": "Succeeded", "instanceView": {
+            "executionState": command["state"], "exitCode": 0,
+            "output": command["output"], "error": command["error"],
+        }},
+    }))
+elif args[:3] == ["vm", "run-command", "create"]:
     if os.environ.get("AZ_RUN_FAIL") == "true":
         raise SystemExit(1)
     output = os.environ.get("AZ_RUN_OUTPUT", "not-json")
+    script = option("--script")
     if os.environ.get("AZ_AUTO_NODE") == "true":
-        script = option("--scripts")
-        if os.environ.get("AZ_BLOCK_PROBE") and "link_loss.sh probe" in script:
-            Path(os.environ["AZ_BLOCK_PROBE"]).write_text("started")
-            while not Path(os.environ["AZ_RELEASE_PROBE"]).exists():
-                time.sleep(0.05)
         words = shlex.split(script)
         tool_index = next((i for i, word in enumerate(words) if word.endswith(".sh")), None)
         if tool_index is None:
@@ -183,10 +203,15 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
             else:
                 response = {"result": "removed"}
             output = json.dumps(response)
-    print(json.dumps({"value": [{
-        "code": "ProvisioningState/succeeded",
-        "message": "[stdout]\\n" + output + "\\n[stderr]\\n",
-    }]}))
+    Path(os.environ["AZ_RUN_COMMAND_STATE"]).write_text(json.dumps({
+        "hash": option("--tags").split("=", 1)[1],
+        "state": "Succeeded",
+        "output": output,
+        "error": "",
+        "script": script,
+    }))
+elif args[:3] == ["vm", "run-command", "delete"]:
+    Path(os.environ["AZ_RUN_COMMAND_STATE"]).unlink(missing_ok=True)
 else:
     raise SystemExit(2)
 """,
@@ -197,9 +222,12 @@ else:
         os.environ
         | {
             "AZ_LOG": str(log),
+            "AZ_RUN_COMMAND_STATE": str(tmp_path / "run-command.json"),
             "AZ_RULE": str(tmp_path / "rule.json"),
             "AZURE_RESOURCE_GROUP": "rg-test",
             "AZURE_LOCATION": "swedencentral",
+            "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+            "CP_WAIT_INTERVAL": "0",
             "PATH": f"{binary}:{os.environ['PATH']}",
             "TMPDIR": str(tmp_path),
         },
@@ -252,6 +280,66 @@ def _function(
         cwd=ROOT,
         timeout=timeout,
     )
+
+
+@pytest.mark.parametrize("field", ["decisionId", "correlationId"])
+@pytest.mark.parametrize("masked", [False, True])
+def test_phase_wait_validates_generated_ids(field: str, masked: bool) -> None:
+    phase = "resume" if field == "decisionId" else "received"
+    prefix = "dec" if field == "decisionId" else "cor"
+    identifier = "<redacted>" if masked else f"{prefix}-0123456789ABCDEFGHJKMNPQRS"
+    step = "decision" if field == "decisionId" else "received"
+    lines = [{"step": step, "outcome": "passed", field: identifier}]
+    if phase == "resume":
+        lines += [
+            {"step": "proposal", "outcome": "passed"},
+            {"step": "hold", "outcome": "passed", "count": 0},
+        ]
+    lines.append({"step": "phase", "outcome": "passed"})
+    payload = {
+        "action": "status",
+        "run": "t123abc",
+        "phase": phase,
+        "outcome": "ok",
+        "state": "succeeded",
+        "lines": [line | {"run": "t123abc", "phase": phase} for line in lines],
+        "noise": "11111111-2222-4333-8444-555555555555 10.1.2.3 " + "x" * 60,
+    }
+    result = _function(
+        os.environ | {"PAYLOAD": json.dumps(payload)},
+        f"""
+RUN_ID=t123abc NODE_TIMEOUT=30 CURRENT_STEP=none
+node_tool() {{ NODE_OUTPUT="$(printf '%s' "$PAYLOAD" | cp_mask_text)"; }}
+phase_wait {phase} 30 || exit $?
+printf '%s\\n' "${{DECISION_ID:-}}" "${{CORRELATION_ID:-}}"
+""",
+        timeout=15,
+    )
+    assert (result.returncode != 0) == masked
+    if masked:
+        assert f"Invalid {field}." in result.stderr
+        assert "<redacted>" not in result.stderr
+    else:
+        assert identifier in result.stdout
+
+
+def test_node_script_stops_at_restore_budget(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    environment, _ = fake_az
+    result = _function(
+        environment,
+        """
+cp_init
+CP_RUN_ID=r123abc
+NODE_TIMEOUT=1
+FLOW_DEADLINE=0
+cp_vm_run_command() { sleep 10; }
+node_script 'echo restore'
+""",
+        timeout=15,
+    )
+    assert result.returncode == 124
 
 
 @pytest.mark.parametrize("state", ["failed", "succeeded"])
@@ -325,8 +413,8 @@ ps() { if [ "$4" = 1 ]; then echo 999999999; fi; }
 DESCENDANTS=()
 LEAVES=()
 capture_descendants 1
-signal_leaves 999999999
-kill_recorded 999999999:1
+capture_leaves 999999999
+kill_recorded TERM 999999999:1
 """,
     )
     assert result.returncode == 0
@@ -890,7 +978,7 @@ def test_unknown_phase_start_is_not_repeated(
         "cp_init; CP_RUN_ID=r123abc; RUN_ID=t123abc; REMOTE_DIR=/node; phase_start pause",
     )
     assert result.returncode != 0
-    calls = [call for call in _calls(log) if call[:3] == ["vm", "run-command", "invoke"]]
+    calls = [call for call in _calls(log) if call[:3] == ["vm", "run-command", "create"]]
     assert len(calls) == 1
 
 
@@ -920,9 +1008,9 @@ printf 'received=%s\\n' "$RECEIVED"
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == "received=may\n"
-    calls = [call for call in _calls(log) if call[:3] == ["vm", "run-command", "invoke"]]
+    calls = [call for call in _calls(log) if call[:3] == ["vm", "run-command", "create"]]
     assert len(calls) == 1
-    assert "partner_message.sh" in calls[0][calls[0].index("--scripts") + 1]
+    assert "partner_message.sh" in calls[0][calls[0].index("--script") + 1]
 
 
 @pytest.mark.parametrize(
@@ -938,6 +1026,7 @@ printf 'received=%s\\n' "$RECEIVED"
         ([{"status": "ready"}], "zero", 1, 1, "may", False),
         ([{"status": "ready"}], "error", 1, 1, "may", False),
         ([{"status": "ready"}], "malformed-202", 1, 1, "may", False),
+        ([{"status": "ready"}], "masked-id", 1, 1, "may", False),
     ],
 )
 def test_partner_preflight_before_single_submission(
@@ -975,12 +1064,14 @@ partner_vault_probe() {
 node_tool() {
   SUBMIT_COUNT=$((SUBMIT_COUNT + 1))
   case "$SUBMISSION" in
-    accepted) NODE_OUTPUT='{"httpStatus":202,"messageId":"msg-1","status":"received"}' ;;
+    accepted) NODE_OUTPUT='{"httpStatus":202,"status":"received",
+      "messageId":"msg-0123456789ABCDEFGHJKMNPQRS"}' ;;
     timeout) return 1 ;;
     unknown) NODE_OUTPUT=not-json ;;
     zero) NODE_OUTPUT='{"httpStatus":0,"messageId":null,"status":"not-submitted"}' ;;
     error) NODE_OUTPUT='{"httpStatus":503,"messageId":null,"status":"not-submitted"}' ;;
     malformed-202) NODE_OUTPUT='{"httpStatus":202}' ;;
+    masked-id) NODE_OUTPUT='{"httpStatus":202,"messageId":"<redacted>","status":"received"}' ;;
   esac
 }
 remove_roles() { return 0; }
@@ -993,6 +1084,9 @@ printf '%s %s %s %s\\n' "$PROBE_COUNT" "$SUBMIT_COUNT" "$RECEIVED" "$outcome"
     assert result.stdout == (
         f"{expected_probes} {expected_submissions} {received} {'passed' if success else 'failed'}\n"
     )
+    if submission == "masked-id":
+        assert "Invalid messageId." in result.stderr
+        assert "<redacted>" not in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -1146,9 +1240,9 @@ exit 1
         and call[call.index("--access") + 1] == "Allow"
     )
     node_calls = [
-        (i, call[call.index("--scripts") + 1])
+        (i, call[call.index("--script") + 1])
         for i, call in enumerate(calls)
-        if call[:3] == ["vm", "run-command", "invoke"]
+        if call[:3] == ["vm", "run-command", "create"]
     ]
     assert node_calls and restore_rule < node_calls[0][0]
     assert any("link_loss.sh start" in script and "restore" in script for _, script in node_calls)
@@ -1190,9 +1284,9 @@ exit 0
         for call in calls
     )
     assert any(
-        call[:3] == ["vm", "run-command", "invoke"]
-        and "link_loss.sh start" in call[call.index("--scripts") + 1]
-        and "restore" in call[call.index("--scripts") + 1]
+        call[:3] == ["vm", "run-command", "create"]
+        and "link_loss.sh start" in call[call.index("--script") + 1]
+        and "restore" in call[call.index("--script") + 1]
         for call in calls
     )
 
@@ -1251,9 +1345,9 @@ node_tool link_loss.sh probe "$RUN_ID" example.servicebus.windows.net 10.40.3.4
     assert process.returncode == 143
     calls = _calls(log)
     assert any(
-        call[:3] == ["vm", "run-command", "invoke"]
-        and "link_loss.sh start" in call[call.index("--scripts") + 1]
-        and "restore" in call[call.index("--scripts") + 1]
+        call[:3] == ["vm", "run-command", "create"]
+        and "link_loss.sh start" in call[call.index("--script") + 1]
+        and "restore" in call[call.index("--script") + 1]
         for call in calls
     )
 
@@ -1302,11 +1396,11 @@ exit 1
     assert all(call[:2] == ["-k", "1"] for call in calls)
     rule_calls = [call for call in calls if call[3:7] == ["az", "network", "nsg", "rule"]]
     role_calls = [call for call in calls if call[3:6] == ["az", "role", "assignment"]]
-    node_calls = [call for call in calls if call[3:6] == ["az", "vm", "run-command"]]
+    node_calls = [call for call in calls if call[3:7] == ["az", "vm", "run-command", "create"]]
     assert rule_calls and all(0 < int(call[2]) <= 300 for call in rule_calls)
     assert role_calls and all(0 < int(call[2]) <= 150 for call in role_calls)
     assert node_calls
-    scripts = [(call, call[call.index("--scripts") + 1]) for call in node_calls]
+    scripts = [(call, call[call.index("--script") + 1]) for call in node_calls]
     restore = [
         script for _, script in scripts if "link_loss.sh start" in script and "restore" in script
     ]
@@ -1345,9 +1439,9 @@ exit 0
     assert result.returncode != 0
     assert "restoration remains unconfirmed" in result.stderr
     scripts = [
-        call[call.index("--scripts") + 1]
+        call[call.index("--script") + 1]
         for call in _calls(log)
-        if call[:3] == ["vm", "run-command", "invoke"]
+        if call[:3] == ["vm", "run-command", "create"]
     ]
     restore = [script for script in scripts if "link_loss.sh start" in script]
     assert len(restore) == 1
@@ -1995,20 +2089,60 @@ bounded_call 400 cp_release_images abcdef0-1
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert started.exists()
+        interrupted_at = time.monotonic()
         process.send_signal(signal.SIGTERM)
         try:
-            process.wait(timeout=60)
+            process.wait(timeout=15)
         except subprocess.TimeoutExpired:
             pytest.fail(f"release cleanup timed out: {_calls(fake_az[1])}")
+        assert time.monotonic() - interrupted_at < 15
         assert process.returncode == 143
         calls = _calls(fake_az[1])
-        assert sum(call[:3] == ["vm", "run-command", "invoke"] for call in calls) == 1
+        assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 1
         assert sum(call[:2] == ["vm", "deallocate"] for call in calls) == 1
         assert not Path(f"/proc/{int(started.read_text(encoding='utf-8'))}").exists()
     finally:
         if process.poll() is None:
             process.kill()
             process.wait(timeout=30)
+
+
+def test_release_timeout_does_not_interrupt_following_node_call(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    environment, log = fake_az
+    environment.update(
+        AZ_RELEASE_TEST="true",
+        RELEASE_STARTED=str(tmp_path / "release-started"),
+        CP_INTERRUPT_FILE=str(tmp_path / "command-interrupt"),
+        AZ_RUN_OUTPUT='{"ok":true}',
+    )
+    result = _function(
+        environment,
+        """
+cp_init
+CP_RUN_ID=r123abc
+CP_DEADLINE=$((SECONDS + 600))
+FLOW_DEADLINE=$((SECONDS + 500))
+CALL_RELEASE=true
+status=0
+bounded_call 2 cp_release_images abcdef0-1 || status=$?
+[ "$status" -eq 124 ]
+[ ! -e "$CP_INTERRUPT_FILE" ]
+[ -z "$CALL_INTERRUPT_DIR" ]
+unset AZ_RELEASE_TEST
+rm -f -- "$AZ_RUN_COMMAND_STATE"
+node_script 'echo cleanup' >/dev/null
+test "$NODE_OUTPUT" = '{"ok":true}'
+test ! -e "$CP_INTERRUPT_FILE"
+""",
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = _calls(log)
+    assert sum(call[:2] == ["vm", "deallocate"] for call in calls) == 1
+    assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 2
+    assert not (tmp_path / "command-interrupt").exists()
 
 
 def test_interrupted_release_retry_pause_runs_cleanup(
@@ -2018,7 +2152,7 @@ def test_interrupted_release_retry_pause_runs_cleanup(
     marker = tmp_path / "pause-started"
     sleep = Path(environment["PATH"].split(os.pathsep)[0]) / "sleep"
     sleep.write_text(
-        '#!/usr/bin/env bash\nif [ "$1" = 30 ]; then : >"$RETRY_PAUSE_MARKER"; fi\n'
+        '#!/usr/bin/env bash\nif [ "$1" = 5 ]; then : >"$RETRY_PAUSE_MARKER"; fi\n'
         'exec /bin/sleep "$@"\n',
         encoding="utf-8",
     )
@@ -2059,8 +2193,54 @@ bounded_call 400 cp_release_images abcdef0-1
         process.wait(timeout=60)
         assert process.returncode == 143
         calls = _calls(log)
-        assert sum(call[:3] == ["vm", "run-command", "invoke"] for call in calls) == 1
+        assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 1
         assert sum(call[:2] == ["vm", "deallocate"] for call in calls) == 1
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=30)
+
+
+def test_interrupted_release_waits_for_deallocation(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    environment, _ = fake_az
+    started = tmp_path / "release-started"
+    finished = tmp_path / "deallocation-finished"
+    environment.update(
+        RELEASE_STARTED=str(started),
+        AZ_RELEASE_TEST="true",
+        AZ_DEALLOCATE_FINISHED=str(finished),
+    )
+    process = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            _source()
+            + """
+cp_init
+CP_DEADLINE=$((SECONDS + 600))
+FLOW_DEADLINE=$((SECONDS + 500))
+trap cleanup EXIT
+trap 'exit 143' TERM
+CALL_RELEASE=true
+bounded_call 400 cp_release_images abcdef0-1
+""",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=environment,
+        cwd=ROOT,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert started.exists()
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=15)
+        assert process.returncode == 143
+        assert finished.exists()
     finally:
         if process.poll() is None:
             process.kill()
@@ -2143,12 +2323,13 @@ node_tool() {
         '{action:"start",run:$run,phase:$phase,outcome:"started"}')" ;;
     link_loss.sh:status)
       case "$phase" in
-        received) lines='[{"step":"received","outcome":"passed","correlationId":"c"}]' ;;
+        received) lines='[{"step":"received","outcome":"passed",
+          "correlationId":"cor-0123456789ABCDEFGHJKMNPQRS"}]' ;;
         resume)
-          lines='[{"step":"decision","outcome":"passed","decisionId":"d"},
+          lines='[{"step":"decision","outcome":"passed","decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
             {"step":"proposal","outcome":"passed"},{"step":"hold","outcome":"passed","count":0}]'
           if [ "$SCENARIO" = hold-failed ]; then
-            lines='[{"step":"decision","outcome":"passed","decisionId":"d"},
+            lines='[{"step":"decision","outcome":"passed","decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
               {"step":"proposal","outcome":"passed"},{"step":"hold","outcome":"failed"}]'
             state=failed
           fi ;;

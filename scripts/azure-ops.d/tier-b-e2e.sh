@@ -121,9 +121,8 @@ run_build_script() {
   local script_file="$1" response output remaining
   remaining="$(cp_remaining)"
   (( remaining > 1 )) || return 1
-  response="$(tier_b_timed_az "$remaining" vm run-command invoke --resource-group "$RG_PLATFORM" \
-    --name "$BUILD_MACHINE_NAME" --command-id RunShellScript --scripts "@$script_file" \
-    --output json --only-show-errors 2>/dev/null)" || return 1
+  response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$remaining" cp_vm_run_command \
+    "$RG_PLATFORM" "$BUILD_MACHINE_NAME" tier-b-e2e "@$script_file")" || return $?
   output="$(jq -er '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |

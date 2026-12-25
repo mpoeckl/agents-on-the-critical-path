@@ -89,9 +89,8 @@ run_node_script() {
   # Run Command runs a script without an interpreter line with /bin/sh, which refuses
   # `set -o pipefail`, so every script starts with the bash interpreter line.
   printf '#!/usr/bin/env bash\n%s\n' "$script" >"$REMOTE_BOOTSTRAP"
-  response="$(timeout "$limit" az vm run-command invoke --resource-group "$RG_SITE" \
-    --name "$(site_node_name)" --command-id RunShellScript \
-    --scripts "@$REMOTE_BOOTSTRAP" --output json --only-show-errors 2>/dev/null)" || return 1
+  response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$limit" cp_vm_run_command \
+    "$RG_SITE" "$(site_node_name)" incident-drill "@$REMOTE_BOOTSTRAP")" || return $?
   jq -er '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
@@ -125,7 +124,7 @@ read_release_version() {
   output="$(run_node_script \
     "set -euo pipefail; k3s kubectl -n release-check get configmap release-marker -o 'jsonpath={.data.version}'")" ||
     return 1
-  [[ "$output" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || return 1
+  cp_release_version_valid "$output" || return 1
   printf '%s\n' "$output"
 }
 
@@ -324,8 +323,11 @@ phase_line() {
   fi
   case "$phase:$step" in
     record:record)
-      CASE_ID="$(jq -er '.caseId' <<<"$line")" || return 1
-      DECISION_ID="$(jq -er '.decisionId' <<<"$line")" || return 1
+      CASE_ID="$(jq -r '.caseId // empty | strings' <<<"$line")"
+      cp_generated_id_ok "$CASE_ID" || { echo "Invalid caseId." >&2; return 1; }
+      DECISION_ID="$(jq -r '.decisionId // empty | strings' <<<"$line")"
+      cp_generated_id_ok "$DECISION_ID" || { echo "Invalid decisionId." >&2; return 1; }
+      jq -e '.versions | type == "object"' <<<"$line" >/dev/null || return 1
       DRILL_RECORD_JSON="$(jq -c 'del(.run,.phase,.step,.outcome)' <<<"$line")" || return 1
       ;;
     contain:switch-values)
@@ -343,8 +345,10 @@ phase_line() {
       SWITCH_OFF_RECORD_ID="$(jq -er '.recordId | strings' <<<"$line")" || return 1
       ;;
     preserve:hold)
-      HOLD_ID="$(jq -er '.holdId' <<<"$line")" || return 1
-      CASE_ID="$(jq -er '.caseId' <<<"$line")" || return 1
+      HOLD_ID="$(jq -r '.holdId // empty | strings' <<<"$line")"
+      cp_generated_id_ok "$HOLD_ID" || { echo "Invalid holdId." >&2; return 1; }
+      CASE_ID="$(jq -r '.caseId // empty | strings' <<<"$line")"
+      cp_generated_id_ok "$CASE_ID" || { echo "Invalid caseId." >&2; return 1; }
       PHASE_HOLD_RESULT="$(jq -er '.result' <<<"$line")" || return 1
       [ "$PHASE_HOLD_RESULT" = set ] || {
         PHASE_ERROR="hold-response-invalid"
@@ -359,18 +363,18 @@ phase_line() {
       PHASE_HOLD_RESULT="set"
       HOLD_SET_RECORD_ID="$(jq -er '.legalHoldRecordId | strings' <<<"$line")" || return 1
       RELEASE_COUNT="$(jq -er '.releaseRecordCount' <<<"$line")" || return 1
-      RELEASE_RECORD_IDS_JSON="$(jq -ce '.releaseRecordIds' <<<"$line")" || return 1
+      RELEASE_RECORD_IDS_JSON="$(jq -ce '.releaseRecordIds | select(type == "array" and all(.[]; type == "string"))' <<<"$line")" || return 1
       ;;
     reinstate:gate)
       PHASE_GATE_PASSED="$(jq -er '.passed | tostring' <<<"$line")" || return 1
-      PHASE_GATE_MEASURES_JSON="$(jq -ce '.measures' <<<"$line")" || return 1
+      PHASE_GATE_MEASURES_JSON="$(jq -ce '.measures | objects' <<<"$line")" || return 1
       ;;
     reinstate:reinstate)
       SWITCH_ON_RECORD_ID="$(jq -er '.recordId | strings' <<<"$line")" || return 1
       ;;
     close:hold)
       PHASE_HOLD_RESULT="$(jq -er '.result' <<<"$line")" || return 1
-      HOLD_RELEASED_RECORD_ID="$(jq -r '.recordId // empty' <<<"$line")"
+      HOLD_RELEASED_RECORD_ID="$(jq -er 'if .recordId == null then "" else .recordId | strings end' <<<"$line")" || return 1
       ;;
     close:switches)
       PHASE_SWITCH_RESULT="$(jq -er '.result' <<<"$line")" || return 1
@@ -434,7 +438,7 @@ run_phase() {
 }
 
 partner_submission() {
-  local body response status start
+  local body response status start message_id
   body="$(jq -cn --arg reference "sample-record:R-17" \
     '{type:"sample-report",references:[$reference],text:"Please update the sample record."}' |
     base64 -w0)" || return 1
@@ -447,8 +451,9 @@ partner_submission() {
       "$CP_PARTNER_TOKEN_AUDIENCE" "$body")" || response='{}'
     status="$(jq -r '.httpStatus // 0' <<<"$response" 2>/dev/null || printf '0')"
     if [ "$status" = 202 ]; then
-      jq -e '(.messageId | type == "string") and (.status | type == "string")' \
-        <<<"$response" >/dev/null || return 1
+      message_id="$(jq -r '.messageId // empty | strings' <<<"$response")"
+      cp_generated_id_ok "$message_id" || { echo "Invalid messageId." >&2; return 1; }
+      jq -e '.status | type == "string"' <<<"$response" >/dev/null || return 1
       return 0
     fi
     cp_sleep 15
@@ -549,7 +554,7 @@ main() {
   fi
   cp_init || return 1
   cp_deadline 100 || return 1
-  FLOW_DEADLINE=$((CP_DEADLINE - 600))
+  FLOW_DEADLINE=$((SECONDS + $(cp_remaining) - 600))
   CP_RUN_ID="$1"
   SITE_STACK="cp-site-$1"
   export CP_RUN_ID

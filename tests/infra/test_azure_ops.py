@@ -2,18 +2,666 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import select
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
+from critical_path.core.ids import IdPrefix, is_generated_id
 
 ROOT = Path(__file__).resolve().parents[2]
 DISPATCHER = ROOT / "scripts/azure-ops.sh"
 LIBRARY = ROOT / "scripts/azure-ops.d/lib.sh"
 GUID = "12345678-9ABC-4def-8123-456789abcdef"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "cor-0123456789ABCDEFGHJKMNPQRS",
+        "case-0123456789ABCDEFGHJKMNPQRS",
+        "<id>",
+        "<redacted>",
+        GUID,
+        "",
+    ],
+)
+def test_generated_id_validator_matches_framework(value: str) -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_generated_id_ok "$1"', "test", value],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert (result.returncode == 0) == is_generated_id(value)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_new_id_matches_framework_format(fallback: bool) -> None:
+    shell = 'source "$CP_LIBRARY"; '
+    if fallback:
+        shell += "od() { return 1; }; "
+    shell += "cp_new_id cor"
+    result = subprocess.run(
+        ["bash", "-o", "pipefail", "-c", shell],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    assert is_generated_id(result.stdout.strip(), IdPrefix.CORRELATION)
+
+
+@pytest.mark.parametrize("prefix", ["", "a", "UPPER", "ninechars", "a-"])
+def test_new_id_rejects_invalid_prefix(prefix: str) -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_new_id "$1"', "test", prefix],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+
+
+def test_progress_wait_stops_on_signal_status(tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; probe() { echo called >>"$CALLS"; return 143; }; '
+            'cp_wait_progress "test" 20 probe',
+        ],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CALLS": str(calls)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 143
+    assert calls.read_text(encoding="utf-8").splitlines() == ["called"]
+
+
+@pytest.mark.parametrize("stage", ["initial-show", "create", "poll-show"])
+def test_managed_vm_run_command_preserves_local_signal(stage: str, tmp_path: Path) -> None:
+    shell = r"""
+source "$CP_LIBRARY"
+az() {
+  case "$1 $2 $3" in
+    "vm run-command show")
+      if [ "$STAGE" = initial-show ] || { [ "$STAGE" = poll-show ] && [ -f "$CREATED" ]; }; then
+        return 143
+      fi
+      echo "ERROR: (ResourceNotFound) absent" >&2
+      return 1
+      ;;
+    "vm run-command create")
+      [ "$STAGE" != create ] || return 143
+      touch "$CREATED"
+      ;;
+  esac
+}
+cp_vm_run_command rg-test vm-test operation "echo hello"
+"""
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(LIBRARY),
+            "AZURE_LOCATION": "eastus",
+            "CP_WAIT_INTERVAL": "0",
+            "STAGE": stage,
+            "CREATED": str(tmp_path / "created"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 143
+
+
+def test_managed_vm_run_command_does_not_propagate_remote_exit() -> None:
+    shell = r"""
+source "$CP_LIBRARY"
+az() {
+  case "$1 $2 $3" in
+    "vm run-command show") echo "ERROR: (ResourceNotFound) absent" >&2; return 1 ;;
+    "vm run-command create") return 0 ;;
+  esac
+}
+cp_vm_run_command_wait() {
+  CP_VM_RUN_COMMAND_RESOURCE='{"properties":{"provisioningState":"Succeeded",
+    "instanceView":{"executionState":"Failed","exitCode":143}}}'
+}
+cp_vm_run_command rg-test vm-test operation "echo hello"
+"""
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "AZURE_LOCATION": "eastus"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 1
+
+
+@pytest.mark.parametrize(
+    ("mode", "initial_hash", "old_states", "new_states", "expected", "creates"),
+    [
+        ("reuse", "matching", "Running,Succeeded", "", 0, 0),
+        ("replace", "different", "Running,Failed", "Running,Succeeded", 0, 1),
+        ("long", "absent", "", "Running,Running,Succeeded", 0, 1),
+        ("failure", "absent", "", "Failed", 1, 1),
+        ("initialising", "absent", "", "None,Running,Succeeded", 0, 1),
+        ("creating", "different", "Creating,Running,Succeeded", "Succeeded", 0, 1),
+        ("provision-failed", "absent", "", "ProvisionFailed", 1, 1),
+    ],
+)
+def test_managed_vm_run_command_progress_and_reuse(
+    tmp_path: Path,
+    mode: str,
+    initial_hash: str,
+    old_states: str,
+    new_states: str,
+    expected: int,
+    creates: int,
+) -> None:
+    script = "echo hello"
+    digest = hashlib.sha256(f"{script}\0arg1=value\0".encode()).hexdigest()
+    shell = r"""
+source "$CP_LIBRARY"
+az() {
+  printf '%s\n' "$1 $2 $3" >>"$CALLS"
+  case "$1 $2 $3" in
+    "vm run-command create")
+      printf '%s\n' "$@" >"$CREATE_ARGS"
+      touch "$CREATED"
+      ;;
+    "vm run-command delete") touch "$DELETED" ;;
+    "vm run-command show")
+      if [ -f "$CREATED" ]; then
+        sequence="$NEW_STATES"; counter="$NEW_COUNT"; hash="$EXPECTED_HASH"
+      else
+        [ "$INITIAL_HASH" != absent ] || {
+          echo 'ERROR: (ResourceNotFound) absent' >&2
+          return 1
+        }
+        sequence="$OLD_STATES"; counter="$OLD_COUNT"; hash="$INITIAL_HASH"
+      fi
+      count=0
+      [ ! -f "$counter" ] || read -r count <"$counter"
+      IFS=, read -r -a states <<<"$sequence"
+      index=$count
+      (( index < ${#states[@]} )) || index=$((${#states[@]} - 1))
+      state="${states[index]}"
+      printf '%s\n' "$((count + 1))" >"$counter"
+      provisioning=Succeeded
+      [ "$state" != Creating ] || { provisioning=Creating; state=None; }
+      [ "$state" != ProvisionFailed ] || { provisioning=Failed; state=None; }
+      jq -cn --arg hash "$hash" --arg state "$state" --arg provisioning "$provisioning" \
+        --arg error "$FAILURE_MESSAGE" '
+        {tags:{"cp-script-hash":$hash},properties:{provisioningState:$provisioning,
+          instanceView:({output:"hello",error:(if $state == "Failed" then $error else "" end),
+            exitCode:(if $state == "Failed" then 1 else 0 end)}
+            + if $state == "None" then {} else {executionState:$state} end)}}'
+      ;;
+  esac
+}
+cp_vm_run_command rg-test vm-test operation 'echo hello' \
+  --parameters arg1=value --protected-parameters "example=$CANARY"
+"""
+    env = os.environ | {
+        "CP_LIBRARY": str(LIBRARY),
+        "AZURE_LOCATION": "eastus",
+        "CP_VM_RUN_COMMAND_STALL_SECONDS": "1",
+        "CP_WAIT_INTERVAL": "1" if mode == "long" else "0",
+        "CALLS": str(tmp_path / "calls"),
+        "CREATE_ARGS": str(tmp_path / "create-args"),
+        "CREATED": str(tmp_path / "created"),
+        "DELETED": str(tmp_path / "deleted"),
+        "OLD_COUNT": str(tmp_path / "old-count"),
+        "NEW_COUNT": str(tmp_path / "new-count"),
+        "EXPECTED_HASH": digest,
+        "INITIAL_HASH": digest if initial_hash == "matching" else initial_hash,
+        "OLD_STATES": old_states,
+        "NEW_STATES": new_states,
+        "FAILURE_MESSAGE": f"ERROR: (GuestFailed) short-secret {GUID}",
+        "CANARY": "short-secret",
+    }
+    result = subprocess.run(
+        ["bash", "-c", shell], env=env, capture_output=True, text=True, check=False, timeout=15
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    calls = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    assert calls.count("vm run-command create") == creates
+    assert calls.count("vm run-command delete") == (1 if mode in {"replace", "creating"} else 0)
+    if mode in {"replace", "creating"}:
+        assert calls.index("vm run-command delete") > 1
+        assert calls.index("vm run-command delete") < calls.index("vm run-command create")
+    if creates:
+        args = (tmp_path / "create-args").read_text(encoding="utf-8").splitlines()
+        assert args[args.index("--async-execution") + 1] == "true"
+        assert args[args.index("--timeout-in-seconds") + 1] == "86400"
+        assert args[args.index("--tags") + 1] == f"cp-script-hash={digest}"
+    if mode == "initialising":
+        assert int((tmp_path / "new-count").read_text(encoding="utf-8")) == 3
+    if expected == 0:
+        message = json.loads(result.stdout)["value"][0]["message"]
+        assert message == "Enable succeeded: \n[stdout]\nhello\n\n[stderr]\n"
+    if mode == "failure":
+        assert "GuestFailed" in result.stderr
+        assert "<redacted>" in result.stderr and "<id>" in result.stderr
+        assert "short-secret" not in result.stdout + result.stderr
+        assert GUID not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("timeout", ["0", "-1", "invalid"])
+def test_managed_vm_run_command_rejects_invalid_timeout(timeout: str) -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; cp_vm_run_command rg-test vm-test operation "echo hello"',
+        ],
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(LIBRARY),
+            "AZURE_LOCATION": "eastus",
+            "CP_VM_RUN_COMMAND_TIMEOUT_SECONDS": timeout,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "positive execution timeout" in result.stderr
+
+
+@pytest.mark.parametrize(("state", "expected"), [("Pending", 4), ("Running", 1)])
+def test_managed_vm_run_command_bounds_pending_and_running_waits(
+    tmp_path: Path, state: str, expected: int
+) -> None:
+    shell = r"""
+source "$CP_LIBRARY"
+az() {
+  case "$1 $2 $3" in
+    "vm run-command create") touch "$CREATED" ;;
+    "vm run-command show")
+      [ -f "$CREATED" ] || { echo 'ERROR: (ResourceNotFound) absent' >&2; return 1; }
+      jq -cn --arg state "$STATE" \
+        '{properties:{provisioningState:"Succeeded",instanceView:{executionState:$state}}}'
+      ;;
+  esac
+}
+cp_sleep() { SECONDS=$((SECONDS + $1)); }
+cp_vm_run_command rg-test vm-test operation 'echo hello'
+"""
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(LIBRARY),
+            "AZURE_LOCATION": "eastus",
+            "CP_VM_RUN_COMMAND_TIMEOUT_SECONDS": "5",
+            "CP_VM_RUN_COMMAND_STALL_SECONDS": "3" if state == "Pending" else "10",
+            "CP_WAIT_INTERVAL": "1",
+            "CP_PROGRESS_SECONDS": "60",
+            "CREATED": str(tmp_path / "created"),
+            "STATE": state,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    if state == "Running":
+        assert result.stderr.count("did not finish within the execution time limit") == 1
+        assert "stalled" not in result.stderr
+    else:
+        assert "stalled" in result.stderr
+
+
+def test_managed_vm_wait_preserves_maximum_run_time_exit() -> None:
+    shell = r"""
+source "$CP_LIBRARY"
+cp_vm_run_command_probe() { echo running; CP_WAIT_ACTIVE=true; return 1; }
+CP_VM_RUN_COMMAND_NAME=cp-test
+CP_WAIT_LIMIT_END=$((SECONDS + 125))
+CP_MAX_END_EPOCH=$(($(date +%s) - 1))
+cp_vm_run_command_wait
+"""
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 75
+    assert "did not finish within the execution time limit" not in result.stderr
+
+
+def test_managed_vm_wait_stops_on_shared_interrupt(tmp_path: Path) -> None:
+    interrupt = tmp_path / "interrupt"
+    polling = tmp_path / "polling"
+    calls_after = tmp_path / "calls-after"
+    shell = r"""
+source "$CP_LIBRARY"
+az() {
+  case "$1 $2 $3" in
+    "vm run-command create") touch "$CREATED" ;;
+    "vm run-command show")
+      [ ! -e "$CP_INTERRUPT_FILE" ] || touch "$CALLS_AFTER"
+      [ -e "$CREATED" ] || { echo 'ERROR: (ResourceNotFound) absent' >&2; return 1; }
+      touch "$POLLING"
+      echo '{"properties":{"instanceView":{"executionState":"Running"}}}'
+      ;;
+  esac
+}
+cp_vm_run_command rg-test vm-test operation 'echo hello'
+"""
+    process = subprocess.Popen(
+        ["bash", "-c", shell],
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(LIBRARY),
+            "AZURE_LOCATION": "eastus",
+            "CP_INTERRUPT_FILE": str(interrupt),
+            "CP_WAIT_INTERVAL": "60",
+            "CREATED": str(tmp_path / "created"),
+            "POLLING": str(polling),
+            "CALLS_AFTER": str(calls_after),
+        },
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not polling.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert polling.exists()
+        interrupt.touch()
+        process.wait(timeout=6)
+        assert process.returncode == 75
+        assert not calls_after.exists()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
+def test_sleep_stops_on_shared_interrupt(tmp_path: Path) -> None:
+    interrupt = tmp_path / "interrupt"
+    process = subprocess.Popen(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_sleep 60'],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CP_INTERRUPT_FILE": str(interrupt)},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        time.sleep(0.2)
+        interrupt.touch()
+        process.wait(timeout=6)
+        assert process.returncode == 75
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
+@pytest.mark.parametrize(
+    ("interval", "interrupted", "expected", "error"),
+    [
+        ("0", False, 0, ""),
+        ("0", True, 0, ""),
+        ("1", True, 75, ""),
+        ("0.1", False, 2, "Invalid sleep interval.\n"),
+        ("-1", False, 0, ""),
+        ("-2", True, 0, ""),
+        ("abc", False, 2, "Invalid sleep interval.\n"),
+    ],
+)
+def test_sleep_interval_validation(
+    tmp_path: Path, interval: str, interrupted: bool, expected: int, error: str
+) -> None:
+    marker = tmp_path / "interrupt"
+    if interrupted:
+        marker.touch()
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; sleep() { exit 99; }; cp_sleep "$INTERVAL"'],
+        env=os.environ
+        | {"CP_LIBRARY": str(LIBRARY), "CP_INTERRUPT_FILE": str(marker), "INTERVAL": interval},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == expected
+    assert result.stderr == error
+
+
+def test_invalid_wait_interval_fails_before_azure(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text('#!/bin/sh\ntouch "$AZ_CALLED"\n', encoding="utf-8")
+    az.chmod(0o755)
+    marker = tmp_path / "called"
+    result = subprocess.run(
+        ["bash", str(DISPATCHER), "/azure whoami"],
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "AZ_CALLED": str(marker),
+            "CP_WAIT_INTERVAL": "0.5",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 2
+    assert result.stderr == "Invalid CP_WAIT_INTERVAL.\n"
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("abcdef0-42", 0),
+        ("abcdef0-202612231037", 0),
+        ("release_candidate-1", 0),
+        (".release", 1),
+        ("-release", 1),
+        ("release+1", 1),
+        ("1.2.3.4", 1),
+        ("a" * 40, 1),
+    ],
+)
+def test_release_version_validator(version: str, expected: int) -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_release_version_valid "$VERSION"'],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "VERSION": version},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "site-up r123456 1.2.3.4",
+        "tier-a-run 1.2.3.4",
+        "tier-b-site-up r123456 1.2.3.4",
+        "cloud-zone-up 1.2.3.4",
+        "cancel-check 1.2.3.4",
+    ],
+)
+def test_invalid_release_version_fails_preflight_before_azure(tmp_path: Path, command: str) -> None:
+    az_log = tmp_path / "az.log"
+    fake_az = tmp_path / "az"
+    fake_az.write_text(
+        '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >>"$AZ_LOG"\n',
+        encoding="utf-8",
+    )
+    fake_az.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(DISPATCHER), f"/azure {command}"],
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "AZ_LOG": str(az_log),
+            "AZURE_RESOURCE_GROUP": "rg-test",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert "Invalid release version." in result.stdout + result.stderr
+    assert not az_log.exists()
+
+
+def test_release_read_rejects_invalid_version_before_azure(tmp_path: Path) -> None:
+    az_log = tmp_path / "az.log"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; cp_release_read 1.2.3.4 site',
+        ],
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(LIBRARY),
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "AZ_LOG": str(az_log),
+            "AZURE_RESOURCE_GROUP": "rg-test",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert result.stderr == "Invalid release version.\n"
+    assert not az_log.exists()
+
+
+def test_masking_preserves_ordinary_service_message() -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_mask_text'],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        input="The client secret has expired.\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout == "The client secret has expired.\n"
+
+
+def test_masking_preserves_whitespace_around_guid_and_ip() -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_mask_text'],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        input=f"boot\t{GUID}\t10.40.0.4\x1b[31m\r\x00\x7f\n\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout == "boot\t<id>\t<ip> [31m   \n\n"
+
+
+def test_masking_preserves_only_a_whole_lowercase_oci_digest() -> None:
+    digest = "a" * 64
+    shell = (
+        'source "$CP_LIBRARY"; '
+        'printf "%s\\n" "$DIGEST" "$BARE" "$UPPER" "$SHORT" "$TOKEN" | cp_mask_text'
+    )
+    env = os.environ | {
+        "CP_LIBRARY": str(LIBRARY),
+        "DIGEST": f"sha256:{digest}",
+        "BARE": digest,
+        "UPPER": "SHA256:" + "A" * 64,
+        "SHORT": "sha256:" + "b" * 63,
+        "TOKEN": "eyJabcdefgh.abcdefgh",
+    }
+    result = subprocess.run(
+        ["bash", "-c", shell], env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        f"sha256:{digest}",
+        "<redacted>",
+        "SHA256:<redacted>",
+        "sha256:<redacted>",
+        "<token>",
+    ]
+
+
+def test_masking_exempts_only_whole_public_key_markers() -> None:
+    key = "A" * 64
+    lines = [
+        f"PUBLIC_KEY_SPKI platform={key}",
+        f"PUBLIC_KEY_SPKI release={key}",
+        key,
+        f"PUBLIC_KEY_SPKI other={key}",
+        f"PUBLIC_KEY_SPKI platform={key} token",
+        f"prefix PUBLIC_KEY_SPKI platform={key}",
+    ]
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_mask_text'],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        input="\n".join(lines) + "\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout.splitlines()[:2] == lines[:2]
+    assert all(key not in line and "<redacted>" in line for line in result.stdout.splitlines()[2:])
+
+
+def test_cp_sanitise_streams_each_line_before_producer_finishes() -> None:
+    process = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; '
+            '{ printf "first\\n"; sleep 2; printf "second\\n"; } | cp_sanitise',
+        ],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdout is not None
+    ready, _, _ = select.select([process.stdout], [], [], 1)
+    assert ready, "first line was buffered until the producer finished"
+    started = time.monotonic()
+    assert process.stdout.readline() == "first\n"
+    assert time.monotonic() - started < 1
+    assert process.poll() is None
+    output, error = process.communicate(timeout=5)
+    assert process.returncode == 0, error
+    assert output == "second\n"
 
 
 @pytest.fixture
@@ -392,7 +1040,7 @@ def test_stack_up_fails_on_non_not_found_error(
         env=env | {"AZ_STACK_ERROR": "InternalServerError"},
     )
     assert result.returncode != 0
-    assert "Unable to read deployment stack generation (code Unknown)." in result.stderr
+    assert "Unable to read deployment stack state (code Unknown)." in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -444,6 +1092,369 @@ def test_stack_up_refuses_unknown_stack_name(
     assert result.returncode != 0
     assert "Unsupported deployment stack name." in result.stderr
     assert not log_path.exists()
+
+
+def test_no_wait_stack_up_polls_until_deployment_completes(tmp_path: Path) -> None:
+    params = tmp_path / "parameters.json"
+    params.write_text("{}", encoding="utf-8")
+    calls = tmp_path / "calls.txt"
+    script = f"""
+source '{LIBRARY}'
+state_reads=0
+json_reads=0
+az() {{
+  printf '%s\\n' "$*" >>"$CALLS"
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then
+        if [ -f "$CALLS.created" ]; then echo Deploying; else echo Succeeded; fi
+      elif [[ " $* " == *" --query tags.generation "* ]]; then
+        echo g123abc
+      elif [[ " $* " == *" --query deploymentId "* ]]; then
+        echo old-deploy
+      elif [[ " $* " == *" -o json "* ]]; then
+        json_reads=0
+        [ ! -f "$CALLS.json_reads" ] || json_reads=$(<"$CALLS.json_reads")
+        json_reads=$((json_reads + 1))
+        printf '%s' "$json_reads" >"$CALLS.json_reads"
+        if (( json_reads == 1 )); then
+          echo '{{"properties":{{"provisioningState":"Deploying","deploymentId":"deploy"}}}}'
+        else
+          echo '{{"properties":{{"provisioningState":"Succeeded","deploymentId":"deploy"}}}}'
+        fi
+      fi
+      ;;
+    "stack group create")
+      touch "$CALLS.created"
+      ;;
+    "deployment operation group")
+      echo '[{{"properties":{{"provisioningState":"Running"}}}}]'
+      ;;
+  esac
+}}
+CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
+  cp_stack_up cp-platform rg main.bicep '{params}' DenyDelete
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"CALLS": str(calls), "CP_PROGRESS_SECONDS": "30"},
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    entries = calls.read_text(encoding="utf-8").splitlines()
+    assert any(
+        entry.startswith("stack group create ") and "--no-wait" in entry for entry in entries
+    )
+    assert any(entry.startswith("deployment operation group list ") for entry in entries)
+
+
+@pytest.mark.parametrize(("action", "state"), [("up", "Failed"), ("down", "Failed")])
+def test_no_wait_stack_failure_is_not_success(action: str, state: str) -> None:
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Succeeded
+      elif [[ " $* " == *" --query tags.generation "* ]]; then echo g123abc
+      elif [[ " $* " == *" --query deploymentId "* ]]; then echo old-deploy
+      else echo '{{"properties":{{"provisioningState":"{state}","deploymentId":"new-deploy"}}}}'
+      fi ;;
+    "stack group create"|"stack group delete") : ;;
+  esac
+}}
+cp_report_stack_failure() {{ echo failure-report; }}
+CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
+  cp_stack_{action} cp-platform rg {"main.bicep /dev/null DenyDelete" if action == "up" else ""}
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=10
+    )
+    assert result.returncode == 1
+    assert "ended in state failed" in result.stderr
+    if action == "up":
+        assert "failure-report" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "stack",
+    ["cp-platform", "cp-cloud", "cp-site-r1a2b3c", "cp-tierb-r1a2b3c", "cp-tierb-site-r1a2b3c"],
+)
+@pytest.mark.parametrize("action", ["up", "down"])
+def test_stack_failures_report_masked_operations(stack: str, action: str) -> None:
+    message = f"Failure for {GUID} " + "x" * 250
+    operations = json.dumps(
+        [
+            {
+                "properties": {
+                    "provisioningState": "Failed",
+                    "targetResource": {"resourceType": "Example/type", "resourceName": "item"},
+                    "statusCode": "BadRequest",
+                    "statusMessage": {"error": {"code": "SkuNotAvailable", "message": message}},
+                }
+            }
+        ]
+    )
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Succeeded
+      elif [[ " $* " == *" --query tags.generation "* ]]; then echo g123abc
+      else echo /subscriptions/sub/resourceGroups/rg/providers/Microsoft.Resources/deployments/test
+      fi ;;
+    "stack group create"|"stack group delete") return 1 ;;
+    "deployment operation group") printf '%s\\n' "$OPERATIONS" ;;
+  esac
+}}
+cp_stack_{action} '{stack}' rg {"main.bicep /dev/null none" if action == "up" else ""}
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"OPERATIONS": operations},
+        timeout=10,
+    )
+    assert result.returncode == 1
+    assert "SkuNotAvailable" in result.stderr
+    assert "Failure for <id>" in result.stderr
+    assert GUID not in result.stderr
+    line = next(line for line in result.stderr.splitlines() if "SkuNotAvailable" in line)
+    assert len(line.split("|")[-2].strip()) <= 240
+
+
+def test_no_wait_delete_reports_failure_with_unchanged_deployment_id(tmp_path: Path) -> None:
+    reads = tmp_path / "reads"
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Succeeded
+      elif [[ " $* " == *" --query deploymentId "* ]]; then echo deploy
+      else
+        n=0; [ ! -f '{reads}' ] || n=$(<'{reads}')
+        n=$((n + 1)); echo "$n" >'{reads}'
+        if (( n == 1 )); then state=Succeeded; else state=Failed; fi
+        printf '{{"provisioningState":"%s","deploymentId":"deploy"}}\\n' "$state"
+      fi ;;
+    "stack group delete") : ;;
+  esac
+}}
+CP_STACK_NO_WAIT=true CP_STALL_SECONDS=10 CP_WAIT_INTERVAL=1 cp_stack_down cp-platform rg
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=5
+    )
+    assert result.returncode == 1
+    assert "ended in state failed" in result.stderr
+    assert int(reads.read_text(encoding="utf-8")) == 2
+
+
+def test_stack_settle_resets_previous_state() -> None:
+    script = f"""
+source '{LIBRARY}'
+CP_STACK_SETTLED_STATE=failed
+az() {{ echo Succeeded; }}
+cp_stack_settle cp-platform rg
+printf 'state=%s\\n' "$CP_STACK_SETTLED_STATE"
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=5
+    )
+    assert result.returncode == 0
+    assert result.stdout == "state=\n"
+
+
+def test_no_wait_stack_up_waits_for_new_deployment(tmp_path: Path) -> None:
+    reads = tmp_path / "reads"
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Succeeded
+      elif [[ " $* " == *" --query tags.generation "* ]]; then echo g123abc
+      elif [[ " $* " == *" --query deploymentId "* ]]; then echo old-deploy
+      else
+        n=0; [ ! -f '{reads}' ] || n=$(<'{reads}')
+        n=$((n + 1)); echo "$n" >'{reads}'
+        if (( n == 1 )); then id=old-deploy; else id=new-deploy; fi
+        printf '{{"provisioningState":"Succeeded","deploymentId":"%s"}}\\n' "$id"
+      fi ;;
+    "stack group create") : ;;
+  esac
+}}
+CP_STACK_NO_WAIT=true CP_STALL_SECONDS=3 CP_WAIT_INTERVAL=1 \
+  cp_stack_up cp-platform rg main.bicep /dev/null DenyDelete
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+    assert int(reads.read_text(encoding="utf-8")) >= 2
+
+
+def test_no_wait_stale_terminal_state_stalls() -> None:
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Succeeded
+      elif [[ " $* " == *" --query tags.generation "* ]]; then echo g123abc
+      elif [[ " $* " == *" --query deploymentId "* ]]; then echo old-deploy
+      else echo '{{"provisioningState":"Succeeded","deploymentId":"old-deploy"}}'
+      fi ;;
+    "stack group create") : ;;
+  esac
+}}
+CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
+  cp_stack_up cp-platform rg main.bicep /dev/null DenyDelete
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=10
+    )
+    assert result.returncode == 4
+    assert "stalled" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "Initializing",
+        "Validating",
+        "Waiting",
+        "Deploying",
+        "Creating",
+        "Deleting",
+        "Running",
+        "Accepted",
+        "InProgress",
+    ],
+)
+@pytest.mark.parametrize("operation_active", [False, True])
+def test_non_terminal_stack_state_waits_and_only_active_operation_counts(
+    state: str, operation_active: bool
+) -> None:
+    operations = '[{"properties":{"provisioningState":"Running"}}]' if operation_active else "[]"
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  if [[ "$1 $2 $3" == "stack group show" ]]; then
+    printf '{{"provisioningState":"%s","deploymentId":"deploy"}}\\n' "$STATE"
+  elif [[ "$1 $2 $3 $4" == "deployment operation group list" ]]; then
+    echo "$OPERATIONS"
+  fi
+}}
+CP_WAIT_ACTIVE=false
+cp_stack_settle_probe cp-platform rg || status=$?
+[[ "${{status:-0}}" == 1 && "$CP_WAIT_ACTIVE" == "$EXPECTED_ACTIVE" ]]
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ
+        | {
+            "STATE": state.swapcase(),
+            "OPERATIONS": operations,
+            "EXPECTED_ACTIVE": str(operation_active).lower(),
+        },
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_stack_running_operation_refreshes_stall_window(tmp_path: Path) -> None:
+    reads = tmp_path / "reads"
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Deploying
+      else
+        n=0; [ ! -f '{reads}' ] || n=$(<'{reads}')
+        n=$((n + 1)); echo "$n" >'{reads}'
+        if (( n <= 3 )); then state=Deploying; else state=Succeeded; fi
+        printf '{{"provisioningState":"%s","deploymentId":"deploy"}}\\n' "$state"
+      fi ;;
+    "deployment operation group") echo '[{{"properties":{{"provisioningState":"Running"}}}}]' ;;
+  esac
+}}
+CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 cp_stack_settle cp-platform rg
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+    assert int(reads.read_text(encoding="utf-8")) >= 4
+
+
+def test_stack_settle_stall_names_stack_and_state(tmp_path: Path) -> None:
+    script = f"""
+source '{LIBRARY}'
+az() {{
+  case "$1 $2 $3" in
+    "stack group show")
+      if [[ " $* " == *" --query provisioningState "* ]]; then echo Deploying
+      elif [[ " $* " == *" -o json "* ]]; then
+        echo '{{"properties":{{"provisioningState":"Deploying","deploymentId":"deploy"}}}}'
+      fi
+      ;;
+    "deployment operation group") echo '[]' ;;
+  esac
+}}
+CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 cp_stack_settle cp-platform rg
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"CP_PROGRESS_SECONDS": "30"},
+        timeout=10,
+    )
+    assert result.returncode == 4
+    assert "deployment stack cp-platform in state deploying: stalled" in result.stderr
+
+
+def test_stack_down_fails_when_resource_group_is_missing() -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; az() {{ "
+            "echo 'ERROR: (ResourceGroupNotFound) missing'; return 1; }; "
+            "cp_stack_down cp-platform rg",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "Resource group rg was not found." in result.stderr
+
+
+def test_cloud_down_missing_resource_group_reports_failed_result(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_STACK_ERROR"] = "ERROR: (ResourceGroupNotFound) missing"
+    result = run_azure("/azure cloud-zone-down", env)
+    assert result.returncode == 1
+    assert "Resource group rg-test was not found." in result.stdout
+    assert [line for line in result.stdout.splitlines() if line.startswith("RESULT ")] == [
+        "RESULT command=cloud-zone-down status=failed exit=1"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -499,78 +1510,201 @@ def test_stack_up_passes_deny_mode_and_excluded_actions(
 
 def _sign_in_fakes(tmp_path: Path) -> dict[str, str]:
     calls = tmp_path / "calls.txt"
-    curl = tmp_path / "curl"
-    curl.write_text(
-        """#!/usr/bin/env bash
-printf 'curl %s\\n' "$*" >> "$CALLS"
-for ((index = 1; index <= $#; index++)); do
-  if [ "${!index}" = "-o" ]; then
-    next=$((index + 1))
-    output="${!next}"
-  fi
-done
-printf '%s' '{"value":"assertion-value"}' > "$output"
-""",
-        encoding="utf-8",
-    )
     az = tmp_path / "az"
     az.write_text(
         """#!/usr/bin/env bash
 printf 'az %s\\n' "$*" >> "$CALLS"
-for argument in "$@"; do
-  case "$argument" in
-    @*) printf 'file %s\\n' "$(cat "${argument#@}")" >> "$CALLS" ;;
-  esac
-done
 """,
         encoding="utf-8",
     )
-    curl.chmod(0o755)
     az.chmod(0o755)
     env = os.environ | {
         "CALLS": str(calls),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
-        "AZURE_CLIENT_ID": "client",
-        "AZURE_TENANT_ID": "tenant",
-        "AZURE_SUBSCRIPTION_ID": "subscription",
-        "CP_SIGN_IN_RENEW_SECONDS": "0",
-        "CP_WAIT_INTERVAL": "1",
+        "CP_SIGN_IN_RENEW_SECONDS": "2",
     }
-    env.pop("ACTIONS_ID_TOKEN_REQUEST_URL", None)
-    env.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN", None)
     return env
 
 
-def test_wait_renews_the_sign_in_with_a_new_assertion(tmp_path: Path) -> None:
+def test_reauth_hook_runs_only_after_sign_in_interval(tmp_path: Path) -> None:
     env = _sign_in_fakes(tmp_path) | {
-        "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example/request?api-version=1",
-        "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-secret",  # noqa: S105
+        "CP_REAUTH_COMMAND": 'printf "renew\\n" >>"$CALLS"; test -n "$CP_SIGN_IN_AT"',
+        "CP_SIGN_IN_RENEW_SECONDS": "2",
     }
-    subprocess.run(
-        ["bash", "-c", f"source '{LIBRARY}'; cp_wait condition 2 false"],
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; cp_command_start test; az account show; "
+            "CP_SIGN_IN_AT=$(($(date +%s) - 10)); export CP_SIGN_IN_AT; "
+            "az account show; az account show",
+        ],
         capture_output=True,
         check=False,
         text=True,
         env=env,
     )
+    assert result.returncode == 0, result.stderr
     calls = (tmp_path / "calls.txt").read_text(encoding="utf-8").splitlines()
-    assert any("audience=api://AzureADTokenExchange" in call for call in calls)
-    assert any(
-        call.startswith("az login --service-principal --username client --tenant tenant")
-        for call in calls
-    )
-    assert "file assertion-value" in calls
-    assert "az account set --subscription subscription --only-show-errors" in calls
-    assert not any("request-secret" in call for call in calls)
-    assert not any(call.startswith("az ") and "assertion-value" in call for call in calls)
+    assert calls == ["az account show", "renew", "az account show", "az account show"]
 
 
-def test_wait_does_not_sign_in_outside_github_actions(tmp_path: Path) -> None:
-    subprocess.run(
-        ["bash", "-c", f"source '{LIBRARY}'; cp_wait condition 2 false"],
+def test_reauth_at_interval_preserves_sign_in_time_in_child(tmp_path: Path) -> None:
+    env = _sign_in_fakes(tmp_path) | {
+        "CP_REAUTH_COMMAND": 'printf "renew %s\\n" "$CP_SIGN_IN_AT" >>"$CALLS"',
+    }
+    date = tmp_path / "date"
+    date.write_text("#!/bin/sh\nprintf '100\\n'\n", encoding="utf-8")
+    date.chmod(0o755)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; cp_command_start test; "
+            "CP_SIGN_IN_AT=98; export CP_SIGN_IN_AT; "
+            f"bash -c 'source \"{LIBRARY}\"; cp_keep_signed_in'",
+        ],
         capture_output=True,
         check=False,
         text=True,
-        env=_sign_in_fakes(tmp_path),
+        env=env,
     )
-    assert not (tmp_path / "calls.txt").exists()
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "calls.txt").read_text(encoding="utf-8") == "renew 100\n"
+
+
+def test_failed_reauth_hook_is_masked_and_does_not_stop_azure_call(tmp_path: Path) -> None:
+    env = _sign_in_fakes(tmp_path) | {
+        "CP_REAUTH_COMMAND": (
+            "printf 'ERROR: secret abcdefghijklmnopqrstuvwxyz0123456789"
+            "ABCDEFGHIJKLMN\\n' >&2; exit 7"
+        ),
+        "CP_SIGN_IN_RENEW_SECONDS": "2",
+    }
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; cp_command_start test; "
+            "CP_SIGN_IN_AT=$(($(date +%s) - 10)); export CP_SIGN_IN_AT; az account show",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Azure sign-in renewal failed (exit 7)." in result.stderr
+    assert result.stderr.splitlines() == [
+        "Azure sign-in renewal failed (exit 7).",
+        "ERROR: secret <redacted>",
+    ]
+    assert "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMN" not in result.stderr
+    assert result.stderr.count("Azure sign-in renewal failed") == 1
+    assert (tmp_path / "calls.txt").read_text(encoding="utf-8").splitlines() == ["az account show"]
+
+
+def test_azure_call_has_its_own_timeout(tmp_path: Path) -> None:
+    env = _sign_in_fakes(tmp_path) | {"CP_AZ_CALL_TIMEOUT": "1"}
+    az = Path(env["PATH"].split(":")[0]) / "az"
+    az.write_text("#!/usr/bin/env bash\nsleep 10\n", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", "-c", f"source '{LIBRARY}'; az account show"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        timeout=5,
+    )
+    assert result.returncode == 124
+
+
+def test_azure_call_succeeds_without_timeout_command(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text("#!/bin/sh\nprintf 'called\\n' >>\"$AZ_LOG\"\n", encoding="utf-8")
+    az.chmod(0o755)
+    result = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            f"source '{LIBRARY}'; az account show",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"PATH": str(tmp_path), "AZ_LOG": str(tmp_path / "calls")},
+        timeout=5,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "calls").read_text(encoding="utf-8") == "called\n"
+
+
+@pytest.mark.parametrize(("exit_code", "expected"), [(1, 75), (0, 0)])
+def test_unbounded_azure_call_reports_expired_maximum(
+    tmp_path: Path, exit_code: int, expected: int
+) -> None:
+    az = tmp_path / "az"
+    az.write_text(f'#!/bin/sh\n: > "$AZ_FINISHED"\nexit {exit_code}\n', encoding="utf-8")
+    az.chmod(0o755)
+    date = tmp_path / "date"
+    date.write_text(
+        '#!/bin/sh\nif [ -e "$AZ_FINISHED" ]; then echo 102; else echo 100; fi\n',
+        encoding="utf-8",
+    )
+    date.chmod(0o755)
+    result = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            f"source '{LIBRARY}'; CP_MAX_END_EPOCH=101; az account show",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"PATH": str(tmp_path), "AZ_FINISHED": str(tmp_path / "finished")},
+        timeout=5,
+    )
+    assert (tmp_path / "finished").exists()
+    assert result.returncode == expected
+    assert result.stderr == ("az: maximum run time reached\n" if expected == 75 else "")
+
+
+def test_azure_ops_commands_do_not_reference_github_credentials() -> None:
+    paths = [ROOT / "scripts" / "azure-ops.sh", *(ROOT / "scripts" / "azure-ops.d").rglob("*")]
+    for path in paths:
+        if path.is_file() and "__pycache__" not in path.parts:
+            contents = path.read_text(encoding="utf-8")
+            for forbidden in ("ACTIONS_ID_TOKEN_REQUEST", "GITHUB_TOKEN", "gh auth"):
+                assert forbidden not in contents, f"{forbidden} in {path}"
+
+
+def test_maximum_runtime_result_is_resumable_before_azure_call(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text(
+        '#!/bin/sh\ntouch "$AZ_CALLED"\nsleep 30\n',
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; cp_command_start test-command 'test-command arg'; "
+            "az account show",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "AZ_CALLED": str(tmp_path / "az-called"),
+            "CP_MAX_MINUTES": "0",
+        },
+        timeout=5,
+    )
+    assert result.returncode == 75
+    assert result.stdout.splitlines() == [
+        'RESULT command=test-command status=incomplete exit=75 resume="test-command arg"'
+    ]
+    assert not (tmp_path / "az-called").exists()

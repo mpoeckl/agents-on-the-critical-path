@@ -188,10 +188,7 @@ main() {
     echo "Invalid run ID; expected r followed by six lower-case hexadecimal characters."
     return 1
   }
-  [[ "$2" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || {
-    echo "Invalid release version; expected a commit hash and build number."
-    return 1
-  }
+  cp_release_version_check "$2" || return $?
   cp_init || return 1
   cp_deadline 110 || return 1
   tier_b_site_install_extensions || return 1
@@ -574,9 +571,14 @@ tier_b_site_run() {
   local status
   if main "$@"; then
     status=0
+    [ "$TIER_B_SITE_CONTINUATION" = false ] || status=75
   else
     status=$?
-    tier_b_site_report_failure
+    if [ "$TIER_B_SITE_CONTINUATION" = true ]; then
+      status=75
+    else
+      [ "$status" -eq 75 ] || tier_b_site_report_failure
+    fi
   fi
   [ -z "$TIER_B_SITE_TEMP_DIR" ] || tier_b_site_cleanup "$status"
   return "$status"

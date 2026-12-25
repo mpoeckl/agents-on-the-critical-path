@@ -1342,9 +1342,30 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
     (tmp_path / "run-command.json").write_text(json.dumps(response), encoding="utf-8")
     az = tmp_path / "az"
     az.write_text(
-        "#!/usr/bin/env bash\n"
-        'printf \'%s\\n\' "$*" >> "$AZ_LOG"\n'
-        'if [ "$1 $2 $3" = "vm run-command invoke" ]; then cat "$AZ_RUN_COMMAND"; fi\n',
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "with Path(os.environ['AZ_LOG']).open('a', encoding='utf-8') as log:\n"
+        "    log.write(json.dumps(args) + '\\n')\n"
+        "if args[:3] == ['vm', 'run-command', 'show']:\n"
+        "    name = args[args.index('--run-command-name') + 1]\n"
+        "    resource = Path(os.environ['AZ_LOG'] + '.' + name)\n"
+        "    if resource.exists():\n"
+        "        print(resource.read_text())\n"
+        "    else:\n"
+        "        print('ERROR: (ResourceNotFound) no prior command', file=sys.stderr)\n"
+        "        raise SystemExit(1)\n"
+        "if args[:3] == ['vm', 'run-command', 'create']:\n"
+        "    message = json.loads(Path(os.environ['AZ_RUN_COMMAND']).read_text())"
+        "['value'][0]['message']\n"
+        "    output = message.split('[stdout]\\n', 1)[1].split('\\n\\n[stderr]', 1)[0]\n"
+        "    resource = {'properties': {'provisioningState': 'Succeeded',"
+        " 'instanceView': {'executionState': 'Succeeded', 'exitCode': 0,"
+        " 'output': output, 'error': ''}}}\n"
+        "    Path(os.environ['AZ_LOG'] + '.' + args[args.index('--run-command-name') + 1])"
+        ".write_text(json.dumps(resource))\n"
+        "",
         encoding="utf-8",
     )
     az.chmod(0o755)
@@ -1352,6 +1373,7 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
         **os.environ,
         "AZ_LOG": str(tmp_path / "az.log"),
         "AZ_RUN_COMMAND": str(tmp_path / "run-command.json"),
+        "AZURE_LOCATION": "eastus",
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
     result = subprocess.run(
@@ -1376,17 +1398,23 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
     assert "Node verify:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node monitoring:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node agent:\ncontainers not ready or restarted:\nline" in result.stdout
-    calls = (tmp_path / "az.log").read_text(encoding="utf-8").splitlines()
-    assert len(calls) == 7
-    assert all("--command-id RunShellScript" in call for call in calls)
-    assert any("_site-node-states.sh" in call for call in calls)
-    assert any("_site-node-flux.sh" in call for call in calls)
-    assert "_site-node-flux.sh" in calls[1]
-    assert "_site-node-workloads.sh" in calls[2]
-    assert any("_site-node-verify.sh" in call for call in calls)
-    assert any("_site-node-logs.sh" in call for call in calls)
-    assert any("_site-node-monitoring.sh" in call for call in calls)
-    assert any("_site-node-agent.sh" in call for call in calls)
+    calls = [
+        json.loads(line) for line in (tmp_path / "az.log").read_text(encoding="utf-8").splitlines()
+    ]
+    creates = [call for call in calls if call[:3] == ["vm", "run-command", "create"]]
+    assert len(creates) == 7
+    names = [call[call.index("--run-command-name") + 1] for call in creates]
+    assert names == [
+        "cp-site-node-states",
+        "cp-site-node-flux",
+        "cp-site-node-workloads",
+        "cp-site-node-verify",
+        "cp-site-node-logs",
+        "cp-site-node-monitoring",
+        "cp-site-node-agent",
+    ]
+    assert all(call[call.index("--async-execution") + 1] == "true" for call in creates)
+    assert all(call[call.index("--timeout-in-seconds") + 1] == "300" for call in creates)
 
 
 def test_failure_report_runs_node_diagnostics_only_for_a_connected_cluster() -> None:

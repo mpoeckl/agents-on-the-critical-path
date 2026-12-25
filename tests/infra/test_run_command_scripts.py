@@ -28,17 +28,6 @@ def test_node_scripts_start_with_the_bash_interpreter_line(tmp_path: Path, comma
     captured = tmp_path / "captured.sh"
     binary = tmp_path / "bin"
     binary.mkdir()
-    fake_az = binary / "az"
-    fake_az.write_text(
-        """#!/usr/bin/env bash
-for argument in "$@"; do
-  case "$argument" in @*) cp "${argument#@}" "$CAPTURED" ;; esac
-done
-printf '%s\\n' "$RESPONSE"
-""",
-        encoding="utf-8",
-    )
-    fake_az.chmod(0o755)
     script = f"""
 set -euo pipefail
 TEMP_DIR="$WORK"
@@ -46,6 +35,10 @@ CLEANUP_MODE=false
 FLOW_DEADLINE=0
 RG_SITE=rg-test
 site_node_name() {{ printf 'vm-test\\n'; }}
+cp_vm_run_command() {{
+  cp "${{4#@}}" "$CAPTURED"
+  printf '%s\\n' "$RESPONSE"
+}}
 run_node_script() {{
 {function}
 }}
@@ -75,15 +68,18 @@ run_node_script "set -euo pipefail; printf 'ok\\n'"
 @pytest.mark.parametrize(
     ("command", "fragment"),
     [
-        ("link-loss-check.sh", '--scripts "$(printf \'#!/usr/bin/env bash\\n%s\' "$1")"'),
+        ("link-loss-check.sh", "cp_vm_run_command \\"),
         ("tier-b-e2e.sh", "printf '#!/usr/bin/env bash\\nset -euo pipefail\\n"),
-        ("telemetry-canary-check.sh", "printf '#!/usr/bin/env bash\\nset -- %q %q %q\\n'"),
+        ("telemetry-canary-check.sh", 'set -- "$arg1" "$arg2" "$arg3"'),
     ],
 )
 def test_inline_run_command_scripts_start_with_the_bash_interpreter_line(
     command: str, fragment: str
 ) -> None:
-    assert fragment in (COMMANDS / command).read_text(encoding="utf-8")
+    text = (COMMANDS / command).read_text(encoding="utf-8")
+    assert fragment in text
+    if command == "telemetry-canary-check.sh":
+        assert "--protected-parameters" in text
 
 
 def test_node_tools_do_not_need_jq() -> None:

@@ -82,7 +82,7 @@ main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: /azure mirror-images"
   cp_init
   cp_deadline 90
-  local entries outputs registry client state remaining payload result response index count
+  local entries outputs registry client state remaining payload result response index count run_status
   local mirror source digest status rows="" failed=false
   entries="$(read_mirrors)" || return 1
   remaining="$(cp_remaining)"
@@ -122,8 +122,9 @@ main() {
   (( remaining > 0 )) || cp_fail "The mirror deadline expired."
   # The script is passed literally to Run Command, not expanded on the runner.
   # shellcheck disable=SC2016
-  response="$(timeout "$remaining" az vm run-command invoke --resource-group "$RG_PLATFORM" \
-    --name "$machine" --command-id RunShellScript --scripts '
+  run_status=0
+  response="$(cp_vm_run_command "$RG_PLATFORM" "$machine" mirror-images '
+set -- "$arg1" "$arg2" "$arg3"
 python3 - "$1" "$2" "$3" <<'"'"'PY'"'"'
 import base64
 import json
@@ -180,8 +181,13 @@ except Exception:
     print("MIRROR_ERROR")
     sys.exit(1)
 PY
-' --parameters "arg1=$registry" "arg2=$client" "arg3=$payload" \
-    -o json --only-show-errors 2>/dev/null)" || cp_fail "Private registry check failed."
+' --parameters "arg1=$registry" "arg2=$client" "arg3=$payload")" || run_status=$?
+  if [ "$run_status" -ne 0 ]; then
+    case "$run_status" in
+      4|75) started_machine=false; return "$run_status" ;;
+      *) cp_fail "Private registry check failed." ;;
+    esac
+  fi
   result="$(jq -r '.value[]?.message // empty' <<<"$response" |
     sed -n 's/^MIRROR_RESULT=//p')" || cp_fail "Private registry check failed."
   count="$(jq 'length' <<<"$entries")"
@@ -195,12 +201,17 @@ PY
     status="$(jq -r ".[$index]" <<<"$result")"
     if [ "$status" = absent ]; then
       remaining="$(cp_remaining)"
-      if (( remaining > 0 )) && timeout "$remaining" az acr import --name "${registry%%.*}" \
-        --resource-group "$RG_PLATFORM" --source "$source@$digest" --repository "$mirror" \
-        --output none --only-show-errors >/dev/null 2>&1; then
+      response=""
+      if (( remaining > 0 )) && response="$(timeout "$remaining" az acr import \
+        --name "${registry%%.*}" --resource-group "$RG_PLATFORM" --source "$source@$digest" \
+        --repository "$mirror" --output none --only-show-errors 2>&1)"; then
         status=imported
       else
         status=failed
+        printf 'Image import %s failed (code %s).\n' "$mirror" \
+          "$(cp_az_error_code "$response")" >&2
+        response="$(cp_wait_error_message "$response")"
+        printf '%s\n' "${response:-Image import failed.}" >&2
       fi
     fi
     [ "$status" != failed ] || failed=true

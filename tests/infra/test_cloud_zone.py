@@ -548,6 +548,17 @@ case "$1 $2 $3" in
       if [ "$name" = "cp-platform" ]; then printf '%s\\n' "${AZ_PLATFORM_STATE:-Succeeded}"
       elif [[ "$name" == cp-site-* ]]; then printf '%s\\n' "${AZ_SITE_STATE:-Succeeded}"
       else printf '%s\\n' "${AZ_CLOUD_STATE:-Succeeded}"; fi
+    elif [ -z "$query" ]; then
+      state="${AZ_CLOUD_STATE:-Succeeded}"
+      [[ "$name" == cp-platform ]] && state="${AZ_PLATFORM_STATE:-Succeeded}"
+      [[ "$name" == cp-site-* ]] && state="${AZ_SITE_STATE:-Succeeded}"
+      jq -cn --arg state "$state" '{properties:{provisioningState:$state,
+        deploymentId:"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.Resources/deployments/deploy-cp-cloud",
+        resources:[]},outputs:{cloudVnetName:{value:"vnet-cp-cloud-12345678"}}}'
+    elif [ "$query" = "deploymentId" ]; then
+      deployment='/subscriptions/test/resourceGroups/rg-test/providers/'
+      deployment+='Microsoft.Resources/deployments/deploy-cp-cloud'
+      printf '%s\\n' "$deployment"
     elif [ "$query" = "outputs.${AZ_MISSING_OUTPUT:-never}.value" ]; then printf 'null\\n'
     elif [ "$query" = "outputs.openAiAccountName.value" ]; then printf '%s\\n' '"oai-cp-test"'
     elif [ "$query" = "outputs.openAiDeploymentName.value" ]; then printf '%s\\n' '"gpt-5.4-mini"'
@@ -681,7 +692,9 @@ case "$1 $2 $3" in
   "containerapp job show")
     probe_query="{id: id, container: properties.template.containers"
     probe_query+="[?name=='site-probe'] | [0]}"
-    if [ "$query" = "$probe_query" ]; then
+    if [ "$query" = 'properties.template.containers[0].image' ]; then
+      printf '%s\\n' "${AZ_PROVISIONING_IMAGE:-registry.example.test/provision:current}"
+    elif [ "$query" = "$probe_query" ]; then
       if [ -n "${AZ_SITE_PROBE_DEFINITION:-}" ]; then
         printf '%s\\n' "$AZ_SITE_PROBE_DEFINITION"
       else
@@ -713,7 +726,28 @@ case "$1 $2 $3" in
       printf '{}\\n'
     fi
     ;;
-  "containerapp job execution") printf '%s\\n' "${AZ_EXECUTION_STATUS:-Succeeded}" ;;
+  "containerapp job execution")
+    if [ "$4" = list ]; then
+      printf '%s\\n' "${AZ_EXECUTION_LIST:-[]}"
+    else
+      status="${AZ_EXECUTION_STATUS:-Succeeded}"
+      if [ -n "${AZ_EXECUTION_SEQUENCE:-}" ]; then
+        IFS=, read -r -a statuses <<<"$AZ_EXECUTION_SEQUENCE"
+        count=0
+        [ ! -f "$AZ_EXECUTION_COUNT" ] || read -r count <"$AZ_EXECUTION_COUNT"
+        index=$count
+        (( index < ${#statuses[@]} )) || index=$((${#statuses[@]} - 1))
+        status="${statuses[index]}"
+        printf '%s\\n' "$((count + 1))" >"$AZ_EXECUTION_COUNT"
+      fi
+      if [ "$query" = "properties.status" ]; then
+        printf '%s\\n' "$status"
+      else
+        jq -cn --arg status "$status" '{properties:{status:$status,
+          startTime:"2026-12-22T00:00:00Z",endTime:""}}'
+      fi
+    fi
+    ;;
   "account get-access-token") printf '%s\\n' "${AZ_TOKEN_VALUE:-test-token-canary}" ;;
   "cognitiveservices account deployment")
     printf '%s\\n' '{"modelName":"gpt-5.4-mini","modelVersion":"2026-03-17",'
@@ -927,6 +961,7 @@ print(status)
         "AZ_RESOURCE_LIST_COUNT": str(tmp_path / "resource-list-count"),
         "AZ_SECRET_COUNT": str(tmp_path / "secret-count"),
         "AZ_SECRET_CAPTURE_DIR": str(tmp_path),
+        "AZ_EXECUTION_COUNT": str(tmp_path / "execution-count"),
         "AZ_FILE_MODE_CAPTURE": str(tmp_path / "secret-file-modes"),
         "AZ_TEMP_DIR_CAPTURE": str(tmp_path / "temporary-directory"),
         "CURL_ARGUMENT_CAPTURE": str(tmp_path / "curl-arguments"),
@@ -969,6 +1004,35 @@ def test_cloud_zone_up_requires_platform_success(fake_az: tuple[dict[str, str], 
     assert "Run /azure platform-up first" in result.stdout
     assert "unbound variable" not in result.stdout + result.stderr
     assert "stack group create" not in log.read_text(encoding="utf-8")
+
+
+def test_cloud_zone_up_preserves_stall_exit_status_and_result(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _log = fake_az
+    env.update(
+        {
+            "AZ_CLOUD_STATE": "Deploying",
+            "CP_STALL_SECONDS": "1",
+            "CP_WAIT_INTERVAL": "0",
+            "CP_PROGRESS_SECONDS": "1",
+        }
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure cloud-zone-up"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        cwd=ROOT,
+        timeout=10,
+    )
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert [line for line in result.stdout.splitlines() if line.startswith("RESULT ")] == [
+        "RESULT command=cloud-zone-up status=stalled exit=4"
+    ]
+    assert "stalled" in result.stdout
+    assert "Failed resource:" not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize(

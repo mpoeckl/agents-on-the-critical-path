@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -258,6 +259,77 @@ phase_wait record 1 || true
         "incident_drill.sh start t123abc record 2026-12-05T08:00:00Z hello-decision"
     )
     assert _events(tmp_path)[1] == "incident_drill.sh status t123abc record"
+
+
+@pytest.mark.parametrize("bad_field", ["", "caseId", "decisionId", "holdId"])
+def test_phase_identifiers_and_masked_evidence(bad_field: str) -> None:
+    record = {
+        "step": "record",
+        "outcome": "passed",
+        "caseId": CASE,
+        "decisionId": DECISION,
+        "versions": {"workflow": "v" * 60},
+        "noise": "11111111-2222-4333-8444-555555555555 10.1.2.3 " + "x" * 60,
+    }
+    hold = {"step": "hold", "outcome": "passed", "caseId": CASE, "holdId": HOLD, "result": "set"}
+    if bad_field in record:
+        record[bad_field] = "<redacted>"
+    if bad_field == "holdId":
+        hold[bad_field] = "<redacted>"
+    script = (
+        _source()
+        + """
+record="$(cp_mask_text <<<"$TEST_RECORD")"
+hold="$(cp_mask_text <<<"$TEST_HOLD")"
+phase_line record "$record"
+phase_line preserve "$hold"
+printf '%s\\n' "$DRILL_RECORD_JSON"
+"""
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"TEST_RECORD": json.dumps(record), "TEST_HOLD": json.dumps(hold)},
+        timeout=30,
+    )
+    assert (result.returncode == 0) == (not bad_field)
+    if bad_field:
+        assert f"Invalid {bad_field}." in result.stderr
+        assert "<redacted>" not in result.stderr
+    else:
+        assert json.loads(result.stdout)["versions"]["workflow"] == "<redacted>"
+
+
+@pytest.mark.parametrize("message_id", ["msg-0123456789ABCDEFGHJKMNPQRS", "<redacted>"])
+def test_partner_submission_validates_message_id(message_id: str) -> None:
+    script = (
+        _source()
+        + """
+KEY_VAULT_ID=vault PARTNER_GATEWAY=gateway PARTITION=partition APPLICATION=application
+CP_PARTNER_TOKEN_ISSUER=issuer CP_PARTNER_TOKEN_AUDIENCE=audience
+run_node_tool() { printf '%s\\n' "$TEST_RESPONSE" | cp_mask_text; }
+partner_submission
+"""
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ
+        | {
+            "TEST_RESPONSE": json.dumps(
+                {"httpStatus": 202, "status": "ok", "messageId": message_id}
+            )
+        },
+        timeout=30,
+    )
+    assert (result.returncode == 0) == (message_id != "<redacted>")
+    if message_id == "<redacted>":
+        assert "Invalid messageId." in result.stderr
+        assert message_id not in result.stderr
 
 
 @pytest.mark.parametrize(

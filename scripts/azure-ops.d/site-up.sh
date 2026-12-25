@@ -112,14 +112,10 @@ main() {
     profile="$version"
     version=""
   fi
-  case "$profile" in
-    lean|gpu|fidelity) ;;
-    *) echo "Unknown site profile."; return 1 ;;
-  esac
+  site_profile_valid "$profile" || { echo "Unknown site profile."; return 1; }
   local requested_mode="${CP_IDENTITY_MODE:-workload-identity}"
-  if [ -n "$version" ] && [[ ! "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]]; then
-    echo "Invalid release version; expected a commit hash and build number."
-    return 1
+  if [ -n "$version" ]; then
+    cp_release_version_check "$version" || return $?
   fi
   cp_init || return 1
   CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
@@ -282,4 +278,7 @@ main() {
   printf '%s' "$rows" | cp_table "Phase" "State" "Duration"
 }
 
+if [ "$#" -ge 2 ] && [ -n "$2" ]; then
+  site_profile_valid "$2" || cp_release_version_check "$2" || exit $?
+fi
 main "$@" 2>&1 | cp_sanitise

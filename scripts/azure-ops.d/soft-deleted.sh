@@ -148,5 +148,9 @@ main() {
 if main "$@" 2>&1 | cp_sanitise; then
   :
 else
-  exit 1
+  command_status="${PIPESTATUS[0]}"
+  case "$command_status" in
+    4|75) exit "$command_status" ;;
+    *) exit 1 ;;
+  esac
 fi

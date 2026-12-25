@@ -15,6 +15,19 @@ COMMAND = ROOT / "scripts/azure-ops.d/soft-deleted.sh"
 GUID = "12345678-9ABC-4def-8123-456789abcdef"
 
 
+@pytest.mark.parametrize("status", [0, 1, 4, 75])
+def test_sanitising_pipeline_preserves_command_status(status: int) -> None:
+    wrapper = "if main " + COMMAND.read_text(encoding="utf-8").rsplit("\nif main ", 1)[1]
+    script = f"set -o pipefail; main() {{ return {status}; }}; cp_sanitise() {{ cat; }}\n{wrapper}"
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == status
+
+
 @pytest.fixture
 def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
     log_path = tmp_path / "az-arguments.txt"

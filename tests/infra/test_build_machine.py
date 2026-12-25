@@ -142,15 +142,28 @@ def mirror_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
 import base64, json, os, sys
 args = sys.argv[1:]
 with open(os.environ["MIRROR_LOG"], "a") as log:
-    log.write(json.dumps(args[:3] if args[:3] == ["vm", "run-command", "invoke"] else args) + "\\n")
+    log.write(json.dumps(args[:3] if args[:2] == ["vm", "run-command"] else args) + "\\n")
 if args[:3] == ["stack", "group", "show"]:
     print(json.dumps({"registryLoginServer": {"value": "example.azurecr.io"},
                       "buildMachineName": {"value": "vm-cp-build"},
                       "buildIdentityClientId": {"value": "12345678-9abc-4def-8123-456789abcdef"}}))
 elif args[:2] == ["vm", "get-instance-view"]:
     print(os.environ.get("MIRROR_STATE", "PowerState/deallocated"))
-elif args[:3] == ["vm", "run-command", "invoke"]:
+elif args[:3] == ["vm", "run-command", "show"]:
+    if not os.path.exists(os.environ["MIRROR_RESULT"]):
+        print("ERROR: (ResourceNotFound) absent", file=sys.stderr)
+        sys.exit(1)
+    with open(os.environ["MIRROR_RESULT"]) as result:
+        output = result.read()
+    print(json.dumps({"properties": {"provisioningState": "Succeeded",
+        "instanceView": {"executionState": "Succeeded", "exitCode": 0, "output": output}}}))
+elif args[:3] == ["vm", "run-command", "create"]:
     if os.environ.get("MIRROR_RUN_FAIL"):
+        sys.exit(1)
+    if (args[args.index("--run-command-name") + 1] != "cp-mirror-images" or
+            args[args.index("--async-execution") + 1] != "true"):
+        sys.exit(1)
+    if 'set -- "$arg1" "$arg2" "$arg3"' not in args[args.index("--script") + 1]:
         sys.exit(1)
     i = args.index("--parameters")
     params = [arg.split("=", 1) if "=" in arg else ["", arg] for arg in args[i + 1:i + 4]]
@@ -160,9 +173,10 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
         sys.exit(1)
     entries = json.loads(base64.b64decode(params[2][1], validate=True))
     statuses = [os.environ.get("MIRROR_FIRST", "absent")] + ["present"] * (len(entries) - 1)
-    print(json.dumps({"value": [{"message": "[stdout]\\nMIRROR_RESULT="
-                                + json.dumps(statuses) + "\\n[stderr]\\n"}]}))
+    with open(os.environ["MIRROR_RESULT"], "w") as result:
+        result.write("MIRROR_RESULT=" + json.dumps(statuses))
 elif args[:2] == ["acr", "import"] and os.environ.get("MIRROR_IMPORT_FAIL"):
+    print(os.environ.get("MIRROR_IMPORT_ERROR", ""), file=sys.stderr)
     sys.exit(1)
 elif args[:2] == ["vm", "deallocate"] and os.environ.get("MIRROR_DEALLOCATE_FAIL"):
     sys.exit(1)
@@ -175,6 +189,7 @@ elif args[:2] == ["vm", "deallocate"] and os.environ.get("MIRROR_DEALLOCATE_FAIL
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "MIRROR_LOG": str(log),
+            "MIRROR_RESULT": str(tmp_path / "mirror-result"),
             "AZURE_RESOURCE_GROUP": "rg-test",
             "AZURE_LOCATION": "swedencentral",
         },
@@ -206,6 +221,7 @@ def test_mirror_imports_only_verified_missing_entries(
     assert result.returncode == exit_code, result.stdout + result.stderr
     assert f"| thirdparty/mssql-server | {expected} |" in result.stdout
     calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 1
     imports = [call for call in calls if call[:2] == ["acr", "import"]]
     assert len(imports) == (1 if first == "absent" else 0)
     if imports:
@@ -217,6 +233,31 @@ def test_mirror_imports_only_verified_missing_entries(
         assert args[args.index("--repository") + 1] == "thirdparty/mssql-server"
     assert any(call[:2] == ["vm", "deallocate"] for call in calls)
     assert "12345678-9abc-4def-8123-456789abcdef" not in result.stdout + result.stderr
+
+
+def test_mirror_import_reports_masked_error(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = mirror_az
+    env["MIRROR_IMPORT_FAIL"] = "1"
+    env["MIRROR_IMPORT_ERROR"] = (
+        "ERROR: (ImportDenied) blocked 11111111-2222-4333-8444-555555555555 "
+        + "eyJ"
+        + "x" * 50
+        + ".payload.signature "
+        + "word " * 100
+    )
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 1
+    assert result.stderr.splitlines()[0] == (
+        "Image import thirdparty/mssql-server failed (code ImportDenied)."
+    )
+    lines = result.stderr.splitlines()
+    assert len(lines) == 2
+    assert lines[1].startswith("ERROR: (ImportDenied) blocked <id> <token>")
+    assert len(lines[1]) <= 240
+    assert "11111111-2222-4333-8444-555555555555" not in result.stdout + result.stderr
+    assert "eyJ" + "x" * 50 not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("failure", ["run", "deallocate"])
@@ -401,11 +442,23 @@ elif args[:2] == ["vm", "start"] and os.environ.get("REGISTRY_START_FAIL"):
     sys.exit(1)
 elif args[:2] == ["vm", "deallocate"] and os.environ.get("REGISTRY_CLEANUP_FAIL"):
     sys.exit(1)
-elif args[:3] == ["vm", "run-command", "invoke"]:
-    print(json.dumps({"value": [{"code": "ProvisioningState/succeeded",
-        "message": os.environ.get("REGISTRY_GUEST", "Enable succeeded: \\n[stdout]\\n"
-            "resolve-login-server private\\nresolve-data-endpoint private\\n"
-            "authenticate ok\\ncatalogue 120 repositories\\n\\n[stderr]\\n")}]}))
+elif args[:3] == ["vm", "run-command", "show"]:
+    calls = [json.loads(line) for line in open(os.environ["REGISTRY_LOG"], encoding="utf-8")]
+    created = next((call for call in calls if call[:3] == ["vm", "run-command", "create"]), None)
+    if created is None:
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+        sys.exit(1)
+    output = os.environ.get("REGISTRY_GUEST",
+        "resolve-login-server private\\nresolve-data-endpoint private\\n"
+        "authenticate ok\\ncatalogue 120 repositories\\n")
+    print(json.dumps({"tags": {
+        "cp-script-hash": created[created.index("--tags") + 1].split("=", 1)[1]},
+        "properties": {"provisioningState": "Succeeded", "instanceView": {
+            "executionState": "Succeeded", "exitCode": 0, "output": output, "error": ""}}}))
+elif args[:3] == ["vm", "run-command", "create"]:
+    print("{}")
+elif args[:3] == ["vm", "run-command", "delete"]:
+    print("{}")
 """,
         encoding="utf-8",
     )
@@ -453,7 +506,7 @@ def test_registry_check_machine_lifecycle_and_parameters(
         assert any(call[:2] == ["vm", action] for call in calls) is (
             state == "PowerState/deallocated"
         )
-    command = next(call for call in calls if call[:3] == ["vm", "run-command", "invoke"])
+    command = next(call for call in calls if call[:3] == ["vm", "run-command", "create"])
     index = command.index("--parameters")
     assert command[index + 1 : index + 5] == [
         "arg1=example.azurecr.io",
@@ -537,7 +590,7 @@ def test_registry_check_cleans_up_and_rejects_bad_guest_output(
 ) -> None:
     env, log = registry_az
     if failure == "guest":
-        env["REGISTRY_GUEST"] = "[stdout]\\nresolve-login-server private\\n[stderr]\\n"
+        env["REGISTRY_GUEST"] = "resolve-login-server private\\n"
     else:
         env[f"REGISTRY_{failure.upper()}_FAIL"] = "1"
     result = run_azure("registry-check", env)
@@ -558,7 +611,7 @@ def test_registry_check_reports_each_guest_prefix(
         "authenticate ok",
         "catalogue 120 repositories",
     ]
-    env["REGISTRY_GUEST"] = "[stdout]\n" + "\n".join(lines[:passed]) + "\n[stderr]\n"
+    env["REGISTRY_GUEST"] = "\n".join(lines[:passed]) + "\n"
     result = run_azure("registry-check", env)
     assert (result.returncode == 0) is (passed == 4), result.stdout + result.stderr
     for index, (check, success) in enumerate(
@@ -599,7 +652,7 @@ def test_registry_check_rejects_noncanonical_guest_lines(
     registry_az: tuple[dict[str, str], Path], guest: str
 ) -> None:
     env, log = registry_az
-    env["REGISTRY_GUEST"] = "[stdout]\n" + guest + "\n[stderr]\n"
+    env["REGISTRY_GUEST"] = guest + "\n"
     result = run_azure("registry-check", env)
     output = result.stdout + result.stderr
     assert result.returncode == 1, output

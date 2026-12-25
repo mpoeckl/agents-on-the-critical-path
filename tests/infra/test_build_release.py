@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -23,7 +25,8 @@ REGISTRY = "crcp1234567890123456789.azurecr.io"
 CLIENT_ID = "11111111-2222-3333-4444-555555555555"
 PUBLIC_KEY = (
     "-----BEGIN PUBLIC KEY-----\n"
-    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE" + "A" * 87 + "==\n"
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2cmiU3mz6Tx5v2yUMqHmZk2G/hKR\n"
+    "F3LruOwsAIgo8x+EwPmBsxEF9zVWcERVweEqf6yRXrTMVkTkqo9Q4NiMcg==\n"
     "-----END PUBLIC KEY-----\n"
 )
 UNITS = {
@@ -44,6 +47,73 @@ UNITS = {
 def _write_executable(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
     path.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    ("version", "valid"),
+    [
+        ("abcdef0-42", True),
+        ("abcdef0-202612231037", True),
+        ("release_candidate-1", True),
+        ("_" * 39, True),
+        (".release", False),
+        ("-release", False),
+        ("release+1", False),
+        ("1.2.3.4", False),
+        ("x1.2.3.4y", False),
+        ("eyJabcdefgh", False),
+        ("12345678-1234-1234-1234-123456789abc", False),
+        ("a" * 40, False),
+    ],
+)
+def test_guest_release_version_validation_matches_library(
+    tmp_path: Path, version: str, valid: bool
+) -> None:
+    tools = tmp_path / "tools"
+    (tools / "bin").mkdir(parents=True)
+    (tools / "versions.json").touch()
+    marker = tmp_path / "reached-mktemp"
+    _write_executable(tools / "bin" / "mktemp", '#!/bin/sh\n: >"$MARKER"\nexit 1\n')
+    env = os.environ | {"CP_BUILD_TOOLS_DIR": str(tools), "MARKER": str(marker)}
+    library = ROOT / "scripts/azure-ops.d/lib.sh"
+    bash = require_tool("bash")
+    result = subprocess.run(  # noqa: S603
+        [bash, "-c", 'source "$1"; cp_release_version_valid "$2"', "bash", str(library), version],
+        capture_output=True,
+        check=False,
+        env=env,
+    )
+    assert (result.returncode == 0) is valid
+    scripts = [
+        [
+            str(BUILD),
+            "https://example.com/owner/repo.git",
+            COMMIT,
+            version,
+            REGISTRY,
+            "vault-test",
+            "release-key",
+            "platform-key",
+            CLIENT_ID,
+        ],
+        [
+            str(ROOT / "scripts/build/read-summary.sh"),
+            REGISTRY,
+            version,
+            CLIENT_ID,
+            "site",
+            f"oci://{REGISTRY}/releases/platform",
+            f"oci://{REGISTRY}/releases/local-zone",
+        ],
+    ]
+    for args in scripts:
+        marker.unlink(missing_ok=True)
+        subprocess.run([bash, *args], capture_output=True, check=False, env=env)  # noqa: S603
+        assert marker.exists() is valid
+
+
+def test_maximum_release_version_and_longest_suffix_fit_oci_tag() -> None:
+    assert len("a" * 39 + "-admission-policy") <= 128
 
 
 @pytest.fixture
@@ -423,7 +493,7 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
 ) -> None:
     result = _run_build(release_environment)
     assert result.returncode == 0, result.stderr + result.stdout
-    receipt = json.loads(result.stdout.splitlines()[-1])
+    receipt = json.loads(next(line for line in result.stdout.splitlines() if line.startswith("{")))
     summary = json.loads((release_environment["capture"] / "summary.json").read_text())
     assert summary["version"] == VERSION
     assert summary["commit"] == COMMIT
@@ -454,12 +524,13 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     )
     assert not Path(summary_push["args"][2].split(":", 1)[0]).is_absolute()
     assert Path(summary_push["cwd"]) == Path(summary_push["docker_config"]).parent
-    assert receipt["images"]["workflow-host"].startswith("sha256:")
+    assert receipt["images"] == dict.fromkeys(UNITS)
     assert receipt["scan"]["workflow-host"] == [0, 120, 240, 110, 0]
-    assert receipt["platformArtefact"] == summary["platformArtefact"]["digest"]
-    assert receipt["releaseArtefact"] == summary["releaseArtefact"]["digest"]
-    assert receipt["invalidReleaseArtefact"] == summary["invalidReleaseArtefact"]["digest"]
-    assert receipt["admissionProbeArtefacts"] == summary["admissionProbeArtefacts"]
+    assert "sha256:" not in json.dumps(receipt)
+    assert receipt["admissionProbeArtefacts"] == {
+        "image": {"tag": f"{VERSION}-admission-image"},
+        "policy": {"tag": f"{VERSION}-admission-policy"},
+    }
     invalid_push = next(
         call
         for call in _calls(release_environment)
@@ -927,7 +998,7 @@ def test_failed_build_step_has_no_summary_and_twelve_images_fit(
 
     result = _run_build(release_environment, add_two_images=True)
     assert result.returncode == 0, result.stderr + result.stdout
-    summary_line = result.stdout.splitlines()[-1]
+    summary_line = next(line for line in result.stdout.splitlines() if line.startswith("{"))
     receipt = json.loads(summary_line)
     full_summary = json.loads(
         (release_environment["capture"] / "summary.json").read_text(encoding="utf-8")
@@ -989,6 +1060,8 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
             VERSION,
             CLIENT_ID,
             "site",
+            f"oci://{REGISTRY}/releases/platform",
+            f"oci://{REGISTRY}/releases/local-zone",
         ],
         capture_output=True,
         text=True,
@@ -997,18 +1070,16 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    site = json.loads(result.stdout)
-    assert set(site) == {
-        "version",
-        "platformRepository",
-        "releaseRepository",
-        "platformArtefact",
-        "releaseArtefact",
-        "invalidReleaseArtefact",
-        "admissionProbeArtefacts",
-        "platformPublicKey",
-        "releasePublicKey",
-    }
+    site = result.stdout.splitlines()
+    assert site[:3] == [
+        f"RELEASE_FIELD version={VERSION}",
+        "CHECK tags=ok",
+        "CHECK repositories=ok",
+    ]
+    assert "CHECK images=ok" not in site
+    assert not any(
+        line.startswith(("RELEASE_DIGEST image.", "RELEASE_FIELD image.")) for line in site
+    )
     image_result = subprocess.run(  # noqa: S603
         [
             bash,  # noqa: S607
@@ -1017,6 +1088,8 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
             VERSION,
             CLIENT_ID,
             "images",
+            f"oci://{REGISTRY}/releases/platform",
+            f"oci://{REGISTRY}/releases/local-zone",
         ],
         capture_output=True,
         text=True,
@@ -1025,9 +1098,15 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
         timeout=30,
     )
     assert image_result.returncode == 0, image_result.stderr
-    images = json.loads(image_result.stdout)
-    assert set(images) == {"version", "images"}
-    assert all(reference.startswith(f"{REGISTRY}/") for reference in images["images"].values())
+    images = image_result.stdout.splitlines()
+    assert images[:3] == [
+        f"RELEASE_FIELD version={VERSION}",
+        "CHECK tags=ok",
+        "CHECK repositories=ok",
+    ]
+    assert "CHECK images=ok" in images
+    assert any(line.startswith("RELEASE_DIGEST image.") for line in images)
+    assert any(line.startswith("RELEASE_FIELD image.") for line in images)
     assert len(result.stdout.encode()) < 3500
     assert len(image_result.stdout.encode()) < 3500
     login_calls = [
@@ -1043,6 +1122,205 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
         and Path(call["docker_config"]).is_relative_to(release_environment["tool_dir"])
         for call in login_calls
     )
+
+
+def test_read_summary_tag_markers_match_library_and_reject_old_tags(
+    release_environment: dict[str, Any],
+) -> None:
+    built = _run_build(release_environment)
+    assert built.returncode == 0, built.stderr + built.stdout
+    summary_path = release_environment["capture"] / "summary.json"
+    original = json.loads(summary_path.read_text(encoding="utf-8"))
+    environment = release_environment["env"].copy() | {"FAKE_SUMMARY": str(summary_path)}
+    bash = require_tool("bash")
+    library = ROOT / "scripts/azure-ops.d/lib.sh"
+    fields = {
+        "platform": ("platformArtefact",),
+        "release": ("releaseArtefact",),
+        "invalid": ("invalidReleaseArtefact",),
+        "admission-image": ("admissionProbeArtefacts", "image"),
+        "admission-policy": ("admissionProbeArtefacts", "policy"),
+    }
+
+    def read(version: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603
+            [
+                bash,
+                str(ROOT / "scripts/build/read-summary.sh"),
+                REGISTRY,
+                version,
+                CLIENT_ID,
+                "site",
+                f"oci://{REGISTRY}/releases/platform",
+                f"oci://{REGISTRY}/releases/local-zone",
+            ],
+            capture_output=True,
+            text=True,
+            env=environment,
+            check=False,
+            timeout=30,
+        )
+
+    for version in (VERSION, "abcdef0-202612231037", "custom_release"):
+        summary = json.loads(json.dumps(original))
+        summary["version"] = version
+        for field, path in fields.items():
+            tag = subprocess.run(  # noqa: S603
+                [
+                    bash,
+                    "-c",
+                    'source "$1"; cp_release_artefact_tag "$2" "$3"',
+                    "bash",
+                    str(library),
+                    version,
+                    field,
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            artefact = summary
+            for key in path:
+                artefact = artefact[key]
+            artefact["tag"] = tag
+        summary_path.write_text(json.dumps(summary), encoding="utf-8")
+        result = read(version)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[:3] == [
+            f"RELEASE_FIELD version={version}",
+            "CHECK tags=ok",
+            "CHECK repositories=ok",
+        ]
+        for field, path in fields.items():
+            artefact = summary
+            for key in path:
+                artefact = artefact[key]
+            correct = artefact["tag"]
+            artefact["tag"] = "old-tag"
+            summary_path.write_text(json.dumps(summary), encoding="utf-8")
+            result = read(version)
+            assert result.returncode == 1
+            assert result.stdout.splitlines() == [
+                f"RELEASE_FIELD version={version}",
+                "CHECK tags=mismatch",
+            ]
+            assert result.stderr == f"Release tag mismatch: {field}; run build-release again.\n"
+            artefact["tag"] = correct
+
+    summary["invalidReleaseArtefact"] = None
+    summary["admissionProbeArtefacts"] = None
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    optional = read(version)
+    assert optional.returncode == 0, optional.stderr
+    assert optional.stdout.splitlines()[:3] == [
+        f"RELEASE_FIELD version={version}",
+        "CHECK tags=ok",
+        "CHECK repositories=ok",
+    ]
+
+
+def test_read_summary_repository_and_image_markers(
+    release_environment: dict[str, Any],
+) -> None:
+    built = _run_build(release_environment)
+    assert built.returncode == 0, built.stderr + built.stdout
+    summary_path = release_environment["capture"] / "summary.json"
+    original = json.loads(summary_path.read_text(encoding="utf-8"))
+    original["images"]["extra-service"] = f"{REGISTRY}/extra-service@sha256:" + "f" * 64
+    environment = release_environment["env"].copy() | {"FAKE_SUMMARY": str(summary_path)}
+    bash = require_tool("bash")
+    platform = f"oci://{REGISTRY}/releases/platform"
+    release = f"oci://{REGISTRY}/releases/local-zone"
+
+    def read(
+        summary: dict[str, Any], expected_release: str = release
+    ) -> subprocess.CompletedProcess[str]:
+        summary_path.write_text(json.dumps(summary), encoding="utf-8")
+        return subprocess.run(  # noqa: S603
+            [
+                bash,
+                str(ROOT / "scripts/build/read-summary.sh"),
+                REGISTRY,
+                VERSION,
+                CLIENT_ID,
+                "images",
+                platform,
+                expected_release,
+            ],
+            capture_output=True,
+            text=True,
+            env=environment,
+            check=False,
+            timeout=30,
+        )
+
+    result = read(original)
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[:3] == [
+        f"RELEASE_FIELD version={VERSION}",
+        "CHECK tags=ok",
+        "CHECK repositories=ok",
+    ]
+    assert "CHECK images=ok" in lines
+    assert len(result.stdout.encode("utf-8")) < 4096
+    openssl = require_tool("openssl")
+    for name in ("platform", "release"):
+        matching = [line for line in lines if line.startswith(f"PUBLIC_KEY_SPKI {name}=")]
+        assert len(matching) == 1
+        validated = subprocess.run(  # noqa: S603
+            [openssl, "pkey", "-pubin", "-inform", "DER", "-noout"],
+            input=base64.b64decode(matching[0].split("=", 1)[1], validate=True),
+            capture_output=True,
+            check=False,
+        )
+        assert validated.returncode == 0
+    assert len(original["images"]) == 12
+    for field in ("platform", "release", "invalid-release", "admission-image", "admission-policy"):
+        assert len([line for line in lines if line.startswith(f"RELEASE_DIGEST {field}=")]) == 1
+    for key, reference in original["images"].items():
+        path, digest = reference.removeprefix(f"{REGISTRY}/").split("@")
+        assert f"RELEASE_DIGEST image.{key}={digest}" in lines
+        assert f"RELEASE_FIELD image.{key}.path={path}" in lines
+    masked = subprocess.run(  # noqa: S603
+        [bash, "-c", 'source "$1"; cp_mask_text', "bash", str(ROOT / "scripts/azure-ops.d/lib.sh")],
+        input=result.stdout,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert masked.stdout == result.stdout
+
+    mismatch = read(original, "oci://elsewhere/release")
+    assert mismatch.returncode == 1
+    assert mismatch.stdout.splitlines()[-1] == "CHECK repositories=mismatch"
+    mismatch = read(original | {"platformRepository": "oci://elsewhere/platform"})
+    assert mismatch.returncode == 1
+    assert mismatch.stdout.splitlines()[-1] == "CHECK repositories=mismatch"
+    invalid_key = read(original | {"platformPublicKey": "-----BEGIN PUBLIC KEY-----\ninvalid!!"})
+    assert invalid_key.returncode == 1
+    assert invalid_key.stderr == "Invalid release public key.\n"
+    invalid_digest = json.loads(json.dumps(original))
+    invalid_digest["admissionProbeArtefacts"]["image"]["digest"] = "sha256:invalid"
+    mismatch = read(invalid_digest)
+    assert mismatch.returncode == 1
+    assert mismatch.stderr == "Invalid release artefact digest.\n"
+    for images in (
+        {},
+        {"x" * 40: f"{REGISTRY}/valid@sha256:" + "a" * 64},
+        {"x" * 39: f"{REGISTRY}/valid@sha256:" + "a" * 64},
+        {"valid": f"{REGISTRY}/" + "x" * 40 + "@sha256:" + "a" * 64},
+        {"valid": f"{REGISTRY}/" + "x" * 39 + "@sha256:" + "a" * 64},
+        {"valid": f"{REGISTRY}/1.2.3.4@sha256:" + "a" * 64},
+        {"eyJabcdefgh": f"{REGISTRY}/valid@sha256:" + "a" * 64},
+        {"valid": "other.azurecr.io/valid@sha256:" + "a" * 64},
+        {"valid": f"{REGISTRY}/valid@sha256:invalid"},
+    ):
+        changed = original | {"images": images}
+        mismatch = read(changed)
+        assert mismatch.returncode == 1
+        assert mismatch.stdout.splitlines()[-1] == "CHECK images=mismatch"
+        assert "RELEASE_DIGEST" not in mismatch.stdout
 
 
 @pytest.mark.parametrize("df_fails", [False, True])
@@ -1069,7 +1347,16 @@ def test_read_summary_reports_failed_acr_login_and_removes_temporary_directory(
     bash = shutil.which("bash")
     assert bash is not None
     result = subprocess.run(  # noqa: S603
-        [bash, str(ROOT / "scripts/build/read-summary.sh"), REGISTRY, VERSION, CLIENT_ID, "site"],
+        [
+            bash,
+            str(ROOT / "scripts/build/read-summary.sh"),
+            REGISTRY,
+            VERSION,
+            CLIENT_ID,
+            "site",
+            f"oci://{REGISTRY}/releases/platform",
+            f"oci://{REGISTRY}/releases/local-zone",
+        ],
         capture_output=True,
         text=True,
         env=environment,
@@ -1095,6 +1382,42 @@ def test_read_summary_reports_failed_acr_login_and_removes_temporary_directory(
 def build_command_environment(tmp_path: Path) -> dict[str, str]:
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
+    _write_executable(
+        fake_bin / "git",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            if args[:1] == ["-C"]:
+                args = args[2:]
+            if args[:1] == ["ls-remote"] and os.environ.get("FAKE_GIT_LOG"):
+                log = Path(os.environ["FAKE_GIT_LOG"])
+                count = int(log.read_text()) + 1 if log.exists() else 1
+                log.write_text(str(count))
+                if count <= int(os.environ.get("FAKE_GIT_TRANSIENT", "0")):
+                    print("connection reset by peer", file=sys.stderr)
+                    raise SystemExit(1)
+            if os.environ.get("FAKE_GIT_FAILURE") == " ".join(args):
+                raise SystemExit(128)
+            if args == ["rev-parse", "HEAD"]:
+                print(os.environ["FAKE_SOURCE_COMMIT"])
+            elif args == ["remote", "get-url", "origin"]:
+                print(os.environ.get("FAKE_SOURCE_REPOSITORY",
+                                     "git@example.org:team/project.git"))
+            elif args == ["status", "--porcelain", "--untracked-files=no"]:
+                print(os.environ.get("FAKE_SOURCE_CHANGES", ""), end="")
+            elif args[:1] == ["ls-remote"]:
+                print(os.environ.get("FAKE_REMOTE_COMMIT", os.environ["FAKE_SOURCE_COMMIT"])
+                      + "\\trefs/heads/main")
+            else:
+                raise SystemExit(1)
+            """
+        ),
+    )
     log = tmp_path / "az-calls.jsonl"
     az = fake_bin / "az"
     az.write_text(
@@ -1133,30 +1456,96 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 pass
             elif args[:2] == ["vm", "show"]:
                 pass
-            elif args[:3] == ["vm", "run-command", "invoke"]:
-                script = args[args.index("--scripts") + 1]
-                if script.endswith("/scripts/build/read-summary.sh"):
-                    calls = [
-                        json.loads(line)
-                        for line in Path(os.environ["AZ_COMMAND_LOG"]).read_text().splitlines()
-                    ]
-                    index = sum(call[:3] == ["vm", "run-command", "invoke"] for call in calls) - 1
-                    responses = json.loads(os.environ["AZ_RELEASE_RESPONSES"])
-                    response = responses[min(index, len(responses) - 1)]
-                    print(response.get("output", ""))
-                    print(response.get("error", ""), file=sys.stderr)
-                    raise SystemExit(response.get("exit", 0))
-                if script.endswith("/scripts/build/tools.sh"):
+            elif args[:3] == ["vm", "run-command", "show"]:
+                name = args[args.index("--run-command-name") + 1]
+                resource = Path(os.environ["AZ_COMMAND_LOG"] + "." + name)
+                if not resource.exists():
+                    print("ERROR: (ResourceNotFound) no run command", file=sys.stderr)
+                    raise SystemExit(1)
+                raw = Path(str(resource) + ".raw")
+                if raw.exists():
+                    print(raw.read_text(encoding="utf-8"), end="")
+                else:
+                    print(resource.read_text(encoding="utf-8"))
+            elif args[:3] == ["vm", "run-command", "delete"]:
+                name = args[args.index("--run-command-name") + 1]
+                resource = Path(os.environ["AZ_COMMAND_LOG"] + "." + name)
+                resource.unlink(missing_ok=True)
+                Path(str(resource) + ".raw").unlink(missing_ok=True)
+            elif args[:3] == ["vm", "run-command", "create"] and args[
+                args.index("--run-command-name") + 1
+            ].startswith("cp-release-summary-"):
+                name = args[args.index("--run-command-name") + 1]
+                calls = [
+                    json.loads(line)
+                    for line in Path(os.environ["AZ_COMMAND_LOG"]).read_text().splitlines()
+                ]
+                index = sum(
+                    call[:3] == ["vm", "run-command", "create"]
+                    and call[call.index("--run-command-name") + 1].startswith(
+                        "cp-release-summary-"
+                    )
+                    for call in calls
+                ) - 1
+                responses = json.loads(os.environ["AZ_RELEASE_RESPONSES"])
+                response = responses[min(index, len(responses) - 1)]
+                if "create_error" in response:
+                    print(response["create_error"], file=sys.stderr)
+                    raise SystemExit(1)
+                if "local_exit" in response:
+                    raise SystemExit(response["local_exit"])
+                if "show_output" in response:
+                    resource = Path(os.environ["AZ_COMMAND_LOG"] + "." + name)
+                    resource.write_text("{}", encoding="utf-8")
+                    Path(str(resource) + ".raw").write_text(
+                        response["show_output"], encoding="utf-8"
+                    )
+                    raise SystemExit(0)
+                try:
+                    old_response = json.loads(response.get("output", ""))
+                    message = old_response["value"][0]["message"]
+                    output = message.split("[stdout]\\n", 1)[1].split("\\n[stderr]\\n", 1)[0]
+                    error = message.split("[stderr]\\n", 1)[1]
+                except (IndexError, KeyError, TypeError, json.JSONDecodeError):
+                    output = response.get("output", "")
+                    error = response.get("error", "")
+                exit_code = response.get("exit", 0)
+                resource = {
+                    "tags": {
+                        "cp-script-hash": args[args.index("--tags") + 1].split("=", 1)[1]
+                    },
+                    "properties": {
+                        "provisioningState": "Succeeded",
+                        "instanceView": {
+                            "executionState": "Succeeded" if exit_code == 0 else "Failed",
+                            "exitCode": exit_code,
+                            "output": output,
+                            "error": error,
+                        },
+                    },
+                }
+                Path(os.environ["AZ_COMMAND_LOG"] + "." + name).write_text(
+                    json.dumps(resource), encoding="utf-8"
+                )
+            elif args[:3] == ["vm", "run-command", "create"]:
+                name = args[args.index("--run-command-name") + 1]
+                if name == "cp-build-tools":
                     stdout = "build-tools: ready"
                 else:
+                    image_count = int(os.environ.get("AZ_RECEIPT_IMAGE_COUNT", "1"))
+                    image_digests = {
+                        ("workflow-host" if index == 1 else f"sample-image-{index:02d}"):
+                        "sha256:" + "a" * 64
+                        for index in range(1, image_count + 1)
+                    }
                     summary = {
                         "version": os.environ.get("AZ_RECEIPT_VERSION", "0123456-42"),
                         "commit": os.environ.get(
                             "AZ_RECEIPT_COMMIT",
                             "0123456789abcdef0123456789abcdef01234567",
                         ),
-                        "images": {"workflow-host": "sha256:" + "a" * 64},
-                        "scan": {"workflow-host": [0, 1, 2, 3, 4]},
+                        "images": dict.fromkeys(image_digests),
+                        "scan": {name: [0, 1, 2, 3, 4] for name in image_digests},
                         "platformArtefact": os.environ.get(
                             "AZ_RECEIPT_PLATFORM_DIGEST", "sha256:" + "b" * 64
                         ),
@@ -1188,13 +1577,43 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                         stdout = "build-release: source\\nbuild-release: summary\\n" + json.dumps(
                             summary, separators=(",", ":")
                         )
+                        markers = [
+                            "BUILD_DIGEST images/" + key + "=" + value
+                            for key, value in image_digests.items()
+                        ] + [
+                            "BUILD_DIGEST platform=" + summary["platformArtefact"],
+                            "BUILD_DIGEST release=" + summary["releaseArtefact"],
+                            "BUILD_DIGEST invalid-release=" + summary["invalidReleaseArtefact"],
+                            "BUILD_DIGEST admission-image="
+                            + summary["admissionProbeArtefacts"]["image"]["digest"],
+                            "BUILD_DIGEST admission-policy="
+                            + summary["admissionProbeArtefacts"]["policy"]["digest"],
+                        ]
+                        mode = os.environ.get("AZ_RECEIPT_MARKER_MODE")
+                        if mode == "missing":
+                            markers = []
+                        elif mode == "malformed":
+                            markers[0] = "BUILD_DIGEST images/workflow-host=sha256:invalid"
+                        if mode != "missing-commit":
+                            markers.append("BUILD_COMMIT " + summary["commit"][:12])
+                        stdout += "\\n" + "\\n".join(markers)
                 response = {
-                    "value": [{
-                        "code": "ProvisioningState/succeeded",
-                        "message": "[stdout]\\n" + stdout + "\\n\\n[stderr]\\n",
-                    }]
+                    "tags": {
+                        "cp-script-hash": args[args.index("--tags") + 1].split("=", 1)[1]
+                    },
+                    "properties": {
+                        "provisioningState": "Succeeded",
+                        "instanceView": {
+                            "executionState": "Succeeded",
+                            "exitCode": 0,
+                            "output": stdout,
+                            "error": "",
+                        },
+                    }
                 }
-                print(json.dumps(response))
+                Path(os.environ["AZ_COMMAND_LOG"] + "." + name).write_text(
+                    json.dumps(response), encoding="utf-8"
+                )
             else:
                 raise SystemExit("unexpected fake az call: " + " ".join(args))
             """
@@ -1202,15 +1621,15 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
         encoding="utf-8",
     )
     _write_executable(az, az.read_text(encoding="utf-8"))
-    return os.environ | {
+    return {key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")} | {
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "AZ_COMMAND_LOG": str(log),
         "AZURE_RESOURCE_GROUP": "rg-platform",
         "AZURE_LOCATION": "swedencentral",
-        "GITHUB_SHA": COMMIT,
-        "GITHUB_RUN_NUMBER": "42",
-        "GITHUB_SERVER_URL": "https://github.com",
-        "GITHUB_REPOSITORY": "mpoeckl/agents-on-the-critical-path",
+        "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+        "CP_WAIT_INTERVAL": "0",
+        "FAKE_SOURCE_COMMIT": COMMIT,
+        "CP_RELEASE_NUMBER": VERSION,
     }
 
 
@@ -1284,25 +1703,367 @@ def _release_response(message: str, code: str = "ProvisioningState/succeeded") -
     return json.dumps({"value": [{"code": code, "message": message}]})
 
 
+def test_release_fake_returns_raw_show_output(release_read_environment: dict[str, str]) -> None:
+    environment = release_read_environment
+    environment["AZ_RELEASE_RESPONSES"] = json.dumps([{"show_output": "raw\nvalue"}])
+    az = str(Path(environment["PATH"].split(os.pathsep)[0]) / "az")
+    command = [az, "vm", "run-command"]
+    subprocess.run(  # noqa: S603
+        [*command, "create", "--run-command-name", "cp-release-summary-site"],
+        env=environment,
+        capture_output=True,
+        check=True,
+    )
+    result = subprocess.run(  # noqa: S603
+        [*command, "show", "--run-command-name", "cp-release-summary-site"],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout == "raw\nvalue"
+
+
 def _count_calls(calls: list[list[str]], prefix: list[str]) -> int:
     return sum(call[: len(prefix)] == prefix for call in calls)
+
+
+def _parse_release_markers(markers: str, kind: str = "site") -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        [
+            require_tool("bash"),
+            "-c",
+            'source "$1"; cp_release_parse_markers "$2"',
+            "parse",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            kind,
+        ],
+        input=markers,
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+
+def _site_marker_lines() -> list[str]:
+    key = "".join(PUBLIC_KEY.splitlines()[1:-1])
+    digest = "sha256:" + "a" * 64
+    return [
+        f"RELEASE_FIELD version={VERSION}",
+        "CHECK tags=ok",
+        "CHECK repositories=ok",
+        f"PUBLIC_KEY_SPKI platform={key}",
+        f"PUBLIC_KEY_SPKI release={key}",
+        f"RELEASE_DIGEST platform={digest}",
+        f"RELEASE_DIGEST release={digest}",
+    ]
+
+
+@pytest.mark.parametrize("kind", ["site", "images"])
+def test_release_marker_parser_accepts_complete_output(kind: str) -> None:
+    lines = _site_marker_lines()
+    digest = "sha256:" + "a" * 64
+    lines += [
+        f"RELEASE_DIGEST invalid-release={digest}",
+        f"RELEASE_DIGEST admission-image={digest}",
+        f"RELEASE_DIGEST admission-policy={digest}",
+    ]
+    if kind == "images":
+        lines.append("CHECK images=ok")
+    for index in range(12):
+        if kind == "images":
+            lines += [
+                f"RELEASE_FIELD image.unit-{index}.path=unit-{index}",
+                f"RELEASE_DIGEST image.unit-{index}={digest}",
+            ]
+    result = _parse_release_markers("\n".join(lines) + "\n", kind)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert result.stdout.splitlines() == [line.replace(" ", ".", 1) for line in lines]
+
+
+@pytest.mark.parametrize(
+    ("markers", "error"),
+    [
+        ("UNKNOWN secret-value\n", "unexpected line type"),
+        ("RELEASE_FIELD version=v1\nRELEASE_FIELD version=v1\n", "duplicate RELEASE_FIELD version"),
+        ("CHECK tags=mismatch\n", "mismatch CHECK tags"),
+        ("RELEASE_DIGEST platform=sha256:abc\n", "malformed RELEASE_DIGEST platform"),
+        ("RELEASE_FIELD version=1.2.3.4\n", "malformed RELEASE_FIELD version"),
+        ("PUBLIC_KEY_SPKI other=" + "a" * 100 + "\n", "unexpected PUBLIC_KEY_SPKI other"),
+    ],
+)
+def test_release_marker_parser_refuses_invalid_output(markers: str, error: str) -> None:
+    result = _parse_release_markers(markers)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == f"Invalid release markers: {error}.\n"
+
+
+@pytest.mark.parametrize("kind", ["RELEASE_FIELD", "RELEASE_DIGEST", "PUBLIC_KEY_SPKI", "CHECK"])
+def test_release_marker_parser_rejects_unknown_key(kind: str) -> None:
+    result = _parse_release_markers(f"{kind} other=secret-value\n")
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == f"Invalid release markers: unexpected {kind} other.\n"
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "RELEASE_FIELD version",
+        "CHECK tags",
+        "CHECK repositories",
+        "RELEASE_DIGEST platform",
+        "RELEASE_DIGEST release",
+        "PUBLIC_KEY_SPKI platform",
+        "PUBLIC_KEY_SPKI release",
+        "CHECK images",
+    ],
+)
+def test_release_marker_parser_requires_each_marker(missing: str) -> None:
+    lines = _site_marker_lines() + [
+        "CHECK images=ok",
+        "RELEASE_FIELD image.unit.path=unit",
+        "RELEASE_DIGEST image.unit=sha256:" + "a" * 64,
+    ]
+    lines = [line for line in lines if not line.startswith(missing + "=")]
+    result = _parse_release_markers("\n".join(lines) + "\n", "images")
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == f"Invalid release markers: missing {missing}.\n"
+
+
+@pytest.mark.parametrize(
+    ("extra", "kind", "error"),
+    [
+        ("", "images", "missing CHECK images"),
+        ("CHECK images=ok\n", "images", "missing RELEASE_DIGEST image"),
+        (
+            "CHECK images=ok\nRELEASE_DIGEST image.unit=sha256:" + "a" * 64 + "\n",
+            "images",
+            "missing RELEASE_FIELD image.unit.path",
+        ),
+        (
+            "CHECK images=ok\nRELEASE_FIELD image.unit.path=unit\n",
+            "images",
+            "missing RELEASE_DIGEST image.unit",
+        ),
+        (
+            "RELEASE_FIELD image.unit.path=unit\n",
+            "site",
+            "unexpected RELEASE_FIELD image.unit.path",
+        ),
+        (
+            "RELEASE_DIGEST image.unit=sha256:" + "a" * 64 + "\n",
+            "site",
+            "unexpected RELEASE_DIGEST image.unit",
+        ),
+        ("CHECK images=ok\n", "site", "unexpected CHECK images"),
+    ],
+)
+def test_release_marker_parser_enforces_image_pairs(extra: str, kind: str, error: str) -> None:
+    result = _parse_release_markers("\n".join(_site_marker_lines()) + "\n" + extra, kind)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == f"Invalid release markers: {error}.\n"
+
+
+def test_release_marker_parser_rejects_unknown_kind() -> None:
+    result = _parse_release_markers("\n".join(_site_marker_lines()), "unknown")
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == "Invalid release marker kind.\n"
+
+
+@pytest.mark.parametrize("kind", ["site", "images"])
+def test_release_summary_from_markers_matches_build_receipt(
+    release_environment: dict[str, Any], kind: str
+) -> None:
+    built = _run_build(release_environment)
+    assert built.returncode == 0, built.stderr + built.stdout
+    environment = release_environment["env"].copy()
+    environment["FAKE_SUMMARY"] = str(release_environment["capture"] / "summary.json")
+    platform = f"oci://{REGISTRY}/releases/platform"
+    release = f"oci://{REGISTRY}/releases/local-zone"
+    command = [
+        require_tool("bash"),
+        str(ROOT / "scripts/build/read-summary.sh"),
+        REGISTRY,
+        VERSION,
+        CLIENT_ID,
+        kind,
+        platform,
+        release,
+    ]
+    markers = subprocess.run(  # noqa: S603
+        command,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    parsed = _parse_release_markers(markers.stdout, kind)
+    assert parsed.returncode == 0, parsed.stderr
+    rebuilt = subprocess.run(  # noqa: S603
+        [
+            require_tool("bash"),
+            "-c",
+            'source "$1"; cp_release_summary_from_markers "$2" "$3" "$4" "$5"',
+            "summary",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            kind,
+            REGISTRY,
+            platform,
+            release,
+        ],
+        input=parsed.stdout,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    source_summary = json.loads(Path(environment["FAKE_SUMMARY"]).read_text(encoding="utf-8"))
+    expected = (
+        {
+            key: source_summary[key]
+            for key in (
+                "version",
+                "platformRepository",
+                "releaseRepository",
+                "platformArtefact",
+                "releaseArtefact",
+                "invalidReleaseArtefact",
+                "admissionProbeArtefacts",
+                "platformPublicKey",
+                "releasePublicKey",
+            )
+        }
+        if kind == "site"
+        else {"version": source_summary["version"], "images": source_summary["images"]}
+    )
+    assert json.loads(rebuilt.stdout) == expected
+
+
+@pytest.mark.parametrize("names", [(), ("image",), ("policy",), ("image", "policy")])
+def test_release_summary_from_markers_optional_admission(names: tuple[str, ...]) -> None:
+    digest = "sha256:" + "a" * 64
+    lines = _site_marker_lines()
+    lines.extend(f"RELEASE_DIGEST admission-{name}={digest}" for name in names)
+    parsed = _parse_release_markers("\n".join(lines) + "\n")
+    assert parsed.returncode == 0, parsed.stderr
+    result = subprocess.run(  # noqa: S603
+        [
+            require_tool("bash"),
+            "-c",
+            'source "$1"; cp_release_summary_from_markers site "$2" platform release',
+            "summary",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            REGISTRY,
+        ],
+        input=parsed.stdout,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    admission = json.loads(result.stdout)["admissionProbeArtefacts"]
+    expected = {name: {"tag": f"{VERSION}-admission-{name}", "digest": digest} for name in names}
+    assert admission == (expected or None)
+
+
+def _release_public_key_pem(name: str, value: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        [
+            require_tool("bash"),
+            "-c",
+            'source "$1"; cp_release_public_key_pem "$2"',
+            "public-key",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            name,
+        ],
+        input=value + "\n",
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+
+def test_release_public_key_pem_accepts_p256_and_logs_fingerprint() -> None:
+    value = "".join(PUBLIC_KEY.splitlines()[1:-1])
+    result = _release_public_key_pem("platform", value)
+    assert result.returncode == 0
+    assert result.stdout == PUBLIC_KEY
+    assert (
+        result.stderr == f"platform sha256:{hashlib.sha256(base64.b64decode(value)).hexdigest()}\n"
+    )
+    assert value not in result.stderr
+
+
+@pytest.mark.parametrize("kind", ["truncated", "random", "invalid-base64", "wrong-curve"])
+def test_release_public_key_pem_refuses_invalid_keys(kind: str) -> None:
+    value = "".join(PUBLIC_KEY.splitlines()[1:-1])
+    if kind == "truncated":
+        value = base64.b64encode(base64.b64decode(value)[:-4]).decode()
+    elif kind == "random":
+        value = base64.b64encode(b"not a public key" * 6).decode()
+    elif kind == "invalid-base64":
+        value = value[:-1] + "!"
+    else:
+        key = subprocess.run(  # noqa: S603
+            [
+                require_tool("openssl"),
+                "genpkey",
+                "-algorithm",
+                "EC",
+                "-pkeyopt",
+                "ec_paramgen_curve:secp384r1",
+            ],
+            capture_output=True,
+            check=True,
+        ).stdout
+        der = subprocess.run(  # noqa: S603
+            [require_tool("openssl"), "pkey", "-pubout", "-outform", "DER"],
+            input=key,
+            capture_output=True,
+            check=True,
+        ).stdout
+        value = base64.b64encode(der).decode()
+    result = _release_public_key_pem("release", value)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == "Invalid release public key: release.\n"
+    assert value not in result.stderr
 
 
 def test_release_read_retries_invalid_then_prints_summary_and_cleans_up(
     release_read_environment: dict[str, str],
 ) -> None:
-    summary = json.dumps({"version": VERSION}, separators=(",", ":"))
+    markers = "\n".join(_site_marker_lines())
     result, calls = _run_release_read(
         release_read_environment,
         [
-            {"output": _release_response("[stdout]\ninvalid\nextra\n[stderr]\n")},
-            {"output": _release_response(f"[stdout]\n{summary}\n\n[stderr]\n")},
+            {"output": _release_response("[stdout]\nunknown\nextra\n[stderr]\n")},
+            {"output": _release_response(f"[stdout]\n{markers}\n\n[stderr]\n")},
         ],
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout == summary + "\n"
+    assert json.loads(result.stdout) == {
+        "version": VERSION,
+        "platformRepository": f"oci://{REGISTRY}/releases/platform",
+        "releaseRepository": f"oci://{REGISTRY}/releases/local-zone",
+        "platformArtefact": {"tag": VERSION, "digest": "sha256:" + "a" * 64},
+        "releaseArtefact": {"tag": VERSION, "digest": "sha256:" + "a" * 64},
+        "invalidReleaseArtefact": None,
+        "admissionProbeArtefacts": None,
+        "platformPublicKey": PUBLIC_KEY,
+        "releasePublicKey": PUBLIC_KEY,
+    }
     assert result.stderr == ""
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 2
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 2
     assert _count_calls(calls, ["vm", "start"]) == 1
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
 
@@ -1325,7 +2086,7 @@ def test_release_read_reports_final_invalid_response_shape_and_errors(
         "Release summary read attempts: 3.",
     ]
     assert marker not in result.stdout + result.stderr
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 3
     assert _count_calls(calls, ["vm", "start"]) == 1
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
 
@@ -1366,7 +2127,7 @@ def test_release_read_masks_and_limits_final_error_lines(
     assert all(
         value not in result.stderr for value in (token, long_value, identifier, registry_name)
     )
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 3
 
 
 @pytest.mark.parametrize("marker", ["untrusted-output-marker", "untrusted[stderr]marker"])
@@ -1383,7 +2144,7 @@ def test_release_read_without_stderr_prints_no_error_lines(
     assert len(result.stderr.splitlines()) == 2
     assert result.stderr.splitlines()[1].startswith("Run command status: ")
     assert marker not in result.stderr
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 1
 
 
 def test_release_read_masks_value_crossing_line_limit(
@@ -1412,33 +2173,117 @@ def test_release_read_reports_failed_run_command_without_shape(
         "Release summary read attempts: 3.",
     ]
     assert marker not in result.stdout + result.stderr
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 3
+
+
+def test_release_read_reports_masked_create_failure(
+    release_read_environment: dict[str, str],
+) -> None:
+    release_read_environment["CP_RELEASE_READ_ATTEMPTS"] = "1"
+    result, calls = _run_release_read(
+        release_read_environment,
+        [{"create_error": f"ERROR: (AuthorizationFailed) identity {CLIENT_ID} denied"}],
+    )
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [
+        "Run Command cp-release-summary-site failed (code AuthorizationFailed).",
+        "ERROR: (AuthorizationFailed) identity <id> denied",
+        "The release summary could not be read on the build machine.",
+    ]
+    assert CLIENT_ID not in result.stdout + result.stderr
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 1
 
 
 @pytest.mark.parametrize("exit_status", [137, 143])
 def test_release_read_does_not_retry_signal_terminated_command(
     release_read_environment: dict[str, str], exit_status: int
 ) -> None:
-    result, calls = _run_release_read(release_read_environment, [{"exit": exit_status}])
+    result, calls = _run_release_read(release_read_environment, [{"local_exit": exit_status}])
     assert result.returncode != 0
+    assert result.returncode == exit_status
     assert result.stderr.splitlines() == [
         "The release summary could not be read on the build machine."
     ]
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 1
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
     assert not Path(release_read_environment["SLEEP_LOG"]).exists()
+
+
+def test_release_read_does_not_retry_interrupted_wait(
+    release_read_environment: dict[str, str],
+) -> None:
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(  # noqa: S603
+        [
+            bash,
+            "-c",
+            "source scripts/azure-ops.d/lib.sh; "
+            'cp_vm_run_command() { echo called >>"$SLEEP_LOG"; return 75; }; '
+            'cp_release_read "$1" site',
+            "release-read",
+            VERSION,
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=release_read_environment,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode == 75
+    assert Path(release_read_environment["SLEEP_LOG"]).read_text(encoding="utf-8") == "called\n"
+    calls = [
+        json.loads(line)
+        for line in Path(release_read_environment["AZ_COMMAND_LOG"])
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert _count_calls(calls, ["vm", "deallocate"]) == 1
+
+
+def test_release_read_reports_attempts_on_helper_incomplete(
+    release_read_environment: dict[str, str],
+) -> None:
+    result = subprocess.run(  # noqa: S603
+        [
+            require_tool("bash"),
+            "-c",
+            "source scripts/azure-ops.d/lib.sh; "
+            'cp_vm_run_command() { echo called >>"$SLEEP_LOG"; '
+            '[ "$(wc -l <"$SLEEP_LOG")" -ne 2 ] || return 75; return 1; }; '
+            'cp_release_read "$1" site',
+            "release-read",
+            VERSION,
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=release_read_environment,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode == 75
+    assert result.stderr.splitlines() == [
+        "The release summary could not be read on the build machine.",
+        "Release summary read attempts: 2.",
+    ]
+    assert Path(release_read_environment["SLEEP_LOG"]).read_text(encoding="utf-8").splitlines() == [
+        "called",
+        "called",
+    ]
 
 
 def test_release_read_reports_attempts_when_later_read_is_interrupted(
     release_read_environment: dict[str, str],
 ) -> None:
-    result, calls = _run_release_read(release_read_environment, [{"exit": 1}, {"exit": 143}])
-    assert result.returncode != 0
+    result, calls = _run_release_read(release_read_environment, [{"exit": 1}, {"local_exit": 143}])
+    assert result.returncode == 143
     assert result.stderr.splitlines() == [
         "The release summary could not be read on the build machine.",
         "Release summary read attempts: 2.",
     ]
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 2
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 2
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
 
 
@@ -1454,7 +2299,7 @@ def test_release_read_stops_before_pause_exceeds_deadline(
         "The build machine returned an invalid release summary.",
         "Run command status: ProvisioningState/succeeded; output lines: 0; error output lines: 0.",
     ]
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 1
     assert not Path(release_read_environment["SLEEP_LOG"]).exists()
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
 
@@ -1473,11 +2318,11 @@ def test_release_read_invalid_settings_fall_back_to_defaults(
     )
     assert result.returncode != 0
     assert result.stderr.endswith("Release summary read attempts: 3.\n")
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
-    assert Path(release_read_environment["SLEEP_LOG"]).read_text(encoding="utf-8").splitlines() == [
-        "30",
-        "30",
-    ]
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 3
+    assert (
+        Path(release_read_environment["SLEEP_LOG"]).read_text(encoding="utf-8").splitlines()
+        == ["5"] * 12
+    )
 
 
 @pytest.mark.parametrize(
@@ -1492,14 +2337,349 @@ def test_release_read_reports_non_json_or_missing_status_shape(
     release_read_environment: dict[str, str], response: str, shape: str
 ) -> None:
     release_read_environment["CP_RELEASE_READ_ATTEMPTS"] = "1"
-    result, calls = _run_release_read(release_read_environment, [{"output": response}])
+    result, calls = _run_release_read(release_read_environment, [{"show_output": response}])
     assert result.returncode != 0
     assert result.stdout == ""
     assert result.stderr.splitlines() == [
         "The build machine returned an invalid release summary.",
         shape,
     ]
-    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
+    assert _count_calls(calls, ["vm", "run-command", "create"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"), [("release_1", "release_1"), (None, "0123456-202612231234")]
+)
+def test_build_release_command_version_sources(
+    build_command_environment: dict[str, str], configured: str | None, expected: str
+) -> None:
+    environment = build_command_environment
+    fake_bin = Path(environment["PATH"].split(os.pathsep)[0])
+    real_date = require_tool("date")
+    _write_executable(
+        fake_bin / "date",
+        f'#!/bin/sh\nif [ "$1" = -u ]; then echo 202612231234; else exec "{real_date}" "$@"; fi\n',
+    )
+    if configured is None:
+        environment.pop("CP_RELEASE_NUMBER")
+    else:
+        environment["CP_RELEASE_NUMBER"] = configured
+    environment["AZ_RECEIPT_VERSION"] = expected
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Version: {expected}" in result.stdout
+    calls = [
+        json.loads(line)
+        for line in Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(f"arg3={expected}" in call for call in calls)
+
+
+@pytest.mark.parametrize("version", ["", ".bad", "-bad", "bad+value", "1.2.3.4", "a" * 40])
+def test_build_release_command_rejects_invalid_version_before_azure(
+    build_command_environment: dict[str, str], version: str
+) -> None:
+    build_command_environment["CP_RELEASE_NUMBER"] = version
+    result = _run_build_command(build_command_environment)
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert "Invalid release version." in result.stdout + result.stderr
+    assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "message"),
+    [
+        ("FAKE_SOURCE_CHANGES", " M tracked.txt\n", "Source tree is not clean."),
+        ("FAKE_REMOTE_COMMIT", "a" * 40, "Source commit is not available on the remote."),
+        ("CP_SOURCE_REPOSITORY", "file:///tmp/source", "Invalid source repository."),
+        ("CP_SOURCE_REPOSITORY", "team/project", "Invalid source repository."),
+        ("CP_SOURCE_COMMIT", "not-a-commit", "Invalid source commit."),
+    ],
+)
+def test_build_release_source_preflight(
+    build_command_environment: dict[str, str], setting: str, value: str, message: str
+) -> None:
+    build_command_environment[setting] = value
+    result = _run_build_command(build_command_environment)
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert message in result.stdout + result.stderr
+    assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
+def test_build_release_uses_explicit_source(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    commit = "b" * 40
+    environment["CP_SOURCE_COMMIT"] = commit
+    environment["FAKE_REMOTE_COMMIT"] = commit
+    environment["AZ_RECEIPT_COMMIT"] = commit
+    environment["CP_SOURCE_REPOSITORY"] = "https://example.org/team/project"
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [
+        json.loads(line)
+        for line in Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert any("arg1=https://example.org/team/project.git" in call for call in calls)
+    assert any(f"arg2={commit}" in call for call in calls)
+
+
+def test_build_release_explicit_source_without_local_head(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    environment["CP_SOURCE_COMMIT"] = COMMIT
+    environment["FAKE_GIT_FAILURE"] = "rev-parse HEAD"
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Version: {VERSION}" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("rev-parse HEAD", "Invalid source commit."),
+        ("remote get-url origin", "Invalid source repository."),
+    ],
+)
+def test_build_release_git_lookup_failure_is_preflight(
+    build_command_environment: dict[str, str], failure: str, message: str
+) -> None:
+    build_command_environment["FAKE_GIT_FAILURE"] = failure
+    result = _run_build_command(build_command_environment)
+    assert result.returncode == 3
+    assert message in result.stdout + result.stderr
+    assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
+def test_build_release_dispatcher_rejects_invalid_version(
+    build_command_environment: dict[str, str],
+) -> None:
+    build_command_environment["CP_RELEASE_NUMBER"] = ".invalid"
+    result = subprocess.run(  # noqa: S603
+        [require_tool("bash"), str(ROOT / "scripts/azure-ops.sh"), "/azure build-release"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=build_command_environment,
+        timeout=30,
+    )
+    assert result.returncode == 3
+    assert [line for line in result.stdout.splitlines() if line.startswith("RESULT ")] == [
+        "RESULT command=build-release status=preflight exit=3"
+    ]
+    assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
+def test_build_release_dispatcher_rejects_invalid_repository(
+    build_command_environment: dict[str, str],
+) -> None:
+    build_command_environment["CP_SOURCE_REPOSITORY"] = "team/project"
+    result = subprocess.run(  # noqa: S603
+        [require_tool("bash"), str(ROOT / "scripts/azure-ops.sh"), "/azure build-release"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=build_command_environment,
+        timeout=30,
+    )
+    assert result.returncode == 3
+    assert [line for line in result.stdout.splitlines() if line.startswith("RESULT ")] == [
+        "RESULT command=build-release status=preflight exit=3"
+    ]
+    assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
+def test_build_release_remote_read_failure(
+    build_command_environment: dict[str, str],
+) -> None:
+    build_command_environment["FAKE_GIT_FAILURE"] = "ls-remote https://example.org/team/project.git"
+    result = _run_build_command(build_command_environment)
+    assert result.returncode == 1
+    assert "The source remote could not be read." in result.stdout
+    assert not Path(build_command_environment["AZ_COMMAND_LOG"]).exists()
+
+
+def test_build_release_retries_transient_remote_failure(
+    build_command_environment: dict[str, str], tmp_path: Path
+) -> None:
+    environment = build_command_environment
+    environment["FAKE_GIT_LOG"] = str(tmp_path / "git-count")
+    environment["FAKE_GIT_TRANSIENT"] = "1"
+    _write_executable(
+        Path(environment["PATH"].split(os.pathsep)[0]) / "sleep", "#!/bin/sh\nexit 0\n"
+    )
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert Path(environment["FAKE_GIT_LOG"]).read_text() == "2"
+
+
+def test_build_release_source_preflight_with_git_repository(
+    build_command_environment: dict[str, str], tmp_path: Path
+) -> None:
+    git = require_tool("git")
+    checkout = tmp_path / "source"
+    remote = tmp_path / "remote.git"
+    subprocess.run([git, "init", "-q", str(checkout)], check=True)  # noqa: S603
+    subprocess.run([git, "init", "-q", "--bare", str(remote)], check=True)  # noqa: S603
+    (checkout / "source.txt").write_text("source\n", encoding="utf-8")
+    subprocess.run([git, "-C", str(checkout), "add", "source.txt"], check=True)  # noqa: S603
+    tree = subprocess.check_output(  # noqa: S603
+        [git, "-C", str(checkout), "write-tree"], text=True
+    ).strip()
+    commit = subprocess.run(  # noqa: S603
+        [
+            git,
+            "-C",
+            str(checkout),
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit-tree",
+            tree,
+        ],
+        input="fixture\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    subprocess.run([git, "-C", str(checkout), "update-ref", "HEAD", commit], check=True)  # noqa: S603
+    subprocess.run(  # noqa: S603
+        [git, "--git-dir", str(remote), "fetch", "-q", str(checkout), f"{commit}:refs/heads/main"],
+        check=True,
+    )
+    subprocess.run(  # noqa: S603
+        [git, "-C", str(checkout), "remote", "add", "origin", "git@example.org:team/project.git"],
+        check=True,
+    )
+    fake_git = Path(build_command_environment["PATH"].split(os.pathsep)[0]) / "git"
+    _write_executable(
+        fake_git,
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[:1] == ['-C']: args[1] = os.environ['FAKE_GIT_CHECKOUT']\n"
+        "if args[:1] == ['ls-remote']: args[-1] = os.environ['FAKE_GIT_REMOTE']\n"
+        "os.execv(os.environ['FAKE_REAL_GIT'], [os.environ['FAKE_REAL_GIT'], *args])\n",
+    )
+    environment = build_command_environment
+    environment.update(
+        FAKE_REAL_GIT=git,
+        FAKE_GIT_CHECKOUT=str(checkout),
+        FAKE_GIT_REMOTE=str(remote),
+        AZ_RECEIPT_COMMIT=commit,
+    )
+    environment.pop("CP_RELEASE_NUMBER")
+    environment["CP_MAX_MINUTES"] = "0"
+    interrupted = subprocess.run(  # noqa: S603
+        [require_tool("bash"), str(ROOT / "scripts/azure-ops.sh"), "/azure build-release"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        timeout=30,
+    )
+    assert interrupted.returncode == 75
+    resume = re.search(
+        r'resume="CP_RELEASE_NUMBER=([A-Za-z0-9._-]+) CP_SOURCE_COMMIT=([0-9a-f]{40}) '
+        r'CP_SOURCE_REPOSITORY=(https://example\.org/team/project\.git) build-release"',
+        interrupted.stdout,
+    )
+    assert resume is not None
+    environment.pop("CP_MAX_MINUTES")
+    environment["CP_RELEASE_NUMBER"] = VERSION
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8")
+    assert "arg1=https://example.org/team/project.git" in calls
+    assert f"arg2={commit}" in calls
+    Path(environment["AZ_COMMAND_LOG"]).unlink()
+    later = subprocess.run(  # noqa: S603
+        [
+            git,
+            "-C",
+            str(checkout),
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit-tree",
+            tree,
+            "-p",
+            commit,
+        ],
+        input="later\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    subprocess.run(  # noqa: S603
+        [git, "--git-dir", str(remote), "fetch", "-q", str(checkout), f"{later}:refs/heads/main"],
+        check=True,
+    )
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    Path(environment["AZ_COMMAND_LOG"]).unlink()
+    (checkout / "result.md").write_text("output\n", encoding="utf-8")
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    Path(environment["AZ_COMMAND_LOG"]).unlink()
+    (checkout / "source.txt").write_text("changed\n", encoding="utf-8")
+    result = _run_build_command(environment)
+    assert result.returncode == 3
+    assert "Source tree is not clean." in result.stdout
+    assert not Path(environment["AZ_COMMAND_LOG"]).exists()
+    subprocess.run([git, "-C", str(checkout), "update-ref", "HEAD", later], check=True)  # noqa: S603
+    environment["CP_RELEASE_NUMBER"] = resume.group(1)
+    environment["CP_SOURCE_COMMIT"] = resume.group(2)
+    environment["CP_SOURCE_REPOSITORY"] = resume.group(3)
+    environment["AZ_RECEIPT_VERSION"] = resume.group(1)
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Version: {resume.group(1)}" in result.stdout
+
+
+def test_build_release_resume_preserves_derived_version(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    environment.pop("CP_RELEASE_NUMBER")
+    environment["CP_MAX_MINUTES"] = "0"
+    fake_bin = Path(environment["PATH"].split(os.pathsep)[0])
+    real_date = require_tool("date")
+    _write_executable(
+        fake_bin / "date",
+        f'#!/bin/sh\nif [ "$1" = -u ]; then echo 202612231234; else exec "{real_date}" "$@"; fi\n',
+    )
+    bash = require_tool("bash")
+    dispatcher = ROOT / "scripts/azure-ops.sh"
+    result = subprocess.run(  # noqa: S603
+        [bash, str(dispatcher), "/azure build-release"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        timeout=30,
+    )
+    version = "0123456-202612231234"
+    assert result.returncode == 75, result.stdout + result.stderr
+    repository = "https://example.org/team/project.git"
+    assert (
+        f'resume="CP_RELEASE_NUMBER={version} CP_SOURCE_COMMIT={COMMIT} '
+        f'CP_SOURCE_REPOSITORY={repository} build-release"'
+    ) in result.stdout
+    environment.pop("CP_MAX_MINUTES")
+    environment["CP_RELEASE_NUMBER"] = version
+    environment["CP_SOURCE_COMMIT"] = COMMIT
+    environment["CP_SOURCE_REPOSITORY"] = repository
+    environment["FAKE_SOURCE_COMMIT"] = "b" * 40
+    environment["FAKE_REMOTE_COMMIT"] = COMMIT
+    environment["AZ_RECEIPT_VERSION"] = version
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Version: {version}" in result.stdout
 
 
 def test_build_release_command_starts_and_deallocates_only_deallocated_machine(
@@ -1549,12 +2729,12 @@ def test_build_release_command_passes_parameters_and_prints_tables_without_ident
     build_call = next(
         call
         for call in calls
-        if call[:3] == ["vm", "run-command", "invoke"]
-        and call[call.index("--scripts") + 1].endswith("/scripts/build/build-release.sh")
+        if call[:3] == ["vm", "run-command", "create"]
+        and call[call.index("--run-command-name") + 1] == "cp-build-release"
     )
     parameters = build_call[build_call.index("--parameters") + 1 :]
     assert parameters == [
-        "arg1=https://github.com/mpoeckl/agents-on-the-critical-path.git",
+        "arg1=https://example.org/team/project.git",
         f"arg2={COMMIT}",
         f"arg3={VERSION}",
         f"arg4={REGISTRY}",
@@ -1562,7 +2742,28 @@ def test_build_release_command_passes_parameters_and_prints_tables_without_ident
         "arg6=release-signing",
         "arg7=platform-signing",
         f"arg8={CLIENT_ID}",
-    ] + ["--output", "json", "--only-show-errors"]
+    ]
+    assert build_call[build_call.index("--async-execution") + 1] == "true"
+    assert build_call[build_call.index("--timeout-in-seconds") + 1] == "86400"
+
+
+def test_twelve_image_receipt_and_digest_markers_fit_run_command_output_limit(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    environment["AZ_RECEIPT_IMAGE_COUNT"] = "12"
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    response = json.loads(
+        Path(environment["AZ_COMMAND_LOG"] + ".cp-build-release").read_text(encoding="utf-8")
+    )
+    guest_output = response["properties"]["instanceView"]["output"]
+    lines = guest_output.splitlines()
+    receipt_index = next(index for index, line in enumerate(lines) if line.startswith("{"))
+    retained_output = "\n".join(lines[receipt_index:]) + "\n"
+    assert len(retained_output.encode("utf-8")) <= 4096
+    assert sum(line.startswith("BUILD_DIGEST ") for line in lines[receipt_index:]) == 17
+    assert lines[-1] == "BUILD_COMMIT " + COMMIT[:12]
 
 
 @pytest.mark.parametrize(
@@ -1583,7 +2784,33 @@ def test_build_release_command_refuses_wrong_receipt(
     environment[setting] = value
     result = _run_build_command(environment)
     assert result.returncode == 1
-    assert "invalid summary" in result.stdout
+    expected_message = (
+        "different commit"
+        if setting == "AZ_RECEIPT_COMMIT"
+        else "malformed digest marker"
+        if "DIGEST" in setting
+        else "invalid summary"
+    )
+    assert expected_message in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("mode", "message"),
+    [
+        ("malformed", "malformed digest marker"),
+        ("missing", "no digest markers"),
+        ("missing-commit", "missing or duplicate commit marker"),
+    ],
+)
+def test_build_release_command_rejects_malformed_or_missing_digest_markers(
+    build_command_environment: dict[str, str],
+    mode: str,
+    message: str,
+) -> None:
+    build_command_environment["AZ_RECEIPT_MARKER_MODE"] = mode
+    result = _run_build_command(build_command_environment)
+    assert result.returncode == 1
+    assert message in result.stdout
 
 
 @pytest.mark.parametrize("step", ["login", "scan and bill of materials"])

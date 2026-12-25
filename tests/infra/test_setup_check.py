@@ -63,7 +63,10 @@ def test_setup_check_reports_sanitised_tables(
     env["CHECK_STATUS"] = str(status)
     response = run_command(dispatcher, env, "/azure setup-check")
     assert response.returncode == 0, response.stdout + response.stderr
-    assert response.stdout.splitlines()[-1] == f"Result: {result}"
+    assert response.stdout.splitlines()[-2:] == [
+        f"Result: {result}",
+        "RESULT command=setup-check status=ok exit=0",
+    ]
     assert "| Provisioned item | Status |" in response.stdout
     assert "| Capability | Needed | Available | Result |" in response.stdout
     assert GUID not in response.stdout
@@ -97,7 +100,7 @@ def test_setup_check_fails_when_script_cannot_run(
     response = run_command(dispatcher, env, "/azure setup-check")
     assert response.returncode != 0
     assert "could not run to completion" in response.stdout
-    assert "Result:" not in response.stdout.splitlines()[-1]
+    assert all(not line.startswith("Result:") for line in response.stdout.splitlines())
 
 
 def test_setup_check_requires_environment(environment: tuple[Path, dict[str, str]]) -> None:

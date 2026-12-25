@@ -28,24 +28,11 @@ new_run_id() {
 # Run Command runs a script without an interpreter line with /bin/sh, which refuses
 # `set -o pipefail`, so every script starts with the bash interpreter line.
 run_node_script() {
-  local script="$1" response status=0 code
+  local script="$1" response limit="${NODE_TIMEOUT:-1200}"
   REMOTE_BOOTSTRAP="$TEMP_DIR/run-command.sh"
   printf '#!/usr/bin/env bash\n%s\n' "$script" >"$REMOTE_BOOTSTRAP"
-  response="$(timeout "${NODE_TIMEOUT:-1200}" az vm run-command invoke --resource-group "$RG_SITE" \
-    --name "$(site_node_name)" --command-id RunShellScript \
-    --scripts "@$REMOTE_BOOTSTRAP" --output json --only-show-errors \
-    2>"$TEMP_DIR/run-command.err")" || status=$?
-  if [ "$status" -ne 0 ]; then
-    code=timed-out
-    if [ "$status" -ne 124 ]; then
-      code="$(grep -oE '\([A-Za-z]+\)|Code: [A-Za-z]+' "$TEMP_DIR/run-command.err" 2>/dev/null |
-        head -n 1 | sed -E 's/^Code: //; s/[()]//g' || true)"
-    fi
-    rm -f "$TEMP_DIR/run-command.err"
-    printf 'Run Command on the site node failed (%s).\n' "${code:-unknown}" >&2
-    return 1
-  fi
-  rm -f "$TEMP_DIR/run-command.err"
+  response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$limit" cp_vm_run_command \
+    "$RG_SITE" "$(site_node_name)" tier-a-e2e "@$REMOTE_BOOTSTRAP")" || return $?
   jq -er '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
@@ -113,7 +100,7 @@ NODE
     printf 'Reading the release marker on the site node failed (%s).\n' "${BASH_REMATCH[1]}" >&2
     return 1
   fi
-  [[ "$output" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || {
+  cp_release_version_valid "$output" || {
     printf 'The release marker has an unexpected value (%s characters).\n' "${#output}" >&2
     return 1
   }
@@ -240,7 +227,7 @@ print_step_table() {
 }
 
 partner_submission() {
-  local vault_name gateway body response status start
+  local vault_name gateway body response status start message_id
   vault_name="${KEY_VAULT_ID##*/}"
   begin_step "partner message submitted"
   gateway="$(cp_stack_output cp-cloud "$RG_CLOUD" partnerGatewayHost | jq -er 'strings')" || return 1
@@ -253,8 +240,9 @@ partner_submission() {
       "$APPLICATION" "$CP_PARTNER_TOKEN_ISSUER" "$CP_PARTNER_TOKEN_AUDIENCE" "$body")" || response='{}'
     status="$(jq -r '.httpStatus // 0' <<<"$response" 2>/dev/null || printf '0')"
     if [ "$status" = 202 ]; then
-      jq -e '(.messageId | type == "string") and (.status | type == "string")' \
-        <<<"$response" >/dev/null || return 1
+      message_id="$(jq -r '.messageId // empty | strings' <<<"$response")"
+      cp_generated_id_ok "$message_id" || { echo "Invalid messageId." >&2; return 1; }
+      jq -e '.status | type == "string"' <<<"$response" >/dev/null || return 1
       record_step "partner message submitted" passed "$((SECONDS - CURRENT_STEP_STARTED))"
       return 0
     fi
@@ -293,7 +281,8 @@ run_flow() {
         proposal)
           if [ "$proposal_seen" = false ]; then
             proposal_seen=true
-            decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
+            decision_id="$(jq -r '.decisionId // empty | strings' <<<"$line")"
+            cp_generated_id_ok "$decision_id" || { echo "Invalid decisionId." >&2; return 1; }
             record_step "proposal on site" passed "$((SECONDS - CURRENT_STEP_STARTED))"
             notification_started=$SECONDS
             begin_step "notification sent from site"
@@ -303,8 +292,10 @@ run_flow() {
           if [ "$notification_seen" = false ]; then
             [ "$proposal_seen" = true ] || return 1
             local correlation_id message_id
-            correlation_id="$(jq -er '.correlationId' <<<"$line")" || return 1
-            message_id="$(jq -er '.messageId' <<<"$line")" || return 1
+            correlation_id="$(jq -r '.correlationId // empty | strings' <<<"$line")"
+            cp_generated_id_ok "$correlation_id" || { echo "Invalid correlationId." >&2; return 1; }
+            message_id="$(jq -r '.messageId // empty | strings' <<<"$line")"
+            cp_generated_id_ok "$message_id" || { echo "Invalid messageId." >&2; return 1; }
             notification_seen=true
             record_step "notification sent from site" passed "$((SECONDS - CURRENT_STEP_STARTED))"
             begin_step "notification received in cloud"
@@ -324,13 +315,18 @@ run_flow() {
             record_step "approved" passed "$((SECONDS - CURRENT_STEP_STARTED))"
             begin_step "handed off"
           fi
-          [ -n "$decision_id" ] || decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
+          if [ -z "$decision_id" ]; then
+            decision_id="$(jq -r '.decisionId // empty | strings' <<<"$line")"
+            cp_generated_id_ok "$decision_id" || { echo "Invalid decisionId." >&2; return 1; }
+          fi
           ;;
         handed-off)
           if [ "$handoff_seen" = false ]; then
             handoff_seen=true
-            decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
-            handoff_id="$(jq -er '.handoffId' <<<"$line")" || return 1
+            decision_id="$(jq -r '.decisionId // empty | strings' <<<"$line")"
+            cp_generated_id_ok "$decision_id" || { echo "Invalid decisionId." >&2; return 1; }
+            handoff_id="$(jq -r '.handoffId // empty | strings' <<<"$line")"
+            cp_generated_id_ok "$handoff_id" || { echo "Invalid handoffId." >&2; return 1; }
             record_step "handed off" passed "$((SECONDS - CURRENT_STEP_STARTED))"
             begin_step "committed"
             closure_started=$SECONDS

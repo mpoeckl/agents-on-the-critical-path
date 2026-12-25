@@ -47,6 +47,7 @@ def _environment(
 import json
 import os
 import sys
+from pathlib import Path
 
 args = sys.argv[1:]
 with open(os.environ["AZ_LOG"], "a", encoding="utf-8") as log:
@@ -92,9 +93,26 @@ elif args[:3] == ["vm", "boot-diagnostics", "get-boot-log"]:
     print("first-boot: joined")
 elif args[:2] == ["vm", "list"]:
     print(os.environ.get("AZ_VMS", "[]"))
-elif args[:3] == ["vm", "run-command", "invoke"]:
-    print(json.dumps({"value": [{"message":
-        "[stdout]\\nboot\\tregistry-https\\ttimeout\\n[stderr]\\n"}]}))
+elif args[:3] == ["vm", "run-command", "show"]:
+    state_path = Path(os.environ["AZ_RUN_COMMAND_STATE"])
+    if not state_path.exists():
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+        raise SystemExit(1)
+    command = json.loads(state_path.read_text())
+    print(json.dumps({
+        "tags": {"cp-script-hash": command["hash"]},
+        "properties": {"provisioningState": "Succeeded", "instanceView": {
+            "executionState": "Succeeded", "exitCode": 0,
+            "output": command["output"], "error": "",
+        }},
+    }))
+elif args[:3] == ["vm", "run-command", "create"]:
+    Path(os.environ["AZ_RUN_COMMAND_STATE"]).write_text(json.dumps({
+        "hash": args[args.index("--tags") + 1].split("=", 1)[1],
+        "output": "boot\\tregistry-https\\ttimeout\\n",
+    }))
+elif args[:3] == ["vm", "run-command", "delete"]:
+    Path(os.environ["AZ_RUN_COMMAND_STATE"]).unlink(missing_ok=True)
 else:
     print("{}")
 """,
@@ -104,6 +122,7 @@ else:
     return {
         **os.environ,
         "AZ_LOG": str(tmp_path / "az-arguments.txt"),
+        "AZ_RUN_COMMAND_STATE": str(tmp_path / "run-command.json"),
         "AZ_STACK": stack,
         "AZ_CLUSTER": cluster,
         "AZ_CONFIGURATIONS": json.dumps(CONFIGURATIONS),
@@ -249,8 +268,10 @@ def test_disconnected_diagnostics_runs_only_the_read_only_boot_report(
     assert "| 1 | registry-https | timeout |" in result.stdout
     calls = Path(env["AZ_LOG"]).read_text(encoding="utf-8").splitlines()
     probes = [line for line in calls if line.startswith("vm run-command")]
-    assert len(probes) == 1 and "_site-node-boot.sh" in probes[0]
-    assert "--command-id RunShellScript" in probes[0]
+    assert [line.split()[2] for line in probes] == ["show", "create", "show"]
+    assert all("--run-command-name cp-site-node-boot" in line for line in probes)
+    assert "--async-execution true" in probes[1]
+    assert "--script " in probes[1]
     assert not any(line.startswith(("stack group create", "stack group delete")) for line in calls)
 
 

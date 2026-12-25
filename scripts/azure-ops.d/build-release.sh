@@ -31,28 +31,6 @@ run_bounded() {
   timeout "$remaining" "$@"
 }
 
-# Runs a guest script through Run Command and writes its response to the file named first.
-# When the invocation itself fails, sets run_guest_reason to a reason that names no resource:
-# the Azure error code in parentheses, "timed out" or "failed".
-run_guest() {
-  local output="$1" errors status=0 code
-  shift
-  errors="$(mktemp)"
-  run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" --name "$machine" \
-    --command-id RunShellScript "$@" --output json --only-show-errors \
-    >"$output" 2>"$errors" || status=$?
-  code="$(grep -oE '\([A-Za-z][A-Za-z0-9]{2,80}\)' "$errors" | head -n 1 | tr -d '()' || true)"
-  rm -f "$errors"
-  if [ "$status" -eq 0 ]; then
-    return 0
-  elif [ "$status" -eq 124 ]; then
-    run_guest_reason="timed out"
-  else
-    run_guest_reason="${code:-failed}"
-  fi
-  return 1
-}
-
 # Prints the last lines of a guest script's output, shortened and without anything that looks
 # like a token; the output of the command is sanitised as a whole.
 redacted_tail() {
@@ -97,17 +75,54 @@ main() {
   cp_init
   cp_deadline 85
 
-  local commit="${GITHUB_SHA:-}" run_number="${GITHUB_RUN_NUMBER:-}"
-  local server="${GITHUB_SERVER_URL:-}" repository="${GITHUB_REPOSITORY:-}"
+  local commit
   local outputs registry key_vault release_key platform_key client_id state
-  local repository_url version tools_response build_response guest summary rows response_file
-  [[ "$commit" =~ ^[0-9a-f]{40}$ && "$run_number" =~ ^[0-9]+$ && "$run_number" != 0 ]] ||
-    cp_fail "GitHub commit or run number is invalid."
-  [[ "$server" =~ ^https://[A-Za-z0-9.-]+$ &&
-    "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
-    cp_fail "GitHub repository settings are invalid."
-  repository_url="$server/$repository.git"
-  version="${commit:0:7}-$run_number"
+  local repository_url version tools_response build_response guest summary rows line
+  local marker_count=0 marker_repository marker_digest digests='{}'
+  local commit_marker_count=0 commit_marker
+  cp_release_source "$root" || return $?
+  version="$(cp_release_default_version)" || return $?
+  commit="$CP_SOURCE_COMMIT"
+  repository_url="$CP_SOURCE_REPOSITORY"
+  local changes head refs remote_commit _remote_ref remote_match=false error_file attempt
+  head="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
+  if [ "$commit" = "$head" ]; then
+    changes="$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null)" &&
+      [ -z "$changes" ] || {
+      echo "Source tree is not clean." >&2
+      return 3
+    }
+  fi
+  (( $(cp_remaining) > 0 )) || return 75
+  error_file="$(mktemp)" || return 1
+  for attempt in 1 2 3 4; do
+    if refs="$(GIT_TERMINAL_PROMPT=0 run_bounded git ls-remote "$repository_url" 2>"$error_file")"; then
+      break
+    fi
+    if (( $(cp_remaining) <= 0 )); then rm -f "$error_file"; return 75; fi
+    if (( attempt == 4 )) || ! cp_wait_transient_error "$(<"$error_file")"; then
+      rm -f "$error_file"
+      echo "The source remote could not be read." >&2
+      return 1
+    fi
+    cp_az_retry_delay "$attempt" || {
+      rm -f "$error_file"
+      (( $(cp_remaining) > 0 )) && return 1 || return 75
+    }
+  done
+  rm -f "$error_file"
+  while read -r remote_commit _remote_ref; do
+    [[ "$remote_commit" =~ ^[0-9a-f]{40}$ ]] || continue
+    if [ "$remote_commit" = "$commit" ] ||
+      git -C "$root" merge-base --is-ancestor "$commit" "$remote_commit" 2>/dev/null; then
+      remote_match=true
+      break
+    fi
+  done <<<"$refs"
+  if [ "$remote_match" != true ]; then
+    echo "Source commit is not available on the remote. Push it, or fetch the remote and run the command again." >&2
+    return 3
+  fi
 
   outputs="$(run_bounded az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
     --query outputs --output json --only-show-errors 2>/dev/null)" ||
@@ -138,11 +153,9 @@ main() {
     *) cp_fail "Build machine state is unavailable." ;;
   esac
 
-  run_guest_reason="failed"
-  response_file="$(mktemp)"
-  run_guest "$response_file" --scripts "@$root/scripts/build/tools.sh" ||
-    cp_fail "Build machine tools could not be installed (Run Command: $run_guest_reason)."
-  tools_response="$(cat "$response_file")"
+  tools_response="$(cp_vm_run_command "$RG_PLATFORM" "$machine" build-tools \
+    "@$root/scripts/build/tools.sh")" ||
+    cp_fail "Build machine tools could not be installed."
   guest="$(guest_output "$tools_response")" ||
     cp_fail "Build machine tools returned invalid output."
   if [ "$guest" != "build-tools: ready" ]; then
@@ -150,15 +163,15 @@ main() {
     cp_fail "Build machine tools could not be installed."
   fi
 
-  run_guest "$response_file" --scripts "@$root/scripts/build/build-release.sh" \
+  build_response="$(cp_vm_run_command "$RG_PLATFORM" "$machine" build-release \
+    "@$root/scripts/build/build-release.sh" \
     --parameters "arg1=$repository_url" "arg2=$commit" "arg3=$version" "arg4=$registry" \
-    "arg5=$key_vault" "arg6=$release_key" "arg7=$platform_key" "arg8=$client_id" ||
-    cp_fail "Release build failed on the build machine (Run Command: $run_guest_reason)."
-  build_response="$(cat "$response_file")"
-  rm -f "$response_file"
+    "arg5=$key_vault" "arg6=$release_key" "arg7=$platform_key" "arg8=$client_id")" ||
+    cp_fail "Release build failed on the build machine."
   guest="$(guest_output "$build_response")" ||
     cp_fail "Release build returned invalid output."
-  summary="${guest##*$'\n'}"
+  summary="$(awk '!/^BUILD_DIGEST / && !/^BUILD_COMMIT / { last = $0 } END { print last }' \
+    <<<"$guest")"
   if [[ "$summary" =~ ^build-release:\ ([a-z][a-z ]{0,40})\ failed$ ]]; then
     local failed_step="${BASH_REMATCH[1]}"
     print_diagnostics "build-release" "$guest"
@@ -169,9 +182,52 @@ main() {
     fi
     cp_fail "Release build failed in the step $failed_step."
   fi
-  jq -e --arg version "$version" --arg commit "$commit" '
+  while IFS= read -r line; do
+    [[ "$line" == BUILD_DIGEST* ]] || continue
+    [[ "$line" =~ ^BUILD_DIGEST[[:space:]]([A-Za-z0-9._/-]+)=sha256:([0-9a-f]{64})$ ]] ||
+      cp_fail "Release build returned a malformed digest marker."
+    marker_repository="${BASH_REMATCH[1]}"
+    marker_digest="sha256:${BASH_REMATCH[2]}"
+    jq -e --arg repository "$marker_repository" 'has($repository) | not' \
+      <<<"$digests" >/dev/null ||
+      cp_fail "Release build returned a duplicate digest marker."
+    digests="$(jq -c --arg repository "$marker_repository" --arg digest "$marker_digest" \
+      '. + {($repository): $digest}' <<<"$digests")" ||
+      cp_fail "Release build returned invalid digest markers."
+    marker_count=$((marker_count + 1))
+  done <<<"$guest"
+  (( marker_count > 0 )) || cp_fail "Release build returned no digest markers."
+  while IFS= read -r line; do
+    [[ "$line" == BUILD_COMMIT* ]] || continue
+    [[ "$line" =~ ^BUILD_COMMIT[[:space:]]([0-9a-f]{12})$ ]] ||
+      cp_fail "Release build returned a malformed commit marker."
+    commit_marker="${BASH_REMATCH[1]}"
+    commit_marker_count=$((commit_marker_count + 1))
+  done <<<"$guest"
+  (( commit_marker_count == 1 )) ||
+    cp_fail "Release build returned a missing or duplicate commit marker."
+  [[ "$commit_marker" == "${commit:0:12}" ]] ||
+    cp_fail "Release build returned a different commit."
+  jq -e --argjson digests "$digests" '
+    all(.images | keys[]; $digests["images/" + .] | type == "string") and
+    all(["platform", "release", "invalid-release", "admission-image", "admission-policy"][];
+      $digests[.] | type == "string") and
+    (($digests | keys | length) == ((.images | length) + 5))
+  ' <<<"$summary" >/dev/null ||
+    cp_fail "Release build returned incomplete digest markers."
+  summary="$(jq -ce --arg commit "$commit" --argjson digests "$digests" '
+    . + {commit: $commit} |
+    .images |= with_entries(.value = $digests["images/" + .key]) |
+    .platformArtefact = $digests.platform |
+    .releaseArtefact = $digests.release |
+    .invalidReleaseArtefact = $digests["invalid-release"] |
+    .admissionProbeArtefacts.image.digest = $digests["admission-image"] |
+    .admissionProbeArtefacts.policy.digest = $digests["admission-policy"]
+  ' <<<"$summary")" || cp_fail "Release build returned invalid digest markers."
+  jq -e --arg version "$version" --arg commit "$commit" --argjson digests "$digests" '
     type == "object" and .version == $version and .commit == $commit and
     (.images | type == "object") and (.scan | type == "object") and
+    (($digests | keys | length) == ((.images | length) + 5)) and
     all(.images[]; type == "string" and test("^sha256:[0-9a-f]{64}$")) and
     all(.scan[]; type == "array" and length == 5 and all(.[]; type == "number")) and
     ((.images | keys) == (.scan | keys)) and

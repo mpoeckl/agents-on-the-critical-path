@@ -763,9 +763,13 @@ def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
 printf '%s\\n' "$*" >> "$AZ_LOG"
 query=""
 name=""
+vm_name=""
+tags=""
 for ((index = 1; index <= $#; index++)); do
   if [ "${!index}" = "--query" ]; then next=$((index + 1)); query="${!next}"; fi
   if [ "${!index}" = "--name" ]; then next=$((index + 1)); name="${!next}"; fi
+  if [ "${!index}" = "--vm-name" ]; then next=$((index + 1)); vm_name="${!next}"; fi
+  if [ "${!index}" = "--tags" ]; then next=$((index + 1)); tags="${!next}"; fi
 done
 case "$1 $2 $3" in
   "extension show "*)
@@ -889,7 +893,19 @@ case "$1 $2 $3" in
     printf '%s\\n' "$AZ_FLUX_CONFIGURATIONS"
     ;;
   "vm boot-diagnostics get-boot-log") echo 'first-boot: ready' ;;
-  "vm run-command invoke") printf '%s\\n' "${AZ_BOOT_RESPONSE:-'{}'}" ;;
+  "vm run-command show")
+    if [ ! -f "$AZ_LOG.$vm_name.run-command" ]; then
+      echo "ERROR: (ResourceNotFound) run command not found" >&2
+      exit 1
+    fi
+    output="$(jq -r '.value[0].message // empty
+      | sub("^\\\\[stdout\\\\]\\n"; "") | sub("\\n\\\\[stderr\\\\]\\n$"; "")' \
+      <<<"${AZ_BOOT_RESPONSE:-'{}'}")"
+    jq -cn --arg hash "$(<"$AZ_LOG.$vm_name.run-command")" --arg output "$output" \
+      '{tags:{"cp-script-hash":$hash},properties:{provisioningState:"Succeeded",instanceView:{executionState:"Succeeded",exitCode:0,output:$output,error:""}}}'
+    ;;
+  "vm run-command create") printf '%s' "${tags#cp-script-hash=}" > "$AZ_LOG.$vm_name.run-command" ;;
+  "vm run-command delete") rm -f "$AZ_LOG.$vm_name.run-command" ;;
   "vm list "*) printf '%s\\n' "${AZ_EXISTING_VMS:-[]}" ;;
   resource\\ list\\ *)
     if [[ " $* " == *" --tag "* && " $* " == *" --resource-group "* ]]; then
@@ -1016,8 +1032,10 @@ def test_site_up_rejects_bad_run_and_release_without_azure_calls(
     )
     env, log = fake_az
     invalid_run = run_command(UP, env, "bad")
-    invalid_release = run_command(UP, env, RUN, "bad")
-    assert invalid_run.returncode == invalid_release.returncode == 1
+    invalid_release = run_command(UP, env, RUN, "invalid/version")
+    assert invalid_run.returncode == 1
+    assert invalid_release.returncode == 3
+    assert "Invalid release version." in invalid_release.stderr
     assert not log.exists()
 
 
@@ -1320,9 +1338,9 @@ def test_failed_arc_wait_reports_existing_nodes_before_failure_and_cleanup(
         assert expected in result.stdout
     assert "secret-canary" not in result.stdout
     calls = log.read_text(encoding="utf-8").splitlines()
-    probes = [i for i, call in enumerate(calls) if call.startswith("vm run-command invoke")]
+    probes = [i for i, call in enumerate(calls) if call.startswith("vm run-command create")]
     assert len(probes) == 2
-    assert all("_site-node-boot.sh" in calls[i] for i in probes)
+    assert all("cp-site-node-boot" in calls[i] for i in probes)
     assert max(probes) < next(i for i, call in enumerate(calls) if "stack group delete" in call)
 
 

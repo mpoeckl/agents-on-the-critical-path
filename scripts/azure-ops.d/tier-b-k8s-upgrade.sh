@@ -183,7 +183,7 @@ main() {
   interval="${CP_WAIT_INTERVAL:-15}"
   [[ "$interval" =~ ^[1-9][0-9]*$ ]] || interval=15
   state=unknown
-  while (( SECONDS < CP_DEADLINE )); do
+  while (( $(cp_remaining) > 0 )); do
     if upgrade_read_cluster; then
       state="$(jq -r '.properties.provisioningState // .provisioningState // "unknown"' <<<"$UPGRADE_CLUSTER")"
       case "$state" in Succeeded|Failed) finished=true; break ;; esac
@@ -192,7 +192,7 @@ main() {
       printf 'Waiting for the Kubernetes upgrade (%ss elapsed).\n' "$((SECONDS - started))"
       next_progress=$((SECONDS - started + 60))
     fi
-    remaining=$((CP_DEADLINE - SECONDS))
+    remaining="$(cp_remaining)"
     if (( remaining < interval )); then cp_sleep "$remaining"; else cp_sleep "$interval"; fi
   done
   if ! upgrade_read_cluster; then

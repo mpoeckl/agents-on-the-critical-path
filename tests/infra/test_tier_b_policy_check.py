@@ -33,6 +33,7 @@ def option(name):
     return args[args.index(name) + 1]
 extension = Path(os.environ["EXTENSION"])
 assignment = Path(os.environ["ASSIGNMENT"])
+run_command = Path(os.environ["RUN_COMMAND"])
 mode = os.environ["MODE"]
 if args[:2] == ["extension", "show"]:
     print({"aksarc":"1.5.117", "connectedk8s":"1.11.6",
@@ -128,16 +129,47 @@ elif args[:2] == ["vm", "get-instance-view"]:
         else "PowerState/running")
 elif args[:2] in (["vm", "start"], ["vm", "deallocate"]):
     pass
-elif args[:3] == ["vm", "run-command", "invoke"]:
-    if mode == "build-read-fails":
+elif args[:3] == ["vm", "run-command", "show"]:
+    if not run_command.exists():
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
         raise SystemExit(1)
-    images = {"decision-service":"registry.azurecr.io/decision-service@sha256:" + "a"*64,
-        "tier-a-tests":"registry.azurecr.io/tier-a-tests@sha256:" + "b"*64,
-        "connector-host":"registry.azurecr.io/connector-host@sha256:" + "c"*64}
-    summary = json.dumps({"version":"abcdef0-1","images":images}, separators=(",",":"))
-    message = "[stdout]\\\\n" + summary + "\\\\n\\\\n[stderr]\\\\n"
-    print(json.dumps({"value":[{"code":"ProvisioningState/succeeded",
-        "message":message}]}).replace("\\\\\\\\n", "\\\\n"))
+    command = json.loads(run_command.read_text())
+    print(json.dumps({
+        "tags": {"cp-script-hash": command["hash"]},
+        "properties": {"provisioningState": "Succeeded", "instanceView": {
+            "executionState": command["state"], "exitCode": command["exit_code"],
+            "output": command["output"], "error": command["error"],
+        }},
+    }))
+elif args[:3] == ["vm", "run-command", "create"]:
+    key = ("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2cmiU3mz6Tx5v2yUMqHmZk2G/hKR"
+        "F3LruOwsAIgo8x+EwPmBsxEF9zVWcERVweEqf6yRXrTMVkTkqo9Q4NiMcg==")
+    digest = "sha256:" + "a"*64
+    markers = [
+        "RELEASE_FIELD version=abcdef0-1",
+        "CHECK tags=ok",
+        "CHECK repositories=ok",
+        "CHECK images=ok",
+        "PUBLIC_KEY_SPKI platform=" + key,
+        "PUBLIC_KEY_SPKI release=" + key,
+        "RELEASE_DIGEST platform=" + digest,
+        "RELEASE_DIGEST release=" + digest,
+    ]
+    for name, digit in (("decision-service", "a"), ("tier-a-tests", "b"),
+                        ("connector-host", "c")):
+        markers.extend([
+            "RELEASE_DIGEST image." + name + "=sha256:" + digit * 64,
+            "RELEASE_FIELD image." + name + ".path=" + name,
+        ])
+    run_command.write_text(json.dumps({
+        "hash": option("--tags").split("=", 1)[1],
+        "state": "Failed" if mode == "build-read-fails" else "Succeeded",
+        "exit_code": 1 if mode == "build-read-fails" else 0,
+        "output": "\\n".join(markers),
+        "error": "ERROR: (RunCommandFailed) private detail" if mode == "build-read-fails" else "",
+    }))
+elif args[:3] == ["vm", "run-command", "delete"]:
+    run_command.unlink(missing_ok=True)
 else:
     raise SystemExit(90)
 """,
@@ -201,6 +233,7 @@ else:
         "KUBECTL_LOG": str(tmp_path / "kubectl.jsonl"),
         "EXTENSION": str(tmp_path / "extension"),
         "ASSIGNMENT": str(tmp_path / "assignment"),
+        "RUN_COMMAND": str(tmp_path / "run-command.json"),
         "ASSIGNMENT_BODY": str(tmp_path / "assignment-body"),
         "POD": str(tmp_path / "pod"),
         "MODE": mode,
@@ -325,7 +358,7 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
     if mode in ("build-stopped", "build-read-fails"):
         start = next(i for i, call in enumerate(calls) if call[:2] == ["vm", "start"])
         read = next(
-            i for i, call in enumerate(calls) if call[:3] == ["vm", "run-command", "invoke"]
+            i for i, call in enumerate(calls) if call[:3] == ["vm", "run-command", "create"]
         )
         deallocate = next(i for i, call in enumerate(calls) if call[:2] == ["vm", "deallocate"])
         assert start < read < deallocate

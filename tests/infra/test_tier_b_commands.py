@@ -115,15 +115,25 @@ if args[:3] == ["stack", "group", "show"]:
          or Path(os.environ["AZ_STACK_CREATED"]).exists())
         and not Path(os.environ["AZ_STACK_REMOVED"]).exists()
     ):
+        created = Path(os.environ["AZ_STACK_CREATED"]).exists()
+        state = "Succeeded" if created else os.environ["AZ_STACK_STATE"]
+        deployment_id = ("/subscriptions/sub/resourceGroups/rg/providers/"
+                         "Microsoft.Resources/deployments/" + ("new" if created else "old"))
         if query == "provisioningState":
-            print("Succeeded" if Path(os.environ["AZ_STACK_CREATED"]).exists()
-                  else os.environ["AZ_STACK_STATE"])
+            print(state)
+        elif query == "deploymentId":
+            print(deployment_id)
         elif query == "resources[].id":
             print(os.environ["AZ_STACK_RESOURCE_IDS"])
         elif query:
             print("2026-12-05T00:00:00Z")
         else:
-            print(json.dumps({"tags": {"createdAt": "2026-12-05T00:00:00Z"}}))
+            print(json.dumps({
+                "tags": {"createdAt": "2026-12-05T00:00:00Z"},
+                "provisioningState": state,
+                "deploymentId": deployment_id,
+                "resources": json.loads(os.environ["AZ_STACK_RESOURCE_IDS"]),
+            }))
     else:
         print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
         raise SystemExit(3)
@@ -140,6 +150,8 @@ elif args[:3] == ["stack", "group", "create"]:
         encoding="utf-8",
     )
     if os.environ["AZ_STACK_CREATE_FAIL"] == "true":
+        if os.environ.get("AZ_STACK_FAILURE_REPORT"):
+            Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
         raise SystemExit(1)
     Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
 elif args[:3] == ["stack", "group", "delete"]:
@@ -245,8 +257,29 @@ elif args[:3] == ["vm", "extension", "delete"]:
     if os.environ["AZ_EXTENSION_DELETE_FAIL"] == "true":
         raise SystemExit(1)
     Path(os.environ["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
-elif args[:2] == ["vm", "run-command"]:
-    print(json.dumps({"value": [{"message": os.environ["AZ_VM_MESSAGE"]}]}))
+elif args[:3] == ["vm", "run-command", "show"]:
+    command_file = Path(os.environ["AZ_VM_RUN_COMMAND_STATE"])
+    if not command_file.exists():
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+        raise SystemExit(1)
+    command = json.loads(command_file.read_text())
+    print(json.dumps({
+        "tags": {"cp-script-hash": command["hash"]},
+        "properties": {"provisioningState": "Succeeded", "instanceView": {
+            "executionState": "Succeeded", "exitCode": 0,
+            "output": command["output"], "error": "",
+        }},
+    }))
+elif args[:3] == ["vm", "run-command", "create"]:
+    command_file = Path(os.environ["AZ_VM_RUN_COMMAND_STATE"])
+    command_file.write_text(json.dumps({
+        "hash": option("--tags").split("=", 1)[1],
+        "output": os.environ["AZ_VM_MESSAGE"],
+    }))
+elif args[:3] == ["vm", "run-command", "delete"]:
+    Path(os.environ["AZ_VM_RUN_COMMAND_STATE"]).unlink(missing_ok=True)
+elif args[:4] == ["deployment", "operation", "group", "list"]:
+    print(os.environ.get("AZ_FAILED_OPERATIONS", "[]"))
 elif args[:3] == ["deployment", "group", "show"]:
     deployments = json.loads(os.environ["AZ_GROUP_DEPLOYMENTS"])
     print(json.dumps(deployments.get(option("--name"), {})))
@@ -311,6 +344,7 @@ else:
     )
     resource_file = tmp_path / "resources.json"
     resource_file.write_text(json.dumps(resources or []), encoding="utf-8")
+    vm_run_command_state = tmp_path / "vm-run-command.json"
     secret_state = tmp_path / "secret-state"
     if secret_exists:
         secret_state.write_text("present", encoding="utf-8")
@@ -342,6 +376,7 @@ else:
         or "[stdout]\\n__TIERB_STEP:3/11\\n__TIERB_STEP:1/11\\n"
         "__TIERB_STEP:3/11\\n__TIERB_WRITE_ERROR:false\\n"
         "password-canary token-canary 10.99.0.4\\n[stderr]\\n",
+        "AZ_VM_RUN_COMMAND_STATE": str(vm_run_command_state),
         "AZ_QUOTA_FREE": str(quota_free).lower(),
         "AZ_QUOTA_TOTAL_FREE": str(quota_total_free).lower(),
         "AZ_UNREGISTERED": unregistered,
@@ -372,6 +407,7 @@ else:
         "SITE_RESOURCE_GROUP": "rg",
         "AZURE_LOCATION": "swedencentral",
         "CP_WAIT_INTERVAL": "0",
+        "CP_STALL_SECONDS": "3",
         "TIER_B_DELETE_WAIT_SECONDS": "60",
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
@@ -568,7 +604,10 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
     assert "Bootstrap extension" in result.stdout
     assert "westeurope" in result.stdout
     assert "7d50a3e0f50800527909a725b3dcda5d1217178f" in result.stdout
-    assert result.stdout.rstrip().endswith("deployed")
+    assert result.stdout.splitlines()[-2:] == [
+        "deployed",
+        "RESULT command=tier-b-up status=ok exit=0",
+    ]
     logged = json.dumps(calls)
     assert "adminPassword" not in logged
     assert "test-only" not in logged
@@ -650,6 +689,28 @@ def test_tier_b_up_failure_disables_secret_through_management_plane(tmp_path: Pa
     )
 
 
+def test_tier_b_submit_failure_reports_operations_once(tmp_path: Path) -> None:
+    env = _environment(tmp_path, stack_create_fail=True)
+    env["AZ_STACK_FAILURE_REPORT"] = "true"
+    env["AZ_FAILED_OPERATIONS"] = json.dumps(
+        [
+            {
+                "properties": {
+                    "provisioningState": "Failed",
+                    "targetResource": {"resourceType": "Example/type", "resourceName": "item"},
+                    "statusCode": "BadRequest",
+                    "statusMessage": {"error": {"code": "SkuNotAvailable", "message": "failed"}},
+                }
+            }
+        ]
+    )
+    result = _run(f"tier-b-up {RUN}", env)
+    assert result.returncode == 1
+    assert result.stdout.count("| Resource type | Name | Status | Code | Message |") == 1
+    assert result.stdout.count("SkuNotAvailable") == 1
+    assert "Tier B stack state:" in result.stdout
+
+
 def _mock_host_wait(tmp_path: Path) -> None:
     bash = tmp_path / "bash"
     bash.write_text(
@@ -710,20 +771,17 @@ def test_tier_b_up_force_is_accepted_no_op(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
     env["TEST_UTC_HOUR"] = "23"
     env["TEST_HOST_DEADLINE"] = "true"
-    env["CP_CONTINUATION_MARKER"] = str(tmp_path / "continuation")
     Path(env["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
     _mock_host_wait(tmp_path)
     result = _run(f"tier-b-up {RUN} --force", env)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 75, result.stdout + result.stderr
     assert "nightly stop" not in result.stdout
-    assert (
-        "Tier B deadline reached. Continuation marker written; "
-        "dispatch is subject to workflow checks."
-    ) in result.stdout
-    assert (
-        Path(env["CP_CONTINUATION_MARKER"]).read_text(encoding="utf-8")
-        == f"tier-b-up {RUN} --force\n"
+    assert f"Tier B reached the maximum run time; resume with tier-b-up {RUN} --force." in (
+        result.stdout
     )
+    assert (
+        f'RESULT command=tier-b-up status=incomplete exit=75 resume="tier-b-up {RUN} --force"'
+    ) in result.stdout
     assert not _has_mutation(_calls(env))
     assert not any(call[:3] == ["vm", "extension", "delete"] for call in _calls(env))
 
@@ -731,23 +789,22 @@ def test_tier_b_up_force_is_accepted_no_op(tmp_path: Path) -> None:
 def test_tier_b_up_does_not_report_unwritten_marker(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
     env["TEST_HOST_DEADLINE"] = "true"
-    env["CP_CONTINUATION_MARKER"] = str(tmp_path)
     Path(env["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
     _mock_host_wait(tmp_path)
     result = _run(f"tier-b-up {RUN}", env)
-    assert result.returncode != 0
-    assert "Continuation marker written" not in result.stdout
+    assert result.returncode == 75
+    assert (
+        f'RESULT command=tier-b-up status=incomplete exit=75 resume="tier-b-up {RUN}"'
+    ) in result.stdout
 
 
 def test_tier_b_up_does_not_continue_without_progress(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
     env["TEST_HOST_DEADLINE"] = "no-progress"
-    env["CP_CONTINUATION_MARKER"] = str(tmp_path / "continuation")
     Path(env["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
     _mock_host_wait(tmp_path)
     result = _run(f"tier-b-up {RUN}", env)
     assert result.returncode != 0
-    assert not Path(env["CP_CONTINUATION_MARKER"]).exists()
     assert not _has_mutation(_calls(env))
 
 
@@ -763,7 +820,10 @@ def test_tier_b_status_wait_resets_stall_only_on_new_step(tmp_path: Path) -> Non
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Step 1/11" in result.stdout
     assert "Step 2/11" in result.stdout
-    assert result.stdout.rstrip().endswith("deployed")
+    assert result.stdout.splitlines()[-2:] == [
+        "deployed",
+        "RESULT command=tier-b-status status=ok exit=0",
+    ]
 
 
 def test_tier_b_status_wait_distinguishes_stall_and_deadline(tmp_path: Path) -> None:
@@ -801,7 +861,10 @@ def test_tier_b_status_wait_fails_on_terminal_failure(tmp_path: Path) -> None:
     env.update(TEST_SNAPSHOTS="failed", CP_HOST_WAIT_SECONDS="10")
     result = _run(f"tier-b-status {RUN} --wait", env)
     assert result.returncode != 0
-    assert result.stdout.rstrip().endswith("failed")
+    assert result.stdout.splitlines()[-2:] == [
+        "failed",
+        "RESULT command=tier-b-status status=failed exit=1",
+    ]
     assert "stalled" not in result.stdout
 
 
@@ -988,7 +1051,10 @@ def test_tier_b_status_limits_output_and_reports_summary(
     )
     result = _run(f"tier-b-status {RUN}", env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.rstrip().endswith(summary)
+    assert result.stdout.splitlines()[-2:] == [
+        summary,
+        "RESULT command=tier-b-status status=ok exit=0",
+    ]
     assert "[Build cluster - Step 1/11]" in result.stdout
     assert result.stdout.count("[Build cluster - Step 3/11]") == 1
     assert "Connected" in result.stdout
@@ -1287,7 +1353,10 @@ def test_tier_b_status_reports_localbox_resource_group_deployments(tmp_path: Pat
     assert "ValidationDeploymentFailed" in result.stdout
     assert "localcluster-deploy" in result.stdout
     assert "secret-canary" not in result.stdout
-    assert result.stdout.rstrip().endswith("failed")
+    assert result.stdout.splitlines()[-2:] == [
+        "failed",
+        "RESULT command=tier-b-status status=ok exit=0",
+    ]
 
 
 def test_tier_b_status_reports_host_power_events(tmp_path: Path) -> None:
@@ -1374,7 +1443,10 @@ def test_tier_b_status_reports_host_power_events(tmp_path: Path) -> None:
         in result.stdout
     )
     assert "Require a tag" not in result.stdout
-    assert result.stdout.rstrip().endswith("failed")
+    assert result.stdout.splitlines()[-2:] == [
+        "failed",
+        "RESULT command=tier-b-status status=ok exit=0",
+    ]
     assert not _has_mutation(_calls(env))
     activity_calls = [
         call for call in _calls(env) if call[:3] == ["monitor", "activity-log", "list"]
@@ -1655,8 +1727,8 @@ def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) 
     resources.append(protected)
     env = _environment(tmp_path, resources=resources, stack_state="Succeeded")
     env["AZ_DELETE_FAIL_ID"] = storage["id"]
+    env["CP_MAX_MINUTES"] = "60"
     marker = tmp_path / "continuation"
-    env["CP_CONTINUATION_MARKER"] = str(marker)
     script = ROOT / "scripts/azure-ops.d/tier-b-down.sh"
     result = subprocess.run(
         [
@@ -1664,6 +1736,7 @@ def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) 
             "-c",
             "source scripts/azure-ops.d/_tier_b.sh; "
             'source <(sed -n \'/^TIER_B_ROLE_CLEANUP=false/,/^main "\\$@"/p\' "$1" | sed "$d"); '
+            'cp_command_start tier-b-down "tier-b-down $2"; '
             'cp_sleep() { SECONDS=$CP_DEADLINE; }; main "$2"',
             "bash",
             str(script),
@@ -1685,10 +1758,11 @@ def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) 
     assert not any(call[:3] == ["stack", "group", "delete"] for call in calls)
     assert f"Blocking resource: {storage['type']} {storage['name']}" in result.stdout
     assert f"Blocking resource: {protected['type']} {protected['name']}" in result.stdout
-    assert marker.read_text() == f"tier-b-down {RUN}\n"
-    assert "Continuation marker written; dispatch is subject to workflow checks." in result.stdout
-    assert "Continue with" not in result.stdout
-    assert result.returncode != 0
+    assert not marker.exists()
+    assert result.returncode == 75
+    assert (
+        f'RESULT command=tier-b-down status=incomplete exit=75 resume="tier-b-down {RUN}"'
+    ) in result.stdout
 
 
 def test_tier_b_down_removes_orphans_with_resource_specific_cli(tmp_path: Path) -> None:
@@ -1943,14 +2017,15 @@ def test_tier_b_down_reports_a_remaining_host_stack(tmp_path: Path) -> None:
 
 def test_tier_b_down_continues_when_only_host_stack_remains_at_deadline(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
+    env["CP_MAX_MINUTES"] = "60"
     marker = tmp_path / "continuation"
-    env["CP_CONTINUATION_MARKER"] = str(marker)
     result = subprocess.run(
         [
             "bash",
             "-c",
             "source scripts/azure-ops.d/_tier_b.sh; "
             'source <(sed -n \'/^TIER_B_ROLE_CLEANUP=false/,/^main "\\$@"/p\' "$1" | sed "$d"); '
+            'cp_command_start tier-b-down "tier-b-down $2"; '
             'cp_stack_down() { SECONDS=$CP_DEADLINE; return 1; }; main "$2"',
             "bash",
             str(ROOT / "scripts/azure-ops.d/tier-b-down.sh"),
@@ -1962,23 +2037,25 @@ def test_tier_b_down_continues_when_only_host_stack_remains_at_deadline(tmp_path
         check=False,
         timeout=30,
     )
-    assert result.returncode != 0
+    assert result.returncode == 75
     assert "Remaining resource: Microsoft.Resources/deploymentStacks" in result.stdout
-    assert marker.read_text() == f"tier-b-down {RUN}\n"
-    assert "Continuation marker written; dispatch is subject to workflow checks." in result.stdout
-    assert "Continue with" not in result.stdout
+    assert not marker.exists()
+    assert (
+        f'RESULT command=tier-b-down status=incomplete exit=75 resume="tier-b-down {RUN}"'
+    ) in result.stdout
     assert "Tier B cleanup is incomplete." not in result.stdout
 
 
 def test_tier_b_down_prints_manual_continuation_without_marker(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
-    env.pop("CP_CONTINUATION_MARKER", None)
+    env["CP_MAX_MINUTES"] = "60"
     result = subprocess.run(
         [
             "bash",
             "-c",
             "source scripts/azure-ops.d/_tier_b.sh; "
             'source <(sed -n \'/^TIER_B_ROLE_CLEANUP=false/,/^main "\\$@"/p\' "$1" | sed "$d"); '
+            'cp_command_start tier-b-down "tier-b-down $2"; '
             'cp_stack_down() { SECONDS=$CP_DEADLINE; return 1; }; main "$2"',
             "bash",
             str(ROOT / "scripts/azure-ops.d/tier-b-down.sh"),
@@ -1990,12 +2067,13 @@ def test_tier_b_down_prints_manual_continuation_without_marker(tmp_path: Path) -
         check=False,
         timeout=30,
     )
-    assert result.returncode != 0
+    assert result.returncode == 75
+    assert f"Tier B cleanup reached the maximum run time; resume with tier-b-down {RUN}." in (
+        result.stdout
+    )
     assert (
-        "Tier B cleanup reached its deadline. Automatic continuation is unavailable outside "
-        f"the Azure operations workflow. Continue with /azure tier-b-down {RUN}"
+        f'RESULT command=tier-b-down status=incomplete exit=75 resume="tier-b-down {RUN}"'
     ) in result.stdout
-    assert "Continuation marker written" not in result.stdout
 
 
 def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None:

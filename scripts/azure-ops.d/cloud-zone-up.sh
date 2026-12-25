@@ -6,9 +6,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/_partner.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/_provisioning.sh"
 
-if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [[ ! "$1" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]]; }; then
-  echo "Invalid release version. Use /azure cloud-zone-up [<release version>]."
-  exit 1
+if [ "$#" -gt 1 ]; then
+  echo "Usage: cloud-zone-up [<release version>]" >&2
+  exit 2
+fi
+if [ "$#" -eq 1 ]; then
+  cp_release_version_check "$1" || exit $?
 fi
 if [ "$#" -eq 1 ] && ! declare -F cp_release_images >/dev/null; then
   echo "Release image lookup is not available. Run /azure cloud-zone-up without a version."
@@ -94,7 +97,7 @@ deploy_stack() {
     Microsoft.App/jobs/getAuthToken/action \
     Microsoft.Network/virtualNetworks/subnets/join/action \
     Microsoft.Network/publicIPAddresses/join/action \
-    Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/join/action >/dev/null || return 1
+    Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/join/action >/dev/null || return $?
 }
 
 execution_status() {
@@ -146,14 +149,14 @@ report_failed_resources() {
     <<<"$resources" | while IFS=$'\t' read -r type name; do
       [ -z "$type$name" ] || printf 'Failed resource: %s %s\n' "$type" "$name"
     done
-  echo "Run /azure cloud-zone-up again or /azure cloud-zone-down."
+  echo "Run cloud-zone-up again or cloud-zone-down."
 }
 
 main() {
   cp_deadline 75 || return 1
 
   local version="${1:-}" state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
-  local job execution job_status healthy provisioning_log follower
+  local job execution job_status healthy provisioning_log follower wait_status
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
   [ "$state" = "succeeded" ] || {
     echo "The cp-platform stack must have succeeded. Run /azure platform-up first."
@@ -257,11 +260,11 @@ main() {
   if [ -z "$existing_apim" ] || [ "$existing_apim" = null ] || [ "$existing_apim" = '""' ]; then
     CP_APIM_PUBLIC_NETWORK_ACCESS=Enabled
     export CP_APIM_PUBLIC_NETWORK_ACCESS
-    deploy_stack "$parameters_file" || return 1
+    deploy_stack "$parameters_file" || return $?
   fi
   CP_APIM_PUBLIC_NETWORK_ACCESS=Disabled
   export CP_APIM_PUBLIC_NETWORK_ACCESS
-  deploy_stack "$parameters_file" || return 1
+  deploy_stack "$parameters_file" || return $?
   api_management_name="$(cp_stack_output cp-cloud "$RG_CLOUD" apiManagementName | jq -er 'strings')" || return 1
   public_network_access="$(az apim show --name "$api_management_name" --resource-group "$RG_CLOUD" \
     --query publicNetworkAccess -o tsv --only-show-errors)" || return 1
@@ -278,27 +281,34 @@ main() {
     provisioning_log="$CP_PARTNER_TEMP_DIR/provisioning.log"
     cp_provisioning_extension ||
       echo "The Container Apps CLI extension is unavailable; provisioning lines may be missing."
-    execution="$(az containerapp job start --name "$job" --resource-group "$RG_CLOUD" \
-      --query name -o tsv --only-show-errors)" || return 1
-    [[ "$execution" =~ $CP_EXECUTION_PATTERN ]] || {
-      echo "The provisioning job did not return an execution."
-      return 1
-    }
+    wait_status=0
+    execution="$(cp_provisioning_start_or_reuse "$job")" || wait_status=$?
+    if [ "$wait_status" -ne 0 ]; then
+      case "$wait_status" in
+        4|75) return "$wait_status" ;;
+        *) return 1 ;;
+      esac
+    fi
     # The log of the job's replica is read while it runs; it is gone soon after the replica ends.
     follower=""
     if [ -n "${CP_PROVISIONING_EXTENSION_DIR:-}" ]; then
-      cp_provisioning_follow "$execution" "$provisioning_log" 900 >/dev/null 2>&1 &
+      cp_provisioning_follow "$execution" "$provisioning_log" >/dev/null 2>&1 &
       follower=$!
     fi
-    cp_wait "cloud provisioning" 900 execution_finished "$job" "$execution" || true
+    wait_status=0
+    cp_provisioning_wait_execution "$job" "$execution" || wait_status=$?
     job_status="$(execution_status "$job" "$execution" 2>/dev/null || echo unknown)"
     [[ "$job_status" =~ ^(Succeeded|Failed|Stopped|Running|Processing|unknown)$ ]] || job_status=unknown
     [ -z "$follower" ] || cp_provisioning_stop "$follower" "$provisioning_log"
     printf 'Provisioning execution status: %s\n' "$job_status"
     if [ "$job_status" != Succeeded ]; then
       cp_provisioning_report "$execution" "$provisioning_log"
-      return 1
+      case "$wait_status" in
+        4|75) return "$wait_status" ;;
+        *) return 1 ;;
+      esac
     fi
+    [ "$wait_status" -ne 75 ] || return 75
     if [ -s "$provisioning_log" ]; then
       cp_provisioning_lines <"$provisioning_log"
     fi
@@ -364,6 +374,10 @@ cp_init || exit 1
 if main "$@" 2>&1 | cp_sanitise; then
   :
 else
+  command_status="${PIPESTATUS[0]}"
+  if [ "$command_status" -eq 4 ] || [ "$command_status" -eq 75 ]; then
+    exit "$command_status"
+  fi
   report_failed_resources | cp_sanitise >&2
   exit 1
 fi

@@ -45,7 +45,6 @@ def _environment(
             #!/usr/bin/env python3
             import json
             import os
-            import shlex
             import sys
             import base64
             from pathlib import Path
@@ -138,32 +137,45 @@ def _environment(
                 })
             elif args[:3] == ["role", "assignment", "delete"]:
                 emit("")
-            elif args[:3] == ["vm", "run-command", "invoke"]:
-                source = Path(args[args.index("--scripts") + 1][1:]).read_text()
-                command_line = next(
-                    line for line in source.splitlines() if line.startswith("set -- ")
-                )
-                _, *probe_args = shlex.split(command_line)
-                if probe_args[0] == "--":
-                    probe_args = probe_args[1:]
-                state.update(
-                    token=probe_args[0],
-                    site_library=probe_args[1],
-                    site_raw=probe_args[2],
-                )
-                state_path.write_text(json.dumps(state))
+            elif args[:3] == ["vm", "run-command", "show"]:
+                command = state.get("run_command")
+                if command is None:
+                    print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+                    raise SystemExit(1)
+                emit({
+                    "tags": {"cp-script-hash": command["hash"]},
+                    "properties": {"provisioningState": "Succeeded", "instanceView": {
+                        "executionState": "Succeeded", "exitCode": 0,
+                        "output": command["output"],
+                        "error": command["error"],
+                    }},
+                })
+            elif args[:3] == ["vm", "run-command", "create"]:
+                index = args.index("--protected-parameters") + 1
+                protected = {}
+                while index < len(args) and not args[index].startswith("--"):
+                    name, value = args[index].split("=", 1)
+                    protected[name] = value
+                    index += 1
                 result = {
                     "admitted": True, "succeeded": True,
                     "raw": {"traces": 200, "logs": 200, "metrics": 200},
                 }
-                message = (
-                    "Enable succeeded: \\n[stdout]\\n"
-                    "node warning before result\\n"
-                    + json.dumps(result)
-                    + "\\n\\n[stderr]\\nprivate canary token canary."
-                    + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                state.update(
+                    token=protected["arg1"],
+                    site_library=protected["arg2"],
+                    site_raw=protected["arg3"],
+                    run_command={
+                        "hash": args[args.index("--tags") + 1].split("=", 1)[1],
+                        "output": "node warning before result\\n" + json.dumps(result),
+                        "error": "private canary token canary."
+                        + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    },
                 )
-                emit({"value": [{"code": "ProvisioningState/succeeded", "message": message}]})
+                state_path.write_text(json.dumps(state))
+            elif args[:3] == ["vm", "run-command", "delete"]:
+                state.pop("run_command", None)
+                state_path.write_text(json.dumps(state))
             elif (
                 args[:2] == ["rest", "--method"]
                 and args[2] == "post"
@@ -480,8 +492,20 @@ def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path)
     assert all("--fill-principal-name" in args for args in role_lists)
     assert all(args[args.index("--fill-principal-name") + 1] == "false" for args in role_lists)
     probe_index = next(
-        i for i, args in enumerate(commands) if args[:3] == ["vm", "run-command", "invoke"]
+        i for i, args in enumerate(commands) if args[:3] == ["vm", "run-command", "create"]
     )
+    run_command = commands[probe_index]
+    script = run_command[run_command.index("--script") + 1]
+    protected = run_command[run_command.index("--protected-parameters") + 1 :]
+    state = json.loads(Path(environment["AZ_STATE"]).read_text())
+    secrets = (state["token"], state["site_library"], state["site_raw"])
+    assert 'set -- "$arg1" "$arg2" "$arg3"' in script
+    assert protected == [
+        "arg1=" + secrets[0],
+        "arg2=" + secrets[1],
+        "arg3=" + secrets[2],
+    ]
+    assert all(value not in script for value in secrets)
     tokens = [
         args[args.index("--resource") + 1]
         for args in commands[:probe_index]
@@ -1218,6 +1242,8 @@ def test_node_probe_deletes_job_after_failed_execution(tmp_path: Path) -> None:
     environment = os.environ | {
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "K3S_LOG": str(calls),
+        "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+        "CP_WAIT_INTERVAL": "0",
     }
     result = subprocess.run(  # noqa: S603
         [

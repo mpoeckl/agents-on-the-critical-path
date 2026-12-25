@@ -12,12 +12,26 @@ PROBE = ROOT / "scripts/tier-a/release_signature_check.sh"
 COMMAND = ROOT / "scripts/azure-ops.d/release-signature-check.sh"
 VERSION = "0123456-42"
 DIGEST = "sha256:" + "a" * 64
+PUBLIC_KEY_SPKI = (
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2cmiU3mz6Tx5v2yUMqHmZk2G/hKR"
+    "F3LruOwsAIgo8x+EwPmBsxEF9zVWcERVweEqf6yRXrTMVkTkqo9Q4NiMcg=="
+)
 BASH = shutil.which("bash") or "/bin/bash"
+PROBE_ID = "prb-0123456789ABCDEFGHJKMNPQRS"
 
 
 def _executable(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
     path.chmod(0o755)
+
+
+def _probe_path(tmp_path: Path) -> Path:
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        PROBE.read_text(encoding="utf-8").replace("/var/lib/cp-e2e", str(tmp_path / "state")),
+        encoding="utf-8",
+    )
+    return probe
 
 
 def test_release_signature_probe_prints_only_selected_status_fields(tmp_path: Path) -> None:
@@ -55,7 +69,7 @@ def test_release_signature_probe_prints_only_selected_status_fields(tmp_path: Pa
     )
     environment = os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
     result = subprocess.run(  # noqa: S603
-        [BASH, str(PROBE)],
+        [BASH, str(_probe_path(tmp_path)), "check", PROBE_ID],
         check=True,
         capture_output=True,
         text=True,
@@ -64,10 +78,10 @@ def test_release_signature_probe_prints_only_selected_status_fields(tmp_path: Pa
     )
     assert result.stderr == ""
     assert result.stdout == (
-        '{"marker":"0123456-42","applied":"sha256:applied",'
+        'CHECK applied=unchanged\n{"marker":"0123456-42",'
         '"ready":"False","reason":"VerificationFailed","verified":"False","failure":"other"}\n'
     )
-    assert len(result.stdout.splitlines()) == 1
+    assert len(result.stdout.splitlines()) == 2
     assert "jq" not in PROBE.read_text(encoding="utf-8")
 
 
@@ -79,21 +93,71 @@ def test_release_signature_probe_uses_null_for_missing_status_values(tmp_path: P
         "#!/usr/bin/env bash\nprintf '{}\\n'\n",
     )
     result = subprocess.run(  # noqa: S603
-        [BASH, str(PROBE)],
+        [BASH, str(_probe_path(tmp_path)), "check", PROBE_ID],
         check=True,
         capture_output=True,
         text=True,
         env=os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"},
         timeout=10,
     )
-    assert json.loads(result.stdout) == {
+    assert result.stdout.splitlines()[0] == "CHECK applied=missing"
+    assert json.loads(result.stdout.splitlines()[1]) == {
         "marker": None,
-        "applied": None,
         "ready": None,
         "reason": None,
         "verified": None,
         "failure": None,
     }
+
+
+def test_release_signature_probe_compares_and_removes_revision(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _executable(
+        fake_bin / "k3s",
+        "#!/usr/bin/env bash\n"
+        'if [ "$3" = kustomization ]; then printf \'%s\\n\' "$KUSTOMIZATION"; '
+        "else printf '{}\\n'; fi\n",
+    )
+    probe = _probe_path(tmp_path)
+    environment = os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
+
+    def run(action: str, revision: str) -> subprocess.CompletedProcess[str]:
+        environment["KUSTOMIZATION"] = json.dumps(
+            {"status": {"lastAppliedRevision": revision}} if revision else {}
+        )
+        return subprocess.run(  # noqa: S603
+            [BASH, str(probe), action, PROBE_ID],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=environment,
+            timeout=10,
+        )
+
+    revision = "sha256:" + "a" * 64
+    first = run("check", revision)
+    state = tmp_path / "state" / f"{PROBE_ID}.revision"
+    assert first.stdout.startswith("CHECK applied=unchanged\n")
+    assert revision not in first.stdout
+    assert state.read_text() == revision
+    assert state.stat().st_mode & 0o777 == 0o600
+    assert state.parent.stat().st_mode & 0o777 == 0o700
+    assert run("check", "sha256:" + "b" * 64).stdout.startswith("CHECK applied=changed\n")
+    assert run("check", "").stdout.startswith("CHECK applied=missing\n")
+    run("remove", "")
+    assert not state.exists()
+
+    invalid = subprocess.run(  # noqa: S603
+        [BASH, str(probe), "check", "../invalid"],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=10,
+        check=False,
+    )
+    assert invalid.returncode == 2
+    assert json.loads(invalid.stdout) == {"outcome": "arguments"}
 
 
 def _probe_failure(tmp_path: Path, message: str) -> str | None:
@@ -122,7 +186,7 @@ def _probe_failure(tmp_path: Path, message: str) -> str | None:
     environment = os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
     environment["SOURCE"] = json.dumps(source)
     result = subprocess.run(  # noqa: S603
-        [BASH, str(PROBE)],
+        [BASH, str(_probe_path(tmp_path)), "check", PROBE_ID],
         check=True,
         capture_output=True,
         text=True,
@@ -130,7 +194,7 @@ def _probe_failure(tmp_path: Path, message: str) -> str | None:
         timeout=10,
     )
     assert message not in result.stdout
-    return json.loads(result.stdout)["failure"]
+    return json.loads(result.stdout.splitlines()[1])["failure"]
 
 
 def test_release_signature_probe_classifies_a_missing_signature(tmp_path: Path) -> None:
@@ -177,7 +241,9 @@ def _command_environment(
     log_path = tmp_path / "azure.jsonl"
     summary = {
         "version": VERSION,
+        "platformRepository": "oci://registry.azurecr.io/releases/platform",
         "releaseRepository": "oci://registry.azurecr.io/releases/local-zone",
+        "platformArtefact": {"tag": VERSION, "digest": DIGEST},
         "releaseArtefact": {"tag": VERSION, "digest": DIGEST},
         "invalidReleaseArtefact": None
         if missing_copy
@@ -221,6 +287,7 @@ from pathlib import Path
 
 args = sys.argv[1:]
 state_file = Path(os.environ["AZ_STATE"])
+command_file = state_file.with_name("run-command.json")
 if state_file.exists():
     state = json.loads(state_file.read_text())
 else:
@@ -293,9 +360,21 @@ elif args[:3] == ["k8s-configuration", "flux", "list"]:
             if item["name"] == "release-release-check":
                 item["complianceState"] = "Non-compliant"
     print(json.dumps(configs))
-elif args[:3] == ["vm", "run-command", "invoke"]:
-    script = args[args.index("--scripts") + 1]
-    if script.endswith("release_signature_check.sh"):
+elif args[:3] == ["vm", "run-command", "show"]:
+    if not command_file.exists():
+        print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+        raise SystemExit(1)
+    command = json.loads(command_file.read_text())
+    print(json.dumps({{
+        "tags": {{"cp-script-hash": command["hash"]}},
+        "properties": {{"provisioningState": "Succeeded", "instanceView": {{
+            "executionState": "Succeeded", "exitCode": 0,
+            "output": command["output"], "error": "",
+        }}}},
+    }}))
+elif args[:3] == ["vm", "run-command", "create"]:
+    run_name = args[args.index("--run-command-name") + 1]
+    if run_name == "cp-release-signature-probe":
         state["probes"] += 1
         invalid_phase = len(state["updates"]) == 1
         not_ready = invalid_phase or (
@@ -308,7 +387,6 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
         )
         payload = {{
             "marker": marker,
-            "applied": "sha256:applied",
             "ready": "False" if not_ready else "True",
             "reason": (
                 "VerificationFailed"
@@ -320,20 +398,35 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
             "verified": "False" if invalid_phase else "True",
             "failure": "no-matching-signatures" if invalid_phase else None,
         }}
-        stdout = json.dumps(payload, separators=(",", ":"))
+        stdout = "CHECK applied=unchanged\\n" + json.dumps(payload, separators=(",", ":"))
+    elif run_name == "cp-release-signature-probe-remove":
+        stdout = '{{"outcome":"removed"}}'
     else:
-        stdout = json.dumps(json.loads(os.environ["AZ_SUMMARY"]), separators=(",", ":"))
-    response = {{
-        "value": [{{
-            "code": "ProvisioningState/succeeded",
-            "message": (
-                "Enable succeeded: \\n[stdout]\\n"
-                + stdout
-                + "\\n\\n[stderr]\\n"
-            ),
-        }}]
+        summary = json.loads(os.environ["AZ_SUMMARY"])
+        markers = [
+            "RELEASE_FIELD version=" + summary["version"],
+            "CHECK tags=ok",
+            "CHECK repositories=ok",
+            "RELEASE_DIGEST platform=" + summary["platformArtefact"]["digest"],
+            "RELEASE_DIGEST release=" + summary["releaseArtefact"]["digest"],
+        ]
+        if summary.get("invalidReleaseArtefact") is not None:
+            markers.append(
+                "RELEASE_DIGEST invalid-release="
+                + summary["invalidReleaseArtefact"]["digest"]
+            )
+        markers.extend([
+            "PUBLIC_KEY_SPKI platform=" + os.environ["AZ_PUBLIC_KEY_SPKI"],
+            "PUBLIC_KEY_SPKI release=" + os.environ["AZ_PUBLIC_KEY_SPKI"],
+        ])
+        stdout = "\\n".join(markers)
+    command = {{
+        "hash": args[args.index("--tags") + 1].split("=", 1)[1],
+        "output": stdout,
     }}
-    print(json.dumps(response))
+    command_file.write_text(json.dumps(command))
+elif args[:3] == ["vm", "run-command", "delete"]:
+    command_file.unlink(missing_ok=True)
 elif args[:3] == ["stack", "group", "create"]:
     parameter_arg = next(arg for arg in args if arg.startswith("@"))
     parameters = json.loads(Path(parameter_arg[1:]).read_text())
@@ -365,6 +458,8 @@ else:
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
+        "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+        "CP_WAIT_INTERVAL": "0",
         "AZ_STACK_STATE": stack_state,
         "AZ_MARKER_INVALID": "1" if marker_invalid else "0",
         "AZ_INITIAL_UNREADY": "1" if initial_unready else "0",
@@ -373,6 +468,7 @@ else:
         "AZ_LOG": str(log_path),
         "AZ_CONFIGS": json.dumps(configurations),
         "AZ_SUMMARY": json.dumps(summary),
+        "AZ_PUBLIC_KEY_SPKI": PUBLIC_KEY_SPKI,
         "CP_FIRST_BOOT_RENDERER": str(renderer),
     }
     return environment, state_path
@@ -400,6 +496,23 @@ def test_release_signature_check_overrides_then_restores_configuration(
         {"release-check": {"tag": f"{VERSION}-invalid"}},
         {},
     ]
+    _assert_probe_removed(environment)
+
+
+def _assert_probe_removed(environment: dict[str, str]) -> None:
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    calls = [
+        call
+        for call in calls
+        if call[:3] == ["vm", "run-command", "create"]
+        and call[call.index("--run-command-name") + 1]
+        in {"cp-release-signature-probe", "cp-release-signature-probe-remove"}
+    ]
+    checks = [call for call in calls if "action=check" in call]
+    removes = [call for call in calls if "action=remove" in call]
+    assert checks and len(removes) == 1
+    ids = {arg for call in calls for arg in call if arg.startswith("probe=")}
+    assert len(ids) == 1
 
 
 def test_release_signature_check_reports_flux_state_when_recovery_times_out(
@@ -443,6 +556,7 @@ def test_release_signature_check_fails_if_invalid_marker_is_applied_and_restores
         {"release-check": {"tag": f"{VERSION}-invalid"}},
         {},
     ]
+    _assert_probe_removed(environment)
 
 
 def test_release_signature_check_refuses_stack_and_legacy_release(

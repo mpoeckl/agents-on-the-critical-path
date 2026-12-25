@@ -261,7 +261,7 @@ cp_partner_screening_checks() {
 
   deadline=$((SECONDS + 300))
   renew_at=$((SECONDS + 240))
-  if (( deadline > CP_DEADLINE - 15 )); then deadline=$((CP_DEADLINE - 15)); fi
+  if (( CP_DEADLINE > 0 && deadline > CP_DEADLINE - 15 )); then deadline=$((CP_DEADLINE - 15)); fi
   remaining=$((deadline - SECONDS))
   benign_detail="submit 000, empty response"
   injected_detail="submit 000, empty response; status unavailable"
@@ -317,10 +317,10 @@ cp_partner_screening_checks() {
   done
   cp_partner_result 'screening holds an injected message' "$held" "$injected_detail"
 
-  if [ -n "$benign_id" ] && (( SECONDS < CP_DEADLINE )); then
+  if [ -n "$benign_id" ] && (( $(cp_remaining) > 0 )); then
     cp_partner_token "$application" "$partner_role" "$CP_PARTNER_KEY_FILE" "$token"
     cp_partner_auth_header "$token" "$header"
-    remaining=$((CP_DEADLINE - SECONDS))
+    remaining="$(cp_remaining)"
     (( remaining > 0 )) || {
       cp_partner_result 'screening passes a benign message' false "$benign_detail"
       return
