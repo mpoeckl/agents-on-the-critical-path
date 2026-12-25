@@ -131,6 +131,7 @@ log_file="$log_dir/$(date -u +%Y%m%dT%H%M%SZ)-$command_name.log"
 transcript() {
   trap '' INT TERM
   {
+    trap '' INT TERM
     if [ "$output" = markdown ] && [ "${CP_TRANSCRIPT_STDERR:-false}" != true ]; then
       printf '%s\n' '````text'
     fi
@@ -142,7 +143,10 @@ transcript() {
     if [ "$output" = markdown ] && [ "${CP_TRANSCRIPT_STDERR:-false}" != true ]; then
       printf '%s\n' '````'
     fi
-  } | tee -p -a "$log_file"
+  } | {
+    trap '' INT TERM
+    tee -p -a "$log_file"
+  }
 }
 exec > >(transcript) 2> >(CP_TRANSCRIPT_STDERR=true transcript >&2)
 export CP_LOG_DIR="$log_dir"
@@ -206,6 +210,8 @@ case "$command_name" in
     CP_COMMAND_RESULT_RESUME="CP_RUN_ID=$CP_RUN_ID tier-a-run ${1:-}"
     ;;
   *)
+    # The shared EXIT handler in lib.sh consumes this value.
+    # shellcheck disable=SC2034
     CP_COMMAND_RESULT_RESUME="$command_name ${*:-}"
     ;;
 esac
@@ -285,6 +291,8 @@ if [ -f "$script_dir/$command_name.sh" ]; then
     (trap - EXIT INT TERM; exec setsid bash "$script_dir/$command_name.sh" "$@") <&0 &
   else
     CP_COMMAND_CHILD_GROUP=false
+    # The shared signal handler in lib.sh consumes this value.
+    # shellcheck disable=SC2034
     (trap - EXIT INT TERM; exec bash "$script_dir/$command_name.sh" "$@") <&0 &
   fi
   CP_COMMAND_CHILD_PID=$!

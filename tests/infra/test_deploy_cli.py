@@ -155,6 +155,37 @@ def test_sigint_preserves_result_on_stdout_and_in_log(
     assert [line for line in log.splitlines() if line.startswith("RESULT ")] == result_lines
 
 
+def test_term_stop_closes_caller_pipes_promptly(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    cli_env["CP_STEP_SLEEP"] = "platform-up"
+    process = subprocess.Popen(
+        ["/bin/bash", str(DEPLOY), "--config", str(deployment_config(tmp_path)), "platform-up"],
+        env=cli_env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if calls.exists() and "platform-up" in calls.read_text():
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("The deployment step did not start.")
+        os.kill(process.pid, signal.SIGTERM)
+        output, error = process.communicate(timeout=4)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate(timeout=5)
+    assert process.returncode == 75, output + error
+    assert "RESULT command=platform-up status=incomplete exit=75" in output
+
+
 def test_local_config_is_ignored_by_release_preflight(tmp_path: Path) -> None:
     checkout = tmp_path / "source"
     subprocess.run(["git", "init", "-q", str(checkout)], check=True)
