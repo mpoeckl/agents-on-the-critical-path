@@ -450,6 +450,19 @@ def _update_state(env: dict[str, str], **values: object) -> None:
     path.write_text(json.dumps(state), encoding="utf-8")
 
 
+def test_no_federation_prepares_resources_without_github(environment: dict[str, str]) -> None:
+    result = _run(environment, "--no-federation")
+    assert result.returncode == 0, _output(result)
+    calls = _calls(environment, "az")
+    assert any(call[:2] == ["group", "create"] for call in calls)
+    assert any(call[:2] == ["group", "update"] for call in calls)
+    assert not any(call[:2] == ["identity", "create"] for call in calls)
+    assert not any(call[:3] == ["identity", "federated-credential", "create"] for call in calls)
+    assert not any(call[:2] == ["role", "assignment"] and call[2:3] == ["create"] for call in calls)
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
 def test_full_setup_and_second_run_are_idempotent(environment: dict[str, str]) -> None:
     result = _run(environment)
     assert result.returncode == 0, _output(result)

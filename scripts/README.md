@@ -5,6 +5,11 @@ site. Azure changes are represented in tracked templates; scripts orchestrate
 them and do not hold secrets. The commands below are invoked as `/azure
 <command>` in an operations issue.
 
+The root `./deploy.sh` entry point runs the same command files from a workstation
+or Azure Cloud Shell. Copy `deploy.env.example` to `deploy.env`, set the target
+subscription, location and resource group, then use `./deploy.sh help` to list
+commands and their usage.
+
 Deployment commands give the same result when they run again. Every command ends
 with a non-zero exit code on failure and changes only resources of the test
 environment. `/azure platform-whatif` and `/azure site-whatif` preview changes
@@ -117,6 +122,7 @@ their site resources.
 | `/azure model-trial <ollama-image-tag> <model> [<model> ...]` | Compares candidate models on the runner using the client profile probes and an agent tool call. | No | |
 | `/azure build-release` | Builds and publishes a signed release on the private build machine. | Yes | 85 |
 | `/azure cancel-check <version>` | Interrupts a deploying site, sweeps the run and verifies cleanup. | Yes | 75 |
+| `/azure check` | Checks local tools, subscription access, deployment capabilities and soft-deleted resources. | No | |
 | `/azure cloud-events <app or job> [<hours>]` | Lists the platform events of a cloud worker app or job from the platform workspace, by default of the last six hours. | No | 10 |
 | `/azure cloud-provision-logs [<execution>]` | Reports a cloud provisioning job execution, by default the latest: its state, its allowlisted provisioning lines and its platform events. | No | 15 |
 | `/azure cloud-smoke` | Runs the cloud-zone model endpoint smoke job. | Yes | 10 |
@@ -131,6 +137,7 @@ their site resources.
 | `/azure link-loss-check <run>` | Closes open test cases first, then verifies that local work continues during exchange link loss and delivery resumes without duplicates after restoration. | Yes | 110 |
 | `/azure mirror-images` | Imports pinned site images and charts into the private platform registry. | Yes | 90 |
 | `/azure partner-path-logs [<hours>]` | Lists the partner path records of Application Gateway, its firewall and API Management from the platform workspace, without content, by default of the last two hours. | No | 10 |
+| `/azure prepare` | Registers deployment providers and prepares the tagged resource group without federation. | Yes | |
 | `/azure platform-down` | Removes the platform layer after dependent stacks have been removed. | Yes | |
 | `/azure platform-up` | Creates or updates the platform layer stack. | Yes | 75 |
 | `/azure platform-whatif [fidelity]` | Previews platform changes and removes its temporary what-if stack. | Yes | |

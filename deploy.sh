@@ -171,7 +171,7 @@ fi
 cd "$root"
 
 case "$command_name" in
-  help|whoami|quota|skus|models|rg|deployments|providers|setup-check|status|cloud-events|cloud-provision-logs|extension-versions|file-digests|flow-diagnostics|image-digests|partner-path-logs|site-diagnostics|site-flow-state|tier-b-audit-diagnostics|tier-b-site-diagnostics|vm-image-versions|model-digests|model-profile-tests|evaluate-agents|model-trial|platform-whatif|site-whatif)
+  help|check|whoami|quota|skus|models|rg|deployments|providers|setup-check|status|cloud-events|cloud-provision-logs|extension-versions|file-digests|flow-diagnostics|image-digests|partner-path-logs|site-diagnostics|site-flow-state|tier-b-audit-diagnostics|tier-b-site-diagnostics|vm-image-versions|model-digests|model-profile-tests|evaluate-agents|model-trial|platform-whatif|site-whatif)
     mutating=false
     ;;
   *) mutating=true ;;
