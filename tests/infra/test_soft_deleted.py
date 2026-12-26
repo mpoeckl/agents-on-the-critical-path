@@ -109,6 +109,20 @@ def run_command(env: dict[str, str], *arguments: str) -> subprocess.CompletedPro
     )
 
 
+def test_localbox_vault_is_listed_but_not_automatically_purged(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_KEYVAULTS"] = json.dumps([{"name": "localbox-kv-abcde", "location": "swedencentral"}])
+    listed = run_command(env)
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    assert "localbox-kv-abcde" in listed.stdout
+    purged = run_command(env, "purge")
+    assert purged.returncode == 0, purged.stdout + purged.stderr
+    assert "review manually" in purged.stdout
+    assert "keyvault purge" not in log.read_text()
+
+
 def set_resources(env: dict[str, str]) -> None:
     env.update(
         {

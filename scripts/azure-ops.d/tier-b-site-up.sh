@@ -135,16 +135,31 @@ tier_b_site_run_secret_staging() {
   return 1
 }
 
+tier_b_site_admin_progress() {
+  local kubeconfig="$1" namespaces secrets
+  namespaces="$(KUBECONFIG="$kubeconfig" kubectl auth can-i create namespaces 2>/dev/null)" || namespaces=unknown
+  if [ "$namespaces" != yes ]; then
+    echo "no unknown"
+    return 1
+  fi
+  secrets="$(KUBECONFIG="$kubeconfig" kubectl auth can-i create secrets --all-namespaces 2>/dev/null)" || secrets=unknown
+  [ "$secrets" = yes ] || secrets=no
+  printf '%s %s\n' "$namespaces" "$secrets"
+  [ "$namespaces" = yes ] && [ "$secrets" = yes ]
+}
+
 tier_b_site_stage_secrets() {
   local kubeconfig="$TIER_B_SITE_TEMP_DIR/kubeconfig"
   local operator_dir="$TIER_B_SITE_TEMP_DIR/operator-ca"
-  local site_secrets
+  local site_secrets wait_status
   mkdir -m 700 "$operator_dir" || return 1
   tier_b_site_connect_cluster || return 1
-  if ! cp_wait "cluster administrator access" "${CP_CLUSTER_ACCESS_WAIT_SECONDS:-900}" \
-    tier_b_site_cluster_admin_ready "$kubeconfig"; then
+  wait_status=0
+  cp_wait_progress "cluster administrator access" "${CP_CLUSTER_ACCESS_WAIT_SECONDS:-900}" \
+    tier_b_site_admin_progress "$kubeconfig" || wait_status=$?
+  if [ "$wait_status" -ne 0 ]; then
     echo "The deployment identity has no administrator access to the cluster yet."
-    return 1
+    return "$wait_status"
   fi
 
   if ! KUBECONFIG="$kubeconfig" kubectl -n cert-manager get secret operator-ca \
@@ -263,7 +278,7 @@ main() {
   CP_RELEASE_JSON="$release_json"
   export CP_RELEASE_JSON
   TIER_B_SITE_FAILED_STEP="pinned versions"
-  tier_b_site_check_versions "$region" "$custom_location_id" || return 1
+  tier_b_site_check_versions "$region" "$custom_location_id" || return $?
   CP_AZURE_LOCAL_KUBERNETES_VERSION="$(tier_b_site_bom_version \
     'AKS on Azure Local Kubernetes')" || return 1
   CP_ARC_NETWORKING_EXTENSION_VERSION="$(tier_b_site_bom_version \
@@ -283,7 +298,7 @@ main() {
     TIER_B_SITE_FAILED_STEP="resume site stack deployment"
     tier_b_site_wait_stack "$2" || return 1
     [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
-    site_state=succeeded
+    site_state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   fi
   configured=false
   stage_configure=false
@@ -309,6 +324,7 @@ main() {
     fi
     if [ "$site_state" = succeeded ] && [ "$configured" = true ] &&
       [ "$releases_suspended" = false ] && tier_b_site_release_deployed; then
+      tier_b_site_reset_test_namespace_variables || return 1
       TIER_B_SITE_FAILED_STEP="wait for all Flux configurations"
       remaining="$(cp_remaining)"
       if (( remaining <= 1 )); then
@@ -354,7 +370,7 @@ main() {
       tier_b_site_continue "$CP_RUN_ID" "$2"
       return 0
     fi
-    return 1
+    return "$state"
   fi
   sql_image_id="$(az resource show --ids \
     "/subscriptions/${subscription}/resourceGroups/${RG_SITE}/providers/Microsoft.AzureStackHCI/galleryImages/${TIER_B_SITE_IMAGE}" \
@@ -411,7 +427,7 @@ main() {
         "$CP_ARC_NETWORKING_EXTENSION_VERSION" || return 1
     fi
     tier_b_site_compile_parameters false true "" "$parameters" "$root" || return 1
-    tier_b_site_apply_stack "$2" "$root" "$parameters" || return 1
+    tier_b_site_apply_stack "$2" "$root" "$parameters" || return $?
     [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
     tier_b_site_record_step "Azure Local infrastructure" Succeeded "$started"
   fi
@@ -471,7 +487,7 @@ main() {
     TIER_B_SITE_FAILED_STEP="apply the platform configuration"
     started="$SECONDS"
     tier_b_site_compile_parameters true true "$issuer" "$parameters" "$root" || return 1
-    tier_b_site_apply_stack "$2" "$root" "$parameters" || return 1
+    tier_b_site_apply_stack "$2" "$root" "$parameters" || return $?
     [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
     tier_b_site_record_step "Platform configuration" Succeeded "$started"
   else
@@ -494,7 +510,7 @@ main() {
       TIER_B_SITE_FAILED_STEP="apply the platform configuration of the requested release"
       started="$SECONDS"
       tier_b_site_compile_parameters true true "$issuer" "$parameters" "$root" || return 1
-      tier_b_site_apply_stack "$2" "$root" "$parameters" || return 1
+      tier_b_site_apply_stack "$2" "$root" "$parameters" || return $?
       [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
       tier_b_site_record_step "Platform configuration" Updated "$started"
     fi
@@ -534,7 +550,7 @@ main() {
   TIER_B_SITE_FAILED_STEP="resume workload releases"
   started="$SECONDS"
   tier_b_site_compile_parameters true false "$issuer" "$parameters" "$root" || return 1
-  tier_b_site_apply_stack "$2" "$root" "$parameters" || return 1
+  tier_b_site_apply_stack "$2" "$root" "$parameters" || return $?
   [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
   tier_b_site_record_step "Workload releases" Resumed "$started"
 

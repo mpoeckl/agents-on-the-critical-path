@@ -8,33 +8,19 @@ TIER_B_ROLE_CLEANUP=false
 declare -a TIER_B_ROLE_PRINCIPALS=()
 
 tier_b_read_localbox_principals() {
-  local resources tags provider_id machine_id principal_id
-  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  local tags provider_id
+  tier_b_save_localbox_principals || return 1
+  TIER_B_ROLE_PRINCIPALS=("${TIER_B_PRINCIPALS[@]}")
   tags="$(az group show --name "$RG_SITE" --query tags -o json --only-show-errors)" || {
     echo "Could not read resource group tags for LocalBox role cleanup."
     return 1
   }
   provider_id="$(jq -r '.cpAzureLocalProviderObjectId // empty' <<<"$tags")"
   if [[ ! "$provider_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
-    echo "Role cleanup skipped: the owner setup tags are missing."
-    return 0
+    echo "Provider role cleanup skipped: the owner setup tags are missing."
+  else
+    TIER_B_ROLE_PRINCIPALS+=("$provider_id")
   fi
-  TIER_B_ROLE_PRINCIPALS=("$provider_id")
-  while IFS=$'\t' read -r machine_id; do
-    [ -n "$machine_id" ] || continue
-    principal_id="$(az resource show --ids "$machine_id" --query identity.principalId \
-      -o tsv --only-show-errors)" || {
-      echo "Could not read a LocalBox machine identity before cleanup."
-      return 1
-    }
-    if [[ "$principal_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
-      TIER_B_ROLE_PRINCIPALS+=("$principal_id")
-    fi
-  done < <(jq -r '
-    .[] | select((.type | ascii_downcase) == "microsoft.hybridcompute/machines")
-    | select((.name | ascii_downcase) == "azlhost1" or (.name | ascii_downcase) == "azlhost2")
-    | .id // empty
-  ' <<<"$resources")
   TIER_B_ROLE_CLEANUP=true
 }
 
@@ -77,7 +63,9 @@ tier_b_secret_remove() {
 }
 
 tier_b_cleanup_gate() {
-  local run="$1" resources targets blockers type name id eligible remaining orphan retry orphan_failed
+  local run="$1" resources targets blockers type name id eligible remaining orphan orphan_failed
+  local previous="" changed=$SECONDS stall="${CP_STALL_SECONDS:-1200}" interval="${CP_WAIT_INTERVAL:-15}" delay
+  [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[0-9]+$ ]] || return 1
   while true; do
     remaining="$(cp_remaining)"
     (( remaining > 0 )) || return 2
@@ -111,33 +99,46 @@ tier_b_cleanup_gate() {
       | sort_by(.[4]) | .[] | .[0:4] | @tsv
     ' <<<"$resources")" || return 1
     [ -n "$blockers" ] || return 0
+    if [ "$blockers" != "$previous" ]; then
+      previous="$blockers"
+      changed=$SECONDS
+    elif (( SECONDS - changed >= stall )); then
+      echo "Tier B cleanup stalled: blocking resources have not changed."
+      while IFS=$'\t' read -r type name _; do
+        printf 'Remaining resource: %s %s\n' "$type" "$name"
+      done <<<"$blockers"
+      return 4
+    fi
     orphan=false
     if ! jq -e 'any(.[]; (.type | ascii_downcase) == "microsoft.extendedlocation/customlocations" and (.name | ascii_downcase) == "jumpstart")
       and any(.[]; (.type | ascii_downcase) == "microsoft.resourceconnector/appliances" and (.name | ascii_downcase | test("^(localbox|jumpstart)")))' \
       <<<"$resources" >/dev/null; then orphan=true; fi
-    retry=false
     orphan_failed=false
     while IFS=$'\t' read -r type name id eligible; do
       printf 'Blocking resource: %s %s\n' "$type" "$name"
       if [ "$eligible" = true ]; then
         if ! TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id"; then
-          retry=true
           if [ "$orphan" = true ] && [ "$(cp_remaining)" -gt 0 ]; then
-            printf 'Remaining resource: %s %s\n' "$type" "$name"
-            printf 'Manual action for %s %s: remove the resource in the Azure portal; open a support request if the provider refuses.\n' "$type" "$name"
-            orphan_failed=true
+            if [[ "${TIER_B_DELETE_LAST_CODE,,}" =~ ^(conflict|resourceinuse|operationinprogress|anotheroperationinprogress)$ ]] &&
+              tier_b_orphan_lower_rank_remains "$type" "$id" "$resources"; then
+              printf 'Retrying in-use resource %s %s after lower-ranked resources are removed.\n' "$type" "$name"
+            else
+              printf 'Remaining resource: %s %s\n' "$type" "$name"
+              printf 'Manual action for %s %s: remove the resource in the Azure portal; open a support request if the provider refuses.\n' "$type" "$name"
+              orphan_failed=true
+            fi
           fi
         fi
-      else
-        retry=true
       fi
     done <<<"$blockers"
     [ "$orphan_failed" = false ] || return 1
     remaining="$(cp_remaining)"
     (( remaining > 0 )) || return 2
-    if [ "$retry" = true ]; then
-      if (( remaining < 15 )); then cp_sleep "$remaining"; else cp_sleep 15; fi
-    fi
+    (( SECONDS - changed < stall )) || continue
+    delay="$interval"
+    (( delay <= remaining )) || delay="$remaining"
+    (( delay <= stall - (SECONDS - changed) )) || delay=$((stall - (SECONDS - changed)))
+    cp_sleep "$delay" || return $?
   done
 }
 
@@ -155,7 +156,7 @@ tier_b_gate_or_finish() {
   else
     echo "Tier B cleanup is incomplete."
   fi
-  return 1
+  return "$status"
 }
 
 main() {
@@ -170,18 +171,27 @@ main() {
   cp_init
   cp_deadline 60
   local run="$1" target type name id failed=0 targets_json site_stack stacks
-  local stack_state stack_resource_ids='[]' resources_json='[]' skipped_ids='[]' orphan=false stack_remaining=false
+  local stack_state stack_resource_ids='[]' resources_json='[]' skipped_ids='[]' orphan=false stack_remaining=false status=0
   TIER_B_STACK="$(tier_b_stack_name "$run")"
   CP_RUN_ID="$run"
   export CP_RUN_ID
+  tier_b_read_localbox_principals || return 1
   site_stack="cp-tierb-site-${run}"
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   if jq -e --arg name "$site_stack" 'any(.[]; .name == $name)' <<<"$stacks" >/dev/null; then
-    bash "$(dirname "${BASH_SOURCE[0]}")/tier-b-site-down.sh" "$run" || return 1
+    bash "$(dirname "${BASH_SOURCE[0]}")/tier-b-site-down.sh" "$run" || status=$?
+    if (( status != 0 )); then
+      if (( status == 75 )); then tier_b_cleanup_continue "$run"; return $?; fi
+      return "$status"
+    fi
   fi
+  cp_deadline 60
   TIER_B_DELETE_ERROR_DETAIL=true
   export TIER_B_DELETE_ERROR_DETAIL
-  tier_b_read_localbox_principals || return 1
+  tier_b_remove_localbox_roles || {
+    printf 'LocalBox role cleanup is incomplete. Run ./deploy.sh tier-b-down %s again.\n' "$run"
+    return 1
+  }
   stack_state="$(cp_stack_state "$TIER_B_STACK" "$RG_SITE")" || return 1
   if [ "$stack_state" != not-found ]; then
     stack_resource_ids="$(az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
@@ -252,8 +262,6 @@ main() {
     TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id" || true
   done
 
-  tier_b_remove_localbox_roles || failed=1
-
   local secret_name="tierb-${run}-admin"
   local platform_state
   platform_state="$(cp_stack_state cp-platform "$RG_PLATFORM" 2>/dev/null || echo not-found)"
@@ -279,6 +287,15 @@ main() {
     done <<<"$leftovers"
     failed=1
   fi
+  local unknown_roles principal_json role action
+  principal_json="$(printf '%s\n' "${TIER_B_ROLE_PRINCIPALS[@]}" | jq -Rsc 'split("\n") | map(ascii_downcase)')"
+  unknown_roles="$(tier_b_unknown_role_rows "$principal_json")" || {
+    echo "Could not list unknown role assignments."
+    failed=1
+  }
+  while IFS=$'\t' read -r role action; do
+    [ -z "$role" ] || printf 'Remaining resource: Microsoft.Authorization/roleAssignments %s; action: %s\n' "$role" "$action"
+  done <<<"$unknown_roles"
   if [ "$(cp_stack_state "$TIER_B_STACK" "$RG_SITE" 2>/dev/null || echo unknown)" != not-found ]; then
     printf 'Remaining resource: Microsoft.Resources/deploymentStacks %s\n' "$TIER_B_STACK"
     failed=1

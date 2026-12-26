@@ -20,6 +20,7 @@ DEPLOY = ROOT / "deploy.sh"
 RUN = "r1a2b3c"
 PROVIDER_ID = "11111111-2222-4333-8444-555555555555"
 RUNTIME_ID = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+FIXTURE_VERSION = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 CUSTOM_LOCATION_ID = (
     "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.ExtendedLocation/"
     "customLocations/jumpstart"
@@ -40,6 +41,10 @@ def _environment(
     steps: list[dict[str, Any]] | None = None,
     validation_steps: list[dict[str, Any]] | None = None,
     deployment_state: str = "Succeeded",
+    bootstrap_extension_state: str = "Succeeded",
+    stack_tags: dict[str, str] | None = None,
+    deployment_settings_present: bool = True,
+    resource_show_fail: bool = False,
     vm_message: str | None = None,
     vm_progress: str = "Preparing Hyper-V host",
     quota_free: bool = True,
@@ -121,6 +126,9 @@ elif args[:3] == ["stack", "group", "show"]:
         and not Path(os.environ["AZ_STACK_REMOVED"]).exists()
     ):
         created = Path(os.environ["AZ_STACK_CREATED"]).exists()
+        tag_file = Path(os.environ["AZ_STACK_TAGS"])
+        stack_tags = json.loads(tag_file.read_text()) if tag_file.exists() else {}
+        stack_tags.setdefault("createdAt", "2026-12-05T00:00:00Z")
         state = "Succeeded" if created else os.environ["AZ_STACK_STATE"]
         deployment_id = ("/subscriptions/sub/resourceGroups/rg/providers/"
                          "Microsoft.Resources/deployments/" + ("new" if created else "old"))
@@ -134,7 +142,7 @@ elif args[:3] == ["stack", "group", "show"]:
             print("2026-12-05T00:00:00Z")
         else:
             print(json.dumps({
-                "tags": {"createdAt": "2026-12-05T00:00:00Z"},
+                "tags": stack_tags,
                 "provisioningState": state,
                 "deploymentId": deployment_id,
                 "resources": json.loads(os.environ["AZ_STACK_RESOURCE_IDS"]),
@@ -154,11 +162,34 @@ elif args[:3] == ["stack", "group", "create"]:
         "true" if Path(os.environ["AZ_SECRET_STATE"]).exists() else "false",
         encoding="utf-8",
     )
+    if "--tags" in args:
+        start = args.index("--tags") + 1
+        tags = {}
+        for item in args[start:]:
+            if item.startswith("--"):
+                break
+            key, value = item.split("=", 1)
+            tags[key] = value
+        Path(os.environ["AZ_STACK_TAGS"]).write_text(json.dumps(tags))
     if os.environ["AZ_STACK_CREATE_FAIL"] == "true":
         if os.environ.get("AZ_STACK_FAILURE_REPORT"):
             Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
         raise SystemExit(1)
     Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
+    extension_state_after_create = os.environ.get("AZ_EXTENSION_STATE_AFTER_CREATE", "")
+    if extension_state_after_create:
+        Path(os.environ["AZ_EXTENSION_STATE"]).write_text(
+            extension_state_after_create, encoding="utf-8"
+        )
+elif args[:2] == ["tag", "update"]:
+    if os.environ.get("AZ_TAG_UPDATE_FAIL") == "true":
+        print("ERROR: (ServiceUnavailable) canary", file=sys.stderr)
+        raise SystemExit(1)
+    path = Path(os.environ["AZ_STACK_TAGS"])
+    tags = json.loads(path.read_text()) if path.exists() else {}
+    key, value = option("--tags").split("=", 1)
+    tags[key] = value
+    path.write_text(json.dumps(tags))
 elif args[:3] == ["stack", "group", "delete"]:
     if os.environ.get("AZ_STACK_DELETE_FAIL") == "true":
         raise SystemExit(1)
@@ -205,6 +236,12 @@ elif args[:2] == ["resource", "list"]:
 elif args[:2] == ["resource", "show"]:
     resource_id = option("--ids").lower()
     if resource_id.endswith("/deploymentsettings/default"):
+        if os.environ["AZ_RESOURCE_SHOW_FAIL"] == "true":
+            print("ERROR: (AuthorizationFailed) cannot read deployment settings", file=sys.stderr)
+            raise SystemExit(3)
+        if os.environ["AZ_DEPLOYMENT_SETTINGS_PRESENT"] != "true":
+            print("ERROR: (ResourceNotFound) deployment settings do not exist", file=sys.stderr)
+            raise SystemExit(3)
         print(json.dumps({"properties": {"reportedProperties": {
             "deploymentStatus": {
                 "status": os.environ["AZ_DEPLOYMENT_STATE"],
@@ -252,7 +289,7 @@ elif args[:2] == ["vm", "show"]:
     print(os.environ["AZ_VM_PROGRESS"])
 elif args[:2] == ["vm", "extension"] and args[2] == "show":
     if option("--query") == "provisioningState":
-        print("Succeeded")
+        print(Path(os.environ["AZ_EXTENSION_STATE"]).read_text(encoding="utf-8"))
     else:
         print(json.dumps({"instanceView": {"statuses": [{"code": "ProvisioningState/succeeded"}]}}))
 elif args[:3] == ["vm", "extension", "list"]:
@@ -302,6 +339,11 @@ elif args[:1] == ["rest"]:
             if attributes.get("enabled") is False:
                 state = "disabled"
         Path(os.environ["AZ_SECRET_STATE"]).write_text(state, encoding="utf-8")
+        secret_name = option("--url").split("/secrets/", 1)[1].split("?", 1)[0]
+        print(json.dumps({"properties": {"secretUriWithVersion": (
+            "https://kv-cp-platform.vault.azure.net/secrets/"
+            + secret_name + "/" + os.environ["AZ_SECRET_VERSION"]
+        )}}))
     elif option("--method").lower() == "patch":
         if os.environ["AZ_SECRET_PATCH_FAIL"] == "true":
             print("ERROR: (Forbidden) 403", file=sys.stderr)
@@ -323,6 +365,15 @@ elif args[:3] == ["policy", "assignment", "list"]:
     print(os.environ["AZ_POLICY_ASSIGNMENTS"])
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
     print(os.environ["AZ_FLUX_CONFIGURATIONS"])
+elif args[:2] in [
+    ["connectedk8s", "list"], ["vm", "list"], ["apim", "list"],
+    ["keyvault", "list-deleted"],
+] or args[:3] in [
+    ["network", "application-gateway", "list"],
+    ["cognitiveservices", "account", "list-deleted"],
+    ["apim", "deletedservice", "list"],
+]:
+    print("[]")
 elif args[:3] == ["storage", "account", "show"]:
     print(os.environ.get("AZ_STORAGE_ACCOUNT", "{}"))
 else:
@@ -351,6 +402,10 @@ else:
     resource_file.write_text(json.dumps(resources or []), encoding="utf-8")
     vm_run_command_state = tmp_path / "vm-run-command.json"
     secret_state = tmp_path / "secret-state"
+    extension_state = tmp_path / "extension-state"
+    extension_state.write_text(bootstrap_extension_state, encoding="utf-8")
+    if stack_tags is not None:
+        (tmp_path / "stack-tags.json").write_text(json.dumps(stack_tags), encoding="utf-8")
     if secret_exists:
         secret_state.write_text("present", encoding="utf-8")
     return {
@@ -367,7 +422,13 @@ else:
         "AZ_PARAMETERS_AT_STACK": str(tmp_path / "parameters-at-stack.json"),
         "AZ_STACK_REMOVED": str(tmp_path / "stack-removed"),
         "AZ_STACK_CREATED": str(tmp_path / "stack-created"),
+        "AZ_STACK_TAGS": str(tmp_path / "stack-tags.json"),
         "AZ_EXTENSION_REMOVED": str(tmp_path / "extension-removed"),
+        "AZ_EXTENSION_STATE": str(extension_state),
+        "AZ_EXTENSION_STATE_AFTER_CREATE": "",
+        "AZ_DEPLOYMENT_SETTINGS_PRESENT": str(deployment_settings_present).lower(),
+        "AZ_RESOURCE_SHOW_FAIL": str(resource_show_fail).lower(),
+        "AZ_SECRET_VERSION": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
         "AZ_SECRET_STATE": str(secret_state),
         "AZ_SECRET_BODY": str(tmp_path / "secret-body.json"),
         "AZ_POWER_CODE": power,
@@ -634,8 +695,12 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
     assert stack_create_call[stack_create_call.index("--deny-settings-mode") + 1] == "none"
     assert "--deny-settings-excluded-actions" not in stack_create_call
     assert any(value.startswith("createdAt=2026-") for value in stack_create_call)
+    assert f"cp-admin-secret-version={FIXTURE_VERSION}" in stack_create_call
     parameters = json.loads(Path(env["AZ_PARAMETERS_AT_STACK"]).read_text(encoding="utf-8"))
     assert "governanceTags" not in parameters["parameters"]
+    assert (
+        parameters["parameters"]["adminPassword"]["reference"]["secretVersion"] == FIXTURE_VERSION
+    )
     assert not any(
         value.startswith("CostControl=") or value.startswith("SecurityControl=")
         for value in stack_create_call
@@ -742,7 +807,7 @@ from pathlib import Path
 args = sys.argv[1:]
 if args and args[0].endswith("/tier-b-status.sh"):
     if args[-1] == "--wait" and os.environ.get("TEST_HOST_DEADLINE") == "true":
-        raise SystemExit(2)
+        raise SystemExit(75)
     if args[-1] == "--wait" and os.environ.get("TEST_HOST_DEADLINE") == "no-progress":
         raise SystemExit(1)
     if len(args) == 2 and os.environ.get("TEST_SNAPSHOTS"):
@@ -805,6 +870,100 @@ def test_tier_b_up_force_is_accepted_no_op(tmp_path: Path) -> None:
     assert not any(call[:3] == ["vm", "extension", "delete"] for call in _calls(env))
 
 
+def test_tier_b_up_force_reapplies_with_the_tagged_secret_version(tmp_path: Path) -> None:
+    env = _environment(
+        tmp_path,
+        stack_state="Failed",
+        bootstrap_extension_state="Failed",
+        stack_tags={
+            "cp-admin-secret-version": FIXTURE_VERSION,
+            "cp-localbox-principals": PROVIDER_ID,
+            "customTag": "keep-me",
+        },
+    )
+    env["AZ_EXTENSION_STATE_AFTER_CREATE"] = "Succeeded"
+    env["TEST_HOST_DEADLINE"] = "true"
+    _mock_host_wait(tmp_path)
+    result = _run(f"tier-b-up {RUN} --force", env)
+    assert result.returncode == 75, result.stdout + result.stderr
+    calls = _calls(env)
+    assert any(call[:3] == ["stack", "group", "create"] for call in calls)
+    assert not any(call[:2] == ["rest", "--method"] and "put" in call for call in calls)
+    parameters = json.loads(Path(env["AZ_PARAMETERS_AT_STACK"]).read_text(encoding="utf-8"))
+    assert (
+        parameters["parameters"]["adminPassword"]["reference"]["secretVersion"] == FIXTURE_VERSION
+    )
+    tags = json.loads(Path(env["AZ_STACK_TAGS"]).read_text(encoding="utf-8"))
+    assert tags["cp-admin-secret-version"] == FIXTURE_VERSION
+    assert tags["cp-localbox-principals"] == PROVIDER_ID
+    assert tags["customTag"] == "keep-me"
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({"stack_tags": {}}, "secret version is unavailable"),
+        ({"bootstrap_extension_state": "Succeeded"}, "not confirmed failed"),
+        (
+            {
+                "resources": [
+                    {
+                        "type": "Microsoft.HybridCompute/machines",
+                        "name": "AzLHOST2",
+                        "id": "/machines/AzLHOST2",
+                    }
+                ]
+            },
+            "Azure Arc host machines exist",
+        ),
+        (
+            {
+                "resources": [
+                    {
+                        "type": "Microsoft.AzureStackHCI/clusters",
+                        "name": "localboxcluster",
+                        "id": "/subscriptions/sub/resourceGroups/rg/providers/"
+                        "Microsoft.AzureStackHCI/clusters/localboxcluster",
+                    }
+                ]
+            },
+            "LocalBox deployment settings exist",
+        ),
+        (
+            {
+                "resources": [
+                    {
+                        "type": "Microsoft.AzureStackHCI/clusters",
+                        "name": "localboxcluster",
+                        "id": "/subscriptions/sub/resourceGroups/rg/providers/"
+                        "Microsoft.AzureStackHCI/clusters/localboxcluster",
+                    }
+                ],
+                "deployment_settings_present": False,
+                "resource_show_fail": True,
+            },
+            "Could not verify LocalBox deployment settings",
+        ),
+    ],
+)
+def test_tier_b_up_force_requires_safe_reapply_evidence(
+    tmp_path: Path, options: dict[str, Any], expected: str
+) -> None:
+    options = {
+        "stack_tags": {"cp-admin-secret-version": FIXTURE_VERSION},
+        "bootstrap_extension_state": "Failed",
+        **options,
+    }
+    env = _environment(tmp_path, stack_state="Failed", **options)
+    result = _run(f"tier-b-up {RUN} --force", env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert expected in result.stdout
+    assert f"./deploy.sh tier-b-down {RUN}" in result.stdout
+    calls = _calls(env)
+    assert not any(call[:3] == ["stack", "group", "create"] for call in calls)
+    assert not any(call[:2] == ["rest", "--method"] and "put" in call for call in calls)
+
+
 def test_tier_b_up_does_not_report_unwritten_marker(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
     env["TEST_HOST_DEADLINE"] = "true"
@@ -827,51 +986,175 @@ def test_tier_b_up_does_not_continue_without_progress(tmp_path: Path) -> None:
     assert not _has_mutation(_calls(env))
 
 
-def test_tier_b_status_wait_resets_stall_only_on_new_step(tmp_path: Path) -> None:
-    env = _environment(tmp_path)
-    _mock_host_wait(tmp_path)
-    env.update(
-        TEST_SNAPSHOTS="1,2,deployed",
-        CP_STALL_SECONDS="2",
-        CP_HOST_WAIT_SECONDS="15",
+@pytest.mark.parametrize("mode", ["operation", "substatuses"])
+def test_tier_b_bootstrap_active_operation_does_not_stall(tmp_path: Path, mode: str) -> None:
+    count = tmp_path / "count"
+    command = f"""
+source scripts/azure-ops.d/_tier_b_site.sh
+source <(sed '/^source .*_tier_b_site.sh/d; $d' scripts/azure-ops.d/tier-b-up.sh)
+RG_SITE=rg; TIER_B_STACK=host; CP_STALL_SECONDS=2; CP_WAIT_INTERVAL=0
+unset SECONDS; SECONDS=0
+cp_remaining() {{ echo 60; }}
+cp_sleep() {{ SECONDS=$((SECONDS + 1)); }}
+tier_b_host_stack_state() {{
+  local n=0
+  [ ! -f {shlex.quote(str(count))} ] || n="$(cat {shlex.quote(str(count))})"
+  printf '%s' "$((n + 1))" > {shlex.quote(str(count))}
+  if (( n < 7 )); then echo deploying; else echo succeeded; fi
+}}
+tier_b_site_stack_progress() {{ printf 'deploying\\n[]\\n'; }}
+tier_b_site_stack_observe() {{
+  echo '{{"active":{str(mode == "operation").lower()},"snapshot":[]}}'
+}}
+tier_b_extension_present() {{ return 1; }}
+az() {{
+  if [ "{mode}" = substatuses ]; then
+    printf '{{"instanceView":{{"substatuses":[{{"code":"Progress/%s"}}]}}}}\\n' "$SECONDS"
+  else
+    echo '{{}}'
+  fi
+}}
+status=0
+tier_b_wait_bootstrap {RUN} || status=$?
+printf 'status=%s\\n' "$status"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
     )
-    result = _run(f"tier-b-status {RUN} --wait", env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Step 1/11" in result.stdout
-    assert "Step 2/11" in result.stdout
-    assert result.stdout.splitlines()[-2:] == [
-        "deployed",
-        "RESULT command=tier-b-status status=ok exit=0",
-    ]
-
-
-def test_tier_b_status_wait_distinguishes_stall_and_deadline(tmp_path: Path) -> None:
-    env = _environment(tmp_path)
-    _mock_host_wait(tmp_path)
-    env.update(TEST_SNAPSHOTS="3", CP_STALL_SECONDS="2", CP_HOST_WAIT_SECONDS="15")
-    result = _run(f"tier-b-status {RUN} --wait", env)
-    assert result.returncode != 0
-    assert "stalled" in result.stdout
-    assert "Step 3/11" in result.stdout
-    assert "no new step for" in result.stdout
-    env["CP_HOST_WAIT_SECONDS"] = "0"
-    result = _run(f"tier-b-status {RUN} --wait", env)
-    assert result.returncode == 1
-    assert "deadline reached" in result.stdout
-    assert "without observed progress" in result.stdout
+    assert "status=0" in result.stdout
+    assert int(count.read_text()) == 8
     assert "stalled" not in result.stdout
 
 
-@pytest.mark.parametrize(("snapshots", "expected"), [("1", 1), ("1,2", 2)])
-def test_tier_b_status_deadline_requires_observed_progress(
-    tmp_path: Path, snapshots: str, expected: int
-) -> None:
-    env = _environment(tmp_path)
-    _mock_host_wait(tmp_path)
-    env.update(TEST_SNAPSHOTS=snapshots, CP_STALL_SECONDS="30", CP_HOST_WAIT_SECONDS="4")
-    result = _run(f"tier-b-status {RUN} --wait", env)
-    assert result.returncode == expected, result.stdout + result.stderr
-    assert ("without observed progress" in result.stdout) is (expected == 1)
+def test_tier_b_bootstrap_stall_reports_and_returns_four() -> None:
+    command = f"""
+source scripts/azure-ops.d/_tier_b_site.sh
+source <(sed '/^source .*_tier_b_site.sh/d; $d' scripts/azure-ops.d/tier-b-up.sh)
+RG_SITE=rg; TIER_B_STACK=host; CP_STALL_SECONDS=2; CP_WAIT_INTERVAL=0
+unset SECONDS; SECONDS=0
+cp_remaining() {{ echo 60; }}
+cp_sleep() {{ SECONDS=$((SECONDS + 1)); }}
+tier_b_host_stack_state() {{ echo deploying; }}
+tier_b_site_stack_progress() {{ return 1; }}
+tier_b_report_stack_failure() {{ echo failure-report; }}
+az() {{ echo '{{}}'; }}
+tier_b_wait_bootstrap {RUN}
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert "Tier B bootstrap stalled" in result.stdout
+    assert "failure-report" in result.stdout
+
+
+def _host_wait(
+    tmp_path: Path, snapshots: list[str], **settings: str
+) -> subprocess.CompletedProcess[str]:
+    for index, snapshot in enumerate(snapshots):
+        (tmp_path / str(index)).write_text(snapshot, encoding="utf-8")
+    script = """
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-status.sh)
+bash() {
+  local n=0
+  [ ! -f "$TEST_DIR/count" ] || n="$(cat "$TEST_DIR/count")"
+  printf '%s' "$((n + 1))" > "$TEST_DIR/count"
+  [ -f "$TEST_DIR/$n" ] || n=$((TEST_COUNT - 1))
+  if [ "$(cat "$TEST_DIR/$n")" = "__ERROR__" ]; then
+    echo "partial-snapshot-canary"
+    return 1
+  fi
+  cat "$TEST_DIR/$n"
+}
+cp_sleep() { SECONDS=$((SECONDS + 1)); }
+tier_b_status_wait r1a2b3c
+"""
+    return subprocess.run(
+        ["bash", "-c", script],
+        cwd=ROOT,
+        env=os.environ
+        | {
+            "TEST_DIR": str(tmp_path),
+            "TEST_COUNT": str(len(snapshots)),
+            "CP_HOST_STALL_SECONDS": "2",
+            "CP_WAIT_INTERVAL": "0",
+        }
+        | settings,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+
+
+def test_tier_b_status_wait_tracks_deployment_steps(tmp_path: Path) -> None:
+    snapshots = [
+        f"## Azure Local instance\n| Deployment | Step {i} | Succeeded | |\n"
+        "[Build cluster - Step 1/11]\ndeploying\n"
+        for i in range(7)
+    ] + ["deployed\n"]
+    result = _host_wait(tmp_path, snapshots)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert int((tmp_path / "count").read_text()) == 8
+
+
+def test_tier_b_status_wait_tracks_new_step_headers(tmp_path: Path) -> None:
+    snapshots = [f"[Build cluster - Step {i}/11]\ndeploying\n" for i in range(1, 8)] + [
+        "deployed\n"
+    ]
+    result = _host_wait(tmp_path, snapshots)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert int((tmp_path / "count").read_text()) == 8
+
+
+def test_tier_b_status_wait_retries_failed_snapshot_read(tmp_path: Path) -> None:
+    snapshots = [
+        "[Build cluster - Step 1/11]\ndeploying\n",
+        "__ERROR__",
+        "[Build cluster - Step 2/11]\ndeploying\n",
+        "deployed\n",
+    ]
+    result = _host_wait(tmp_path, snapshots)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert int((tmp_path / "count").read_text()) == 4
+    assert "partial-snapshot-canary" not in result.stdout + result.stderr
+
+
+def test_tier_b_status_wait_failed_read_does_not_reset_stall(tmp_path: Path) -> None:
+    snapshot = "[Build cluster - Step 1/11]\ndeploying\n"
+    result = _host_wait(tmp_path, [snapshot, "__ERROR__", snapshot])
+    assert result.returncode == 4
+    assert int((tmp_path / "count").read_text()) == 3
+    assert "partial-snapshot-canary" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "| localcluster-deploy | Running | |",
+        "| Deployment | Running |",
+        "| Operation | Updating |",
+        "| Operation | Provisioning |",
+    ],
+)
+def test_tier_b_status_wait_active_operation_does_not_stall(tmp_path: Path, row: str) -> None:
+    snapshot = f"## Azure Local instance\n{row}\n[Build cluster - Step 1/11]\ndeploying\n"
+    result = _host_wait(tmp_path, [snapshot] * 7 + ["deployed\n"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert int((tmp_path / "count").read_text()) == 8
+
+
+def test_tier_b_status_wait_distinguishes_stall_and_deadline(tmp_path: Path) -> None:
+    snapshot = "[Build cluster - Step 3/11]\ndeploying\n"
+    result = _host_wait(tmp_path, [snapshot])
+    assert result.returncode == 4
+    assert "stalled" in result.stderr
+    assert "Step 3/11" in result.stdout
+    result = _host_wait(tmp_path, [snapshot], CP_MAX_MINUTES="0")
+    assert result.returncode == 75
+    assert "stalled" not in result.stderr
 
 
 def test_tier_b_status_wait_fails_on_terminal_failure(tmp_path: Path) -> None:
@@ -885,6 +1168,175 @@ def test_tier_b_status_wait_fails_on_terminal_failure(tmp_path: Path) -> None:
         "RESULT command=tier-b-status status=failed exit=1",
     ]
     assert "stalled" not in result.stdout
+
+
+def test_localbox_principal_merge_and_tag_write_failure() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b.sh
+RG_SITE=rg; TIER_B_STACK=cp-tierb-r1a2b3c
+az() {
+  case "$1 $2 $3" in
+    "stack group show")
+      echo '{"tags":{"cp-localbox-principals":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}}' ;;
+    "resource list --resource-group")
+      echo '[{"type":"Microsoft.HybridCompute/machines","name":"AzLHOST2","id":"/machine"}]' ;;
+    "resource show --ids") echo bbbbbbbb-cccc-4ddd-8eee-ffffffffffff ;;
+    "group show --name") echo /subscriptions/sub/resourceGroups/rg ;;
+    "tag update --resource-id")
+      expected=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee,bbbbbbbb-cccc-4ddd-8eee-ffffffffffff
+      [[ " $* " == *" cp-localbox-principals=$expected "* ]] || return 5
+      return "${TAG_FAILURE:-0}" ;;
+    *) return 8 ;;
+  esac
+}
+tier_b_save_localbox_principals || exit 10
+TAG_FAILURE=1
+if tier_b_save_localbox_principals; then exit 11; fi
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Could not save LocalBox machine identities" in result.stderr
+
+
+def test_localbox_principal_live_read_skips_stack() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b.sh
+RG_SITE=rg
+az() {
+  case "$1 $2" in
+    "resource list")
+      echo '[{"type":"Microsoft.HybridCompute/machines","name":"AzLHOST1","id":"/machine"}]' ;;
+    "resource show") echo aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee ;;
+    *) return 8 ;;
+  esac
+}
+tier_b_localbox_principals --skip-stack || exit 10
+printf '%s %s\\n' "$TIER_B_PRINCIPALS_STACK" "${TIER_B_PRINCIPALS[*]}"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "false aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+
+def test_host_probe_tag_failure_is_fatal_and_does_not_print_snapshot() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-status.sh)
+bash() { echo snapshot-canary; }
+tier_b_save_localbox_principals() { echo "tag write failed" >&2; return 1; }
+TIER_B_CAPTURE_PRINCIPALS=true
+TIER_B_STATUS_FINGERPRINT=""
+status=0
+tier_b_status_probe r1a2b3c || status=$?
+printf 'status=%s latest=%s\\n' "$status" "$TIER_B_STATUS_LATEST"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0
+    assert result.stdout == "status=2 latest=\n"
+    assert "snapshot-canary" not in result.stderr
+
+
+def test_unknown_role_rows_exclude_attributed_and_other_scopes() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b.sh
+RG_SITE=rg
+az() {
+  case "$1 $2 $3" in
+    "group show --name") echo /subscriptions/sub/resourceGroups/rg ;;
+    "role assignment list")
+      echo '[{"name":"saved","scope":"/subscriptions/sub/resourceGroups/rg",
+              "principalType":"Unknown","principalId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"},
+             {"name":"other","scope":"/subscriptions/sub/resourceGroups/rg",
+              "principalType":"Unknown","principalId":"bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"},
+             {"name":"nested","scope":"/subscriptions/sub/resourceGroups/rg/nested",
+              "principalType":"Unknown","principalId":"cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa"},
+             {"name":"known","scope":"/subscriptions/sub/resourceGroups/rg",
+              "principalType":"ServicePrincipal",
+              "principalId":"dddddddd-eeee-4fff-8aaa-bbbbbbbbbbbb"}]' ;;
+    *) return 1 ;;
+  esac
+}
+tier_b_unknown_role_rows '["aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"]'
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "other\treview and remove manually\n"
+
+
+def test_principals_survive_interrupted_role_cleanup_without_machines() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-down.sh)
+RG_SITE=rg; TIER_B_STACK=cp-tierb-r1a2b3c
+SAVED_STACK_TAG=""; machines=true; fail=true; deleted=""
+az() {
+  case "$1 $2 $3" in
+    "stack group show") printf '{"tags":{"cp-localbox-principals":"%s"}}\\n' "$SAVED_STACK_TAG" ;;
+    "resource list --resource-group")
+      if [ "$machines" = true ]; then
+        echo '[{"type":"Microsoft.HybridCompute/machines","name":"AzLHOST1","id":"/machine"}]'
+      else echo '[]'; fi ;;
+    "resource show --ids") echo aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee ;;
+    "group show --name")
+      if [[ " $* " == *" --query tags "* ]]; then echo '{}'
+      else echo /subscriptions/sub/resourceGroups/rg; fi ;;
+    "tag update --resource-id")
+      while [ "$1" != "--tags" ]; do shift; done
+      SAVED_STACK_TAG="${2#*=}" ;;
+    "role assignment list")
+      echo '[{"id":"/saved","name":"saved","scope":"/subscriptions/sub/resourceGroups/rg",
+              "principalType":"Unknown","principalId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"},
+             {"id":"/other","name":"other","scope":"/subscriptions/sub/resourceGroups/rg",
+              "principalType":"Unknown","principalId":"bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"}]' ;;
+    "role assignment delete")
+      [ "$fail" = false ] || return 1
+      deleted="$deleted $5" ;;
+    *) return 1 ;;
+  esac
+}
+tier_b_read_localbox_principals || exit 10
+if tier_b_remove_localbox_roles; then exit 11; fi
+[[ "$SAVED_STACK_TAG" = aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee ]] || exit 12
+machines=false; fail=false
+tier_b_read_localbox_principals || exit 13
+tier_b_remove_localbox_roles || exit 14
+[[ "$deleted" = " /saved" ]] || exit 15
+known="$(printf '%s\\n' "${TIER_B_ROLE_PRINCIPALS[@]}" | jq -Rsc 'split("\\n")')"
+tier_b_unknown_role_rows "$known"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "other\treview and remove manually" in result.stdout
+    assert "saved\treview and remove manually" not in result.stdout
+
+
+def test_host_probe_retries_transient_identity_read_without_signal() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-status.sh)
+RG_SITE=rg; TIER_B_CAPTURE_PRINCIPALS=true; TIER_B_STATUS_FINGERPRINT=prior
+az() { echo 'ERROR: (ServiceUnavailable) untrusted-canary' >&2; return 1; }
+bash() { echo snapshot-canary; }
+status=0
+tier_b_status_probe r1a2b3c || status=$?
+printf 'status=%s latest=%s\\n' "$status" "$TIER_B_STATUS_LATEST"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0
+    assert result.stdout == "prior\nstatus=1 latest=\n"
+    assert "canary" not in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -1565,6 +2017,41 @@ def test_tier_b_cleanup_targets_find_orphans_and_preserve_other_runs(tmp_path: P
     assert {row.split("\t")[2] for row in result.stdout.splitlines()} == expected_ids
 
 
+def test_tier_b_cleanup_targets_order_site_children(tmp_path: Path) -> None:
+    resources = [
+        _resource(
+            kind,
+            name,
+            f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}",
+            tags={"layer": "tier-b-site", "run": RUN},
+            properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+        )
+        for kind, name in (
+            ("Microsoft.AzureStackHCI/networkInterfaces", "site-nic"),
+            ("Microsoft.AzureStackHCI/virtualMachineInstances", "site-vm"),
+            ("Microsoft.AzureStackHCI/logicalNetworks", "site-lnet"),
+        )
+    ]
+    env = _environment(tmp_path, resources=resources)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; RG_SITE=rg; tier_b_cleanup_targets "$2" tier-b-site',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/_tier_b.sh"),
+            RUN,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    ids = [row.split("\t")[2] for row in result.stdout.splitlines()]
+    assert ids == [resource["id"] for resource in (resources[1], resources[0], resources[2])]
+
+
 def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     tmp_path: Path,
 ) -> None:
@@ -1709,7 +2196,7 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     role_deletes = [
         i for i, call in enumerate(calls) if call[:3] == ["role", "assignment", "delete"]
     ]
-    assert not role_deletes or stack_delete < min(role_deletes)
+    assert not role_deletes or min(role_deletes) < stack_delete
     assert resources[-1]["id"] not in removed_ids
     assert "Remaining resource" not in result.stdout
     assert (
@@ -1888,8 +2375,188 @@ def test_tier_b_cleanup_orders_local_children_before_parents(tmp_path: Path) -> 
         call[call.index("--ids") + 1] for call in _calls(env) if call[:2] == ["resource", "delete"]
     ]
     positions = [removed.index(resource["id"]) for resource in resources]
+    assert positions[3] < positions[4]
     assert max(positions[3:5]) < positions[2] < positions[1] < positions[0]
     assert positions[0] < positions[5] < positions[6] < positions[7]
+
+
+def test_tier_b_orphan_nic_is_retried_after_local_vm_removal() -> None:
+    vm_id = (
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/"
+        "virtualMachineInstances/site-vm"
+    )
+    nic_id = (
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/"
+        "networkInterfaces/site-nic"
+    )
+    resource_json = json.dumps(
+        [
+            {
+                "type": "Microsoft.AzureStackHCI/virtualMachineInstances",
+                "name": "site-vm",
+                "id": vm_id,
+                "extendedLocation": {"name": CUSTOM_LOCATION_ID},
+            },
+            {
+                "type": "Microsoft.AzureStackHCI/networkInterfaces",
+                "name": "site-nic",
+                "id": nic_id,
+                "extendedLocation": {"name": CUSTOM_LOCATION_ID},
+            },
+        ]
+    )
+    command = f"""
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-down.sh)
+RG_SITE=rg
+fixture_resources={shlex.quote(resource_json)}
+calls=""
+nic_failed=false
+cp_remaining() {{ echo 60; }}
+cp_sleep() {{ :; }}
+az() {{ printf '%s\\n' "$fixture_resources"; }}
+tier_b_timed_az() {{ shift; az "$@"; }}
+tier_b_cleanup_targets() {{
+  printf '%s\\t%s\\t%s\\n' \\
+    Microsoft.AzureStackHCI/virtualMachineInstances site-vm {shlex.quote(vm_id)}
+  printf '%s\\t%s\\t%s\\n' Microsoft.AzureStackHCI/networkInterfaces site-nic {shlex.quote(nic_id)}
+}}
+tier_b_remove_resource() {{
+  local type="$1" id="$3"
+  if [ "$type" = Microsoft.AzureStackHCI/networkInterfaces ] && [ "$nic_failed" = false ]; then
+    nic_failed=true
+    TIER_B_DELETE_LAST_CODE=Conflict
+    calls+=$'nic-failed\\n'
+    return 1
+  fi
+  if [ "$type" = Microsoft.AzureStackHCI/virtualMachineInstances ]; then
+    calls+=$'vm-delete\\n'
+  else
+    calls+=$'nic-delete\\n'
+  fi
+  fixture_resources="$(jq --arg id "$id" '[.[] | select(.id != $id)]' <<<"$fixture_resources")"
+  return 0
+}}
+tier_b_cleanup_gate {RUN}
+status=$?
+printf 'status=%s\\n%s' "$status" "$calls"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Retrying in-use resource" in result.stdout
+    assert result.stdout.endswith("status=0\nvm-delete\nnic-failed\nnic-delete\n")
+
+
+def test_tier_b_orphan_retry_stalls_when_lower_rank_never_disappears() -> None:
+    resources = [
+        _resource(
+            f"Microsoft.AzureStackHCI/{kind}",
+            name,
+            f"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/{kind}/{name}",
+            properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+        )
+        for kind, name in [
+            ("virtualMachineInstances", "site-vm"),
+            ("networkInterfaces", "site-nic"),
+        ]
+    ]
+    command = f"""
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-down.sh)
+RG_SITE=rg
+unset SECONDS; SECONDS=0
+CP_STALL_SECONDS=2; CP_WAIT_INTERVAL=0
+fixture_resources={shlex.quote(json.dumps(resources))}
+cp_remaining() {{ echo 60; }}
+cp_sleep() {{ SECONDS=$((SECONDS + 1)); }}
+tier_b_timed_az() {{ printf '%s\\n' "$fixture_resources"; }}
+tier_b_cleanup_targets() {{
+  jq -r '.[] | [.type, .name, .id] | @tsv' <<<"$fixture_resources"
+}}
+tier_b_remove_resource() {{
+  if [ "$2" = site-nic ]; then
+    TIER_B_DELETE_LAST_CODE=Conflict
+    return 1
+  fi
+  return 0
+}}
+status=0
+tier_b_gate_or_finish {RUN} || status=$?
+printf 'status=%s\\n' "$status"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Retrying in-use resource" in result.stdout
+    assert "Tier B cleanup stalled" in result.stdout
+    assert (
+        "Remaining resource: Microsoft.AzureStackHCI/virtualMachineInstances site-vm"
+        in result.stdout
+    )
+    assert "status=4" in result.stdout
+
+
+def test_tier_b_down_propagates_site_removal_continuation() -> None:
+    command = f"""
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-down.sh)
+cp_init() {{ RG_SITE=rg; }}
+cp_deadline() {{ :; }}
+tier_b_read_localbox_principals() {{ :; }}
+az() {{ printf '[{{"name":"cp-tierb-site-{RUN}"}}]\\n'; }}
+bash() {{ return 75; }}
+status=0
+main {RUN} || status=$?
+printf 'status=%s\\n' "$status"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "status=75" in result.stdout
+    assert "Tier B cleanup reached the maximum run time" in result.stdout
+
+
+def test_tier_b_down_removes_site_leftovers_without_site_stack(tmp_path: Path) -> None:
+    nic = _resource(
+        "Microsoft.AzureStackHCI/networkInterfaces",
+        "site-nic",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/networkInterfaces/site-nic",
+        tags={"layer": "tier-b-site", "run": RUN},
+        properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+    )
+    logical_network = _resource(
+        "Microsoft.AzureStackHCI/logicalNetworks",
+        "site-lnet",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/logicalNetworks/site-lnet",
+        tags={"layer": "tier-b-site", "run": RUN},
+        properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+    )
+    custom_location = _resource(
+        "Microsoft.ExtendedLocation/customLocations", "jumpstart", CUSTOM_LOCATION_ID
+    )
+    bridge = _resource(
+        "Microsoft.ResourceConnector/appliances",
+        "jumpstartbridge",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.ResourceConnector/appliances/jumpstartbridge",
+    )
+    env = _environment(
+        tmp_path, resources=[logical_network, nic, custom_location, bridge], stack_state="missing"
+    )
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = _calls(env)
+    deleted = [
+        call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
+    ]
+    assert deleted.index(nic["id"]) < deleted.index(logical_network["id"])
 
 
 def test_tier_b_down_removes_host_resource_left_by_stack_after_stack_deletion(
@@ -1986,13 +2653,94 @@ def test_tier_b_down_removes_role_assignments_for_localbox_principals(tmp_path: 
     assert removed == {assignment["id"] for assignment in assignments[:3]}
     assert any(call[:2] == ["resource", "show"] and "AzLHOST1" in call[3] for call in calls)
     assert any(call[:2] == ["resource", "show"] and "AzLHOST2" in call[3] for call in calls)
-    stack_delete = next(
-        i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
-    )
     first_role_delete = next(
         i for i, call in enumerate(calls) if call[:3] == ["role", "assignment", "delete"]
     )
-    assert stack_delete < first_role_delete
+    first_machine_delete = next(
+        i
+        for i, call in enumerate(calls)
+        if call[:2] == ["resource", "delete"] and "AzLHOST1" in call[call.index("--ids") + 1]
+    )
+    assert first_role_delete < first_machine_delete
+
+
+def test_tier_b_down_recovers_saved_principals_after_interruption(tmp_path: Path) -> None:
+    scope = "/subscriptions/sub/resourceGroups/rg"
+    principal = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    unrelated = "99999999-9999-4999-8999-999999999999"
+    machine = _resource(
+        "Microsoft.HybridCompute/machines",
+        "AzLHOST1",
+        f"{scope}/providers/Microsoft.HybridCompute/machines/AzLHOST1",
+        identity={"principalId": principal},
+    )
+    assignments = [
+        {
+            "id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/{name}",
+            "scope": scope,
+            "principalId": identity,
+            "principalType": "Unknown",
+            "roleDefinitionName": name,
+        }
+        for name, identity in [("localbox", principal), ("unrelated", unrelated)]
+    ]
+    env = _environment(
+        tmp_path, resources=[machine], role_assignments=assignments, stack_state="Succeeded"
+    )
+    env["AZ_ROLE_DELETE_FAIL"] = "true"
+    first = _run(f"tier-b-down {RUN}", env)
+    assert first.returncode != 0
+    tags = json.loads(Path(env["AZ_STACK_TAGS"]).read_text())
+    assert tags["cp-localbox-principals"] == principal
+    assert PROVIDER_ID not in tags["cp-localbox-principals"]
+    Path(env["AZ_RESOURCES_FILE"]).write_text("[]")
+    env["AZ_ROLE_DELETE_FAIL"] = "false"
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    deleted = [
+        call[call.index("--ids") + 1]
+        for call in _calls(env)
+        if call[:3] == ["role", "assignment", "delete"]
+    ]
+    assert deleted == [assignments[0]["id"], assignments[0]["id"]]
+    assert "unrelated; action: review and remove manually" in result.stdout
+    assert "localbox; action: review and remove manually" not in result.stdout
+
+
+def test_tier_b_tag_write_failure_stops_before_deletion(tmp_path: Path) -> None:
+    machine = _resource(
+        "Microsoft.HybridCompute/machines",
+        "AzLHOST1",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.HybridCompute/machines/AzLHOST1",
+        identity={"principalId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"},
+    )
+    env = _environment(tmp_path, resources=[machine], stack_state="Succeeded")
+    env["AZ_TAG_UPDATE_FAIL"] = "true"
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode != 0
+    assert "Could not save LocalBox machine identities" in result.stdout
+    assert not any(
+        call[:3] in (["role", "assignment", "delete"], ["stack", "group", "delete"])
+        or call[:2] == ["resource", "delete"]
+        for call in _calls(env)
+    )
+
+
+def test_status_lists_unknown_assignments_without_removing_them(tmp_path: Path) -> None:
+    scope = "/subscriptions/sub/resourceGroups/rg"
+    assignment = {
+        "id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/unrelated",
+        "scope": scope,
+        "principalId": "99999999-9999-4999-8999-999999999999",
+        "principalType": "Unknown",
+    }
+    env = _environment(tmp_path, role_assignments=[assignment])
+    result = _run("status", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "unrelated" in result.stdout
+    assert "review and remove manually" in result.stdout
+    assert not any(call[:3] == ["role", "assignment", "delete"] for call in _calls(env))
+    assert not any("cp-tierb-no-host-stack" in call for call in _calls(env))
 
 
 def test_tier_b_down_fails_when_role_assignment_listing_fails(tmp_path: Path) -> None:
@@ -2019,7 +2767,10 @@ def test_tier_b_down_fails_when_role_assignment_removal_fails(tmp_path: Path) ->
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode != 0
     assert "Could not remove resource: Microsoft.Authorization/roleAssignments" in result.stdout
-    assert "Tier B cleanup is incomplete." in result.stdout
+    assert (
+        f"LocalBox role cleanup is incomplete. Run ./deploy.sh tier-b-down {RUN} again."
+        in result.stdout
+    )
     assert "Tier B resources removed." not in result.stdout
 
 
@@ -2152,8 +2903,8 @@ def test_tier_b_down_skips_roles_when_owner_setup_tags_are_missing(tmp_path: Pat
     env = _environment(tmp_path, tags={}, stack_state="missing")
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Role cleanup skipped: the owner setup tags are missing." in result.stdout
-    assert not any(call[:3] == ["role", "assignment", "list"] for call in _calls(env))
+    assert "Provider role cleanup skipped: the owner setup tags are missing." in result.stdout
+    assert not any(call[:3] == ["role", "assignment", "delete"] for call in _calls(env))
 
 
 def test_tier_b_down_replaces_the_secret_when_its_update_is_refused(tmp_path: Path) -> None:

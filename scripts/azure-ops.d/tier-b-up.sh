@@ -2,7 +2,7 @@
 # Usage: ./deploy.sh tier-b-up <run> [<instance region>] [--force]
 # Creates or resumes the nested Azure Local host and follows its deployment.
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
 
 TIER_B_PARAMETERS_FILE=""
 TIER_B_SECRET_NAME=""
@@ -44,15 +44,31 @@ tier_b_up_continuation() {
 
 tier_b_wait_bootstrap() {
   local run="$1" stall="${CP_STALL_SECONDS:-1200}" interval="${CP_WAIT_INTERVAL:-15}"
-  local state previous="" changed=$SECONDS elapsed remaining delay present
+  local state previous="" changed=$SECONDS elapsed remaining delay present snapshot observed active
+  local extension_view fingerprint last_snapshot="" last_extension_view="" capture_status
   [[ "$stall" =~ ^[0-9]+$ && "$interval" =~ ^[0-9]+$ ]] || return 1
   while true; do
     remaining="$(cp_remaining)"
     if (( remaining <= 0 )); then
-      [ "${TIER_B_BOOTSTRAP_PROGRESS:-false}" = true ] && return 2
-      echo "Tier B bootstrap deadline reached without observed progress."
-      tier_b_report_stack_failure "$run"
-      return 1
+      return 2
+    fi
+    if [ "${TIER_B_CAPTURE_PRINCIPALS:-false}" = true ]; then
+      capture_status=0
+      tier_b_save_localbox_principals || capture_status=$?
+      if [ "$capture_status" -eq 3 ]; then
+        elapsed=$((SECONDS - changed))
+        if (( elapsed >= stall )); then
+          echo "Tier B bootstrap stalled while reading LocalBox identities."
+          return 4
+        fi
+        delay="$interval"
+        (( delay <= remaining )) || delay="$remaining"
+        (( delay <= stall - elapsed )) || delay=$((stall - elapsed))
+        cp_sleep "$delay"
+        continue
+      elif [ "$capture_status" -ne 0 ]; then
+        return 1
+      fi
     fi
     state="$(CP_AZ_RETRY_NOT_FOUND="${TIER_B_NEW_STACK:-false}" \
       tier_b_host_stack_state 2>/dev/null)" || state=unknown
@@ -82,16 +98,35 @@ tier_b_wait_bootstrap() {
         fi
         ;;
     esac
-    if [ "$state" != "$previous" ] && [ "$state" != unknown ]; then
+    active=false
+    snapshot="$(TIER_B_SITE_STACK="$TIER_B_STACK" tier_b_site_stack_progress 2>/dev/null)" || snapshot=""
+    if [ -n "$snapshot" ]; then
+      observed="$(tier_b_site_stack_observe "$snapshot" "$(date +%s)")" || return 1
+      active="$(jq -r '.active' <<<"$observed")"
+      snapshot="$(jq -c '.snapshot' <<<"$observed")"
+      last_snapshot="$snapshot"
+    fi
+    extension_view="$(az vm extension show --resource-group "$RG_SITE" \
+      --vm-name "$(tier_b_vm_name "$run")" --name Bootstrap --instance-view \
+      -o json --only-show-errors 2>/dev/null |
+      jq -c '[.instanceView.substatuses[]?.code // empty, .substatuses[]?.code // empty]' \
+        2>/dev/null)" || extension_view=""
+    [ -z "$extension_view" ] || last_extension_view="$extension_view"
+    fingerprint="$state|$last_snapshot|$last_extension_view"
+    if [ "$fingerprint" != "$previous" ] && [ "$state" != unknown ]; then
       [ -z "$previous" ] || TIER_B_BOOTSTRAP_PROGRESS=true
-      previous="$state"
+      previous="$fingerprint"
       changed=$SECONDS
+    fi
+    if [ "$active" = true ]; then
+      changed=$SECONDS
+      TIER_B_BOOTSTRAP_PROGRESS=true
     fi
     elapsed=$((SECONDS - changed))
     if (( elapsed >= stall )); then
-      printf 'Tier B bootstrap stalled: last progress %s; no change for %ss.\n' "${previous:-none}" "$elapsed"
+      printf 'Tier B bootstrap stalled: last state %s; no change for %ss.\n' "$state" "$elapsed"
       tier_b_report_stack_failure "$run"
-      return 1
+      return 4
     fi
     remaining="$(cp_remaining)"
     delay="$interval"
@@ -143,71 +178,92 @@ main() {
   export CP_RUN_ID
   export CP_CREATED_AT
   TIER_B_STACK="$(tier_b_stack_name "$run")"
+  TIER_B_CAPTURE_PRINCIPALS=true
+  export TIER_B_CAPTURE_PRINCIPALS
 
-  local stack_state
+  local stack_state secret_name="tierb-${run}-admin" secret_version="" expiry status root stack_json
   stack_state="$(tier_b_host_stack_state)" || return 1
   stack_state="${stack_state,,}"
 
   if [ "$stack_state" = not-found ]; then
-  TIER_B_NEW_STACK=true
-  tier_b_load_platform || return 1
-  tier_b_require_template_deployment || return 1
-  tier_b_prerequisite_ids || return 1
-  tier_b_require_providers || return 1
-  tier_b_require_empty_environment || return 1
-  tier_b_require_free_quota "$CP_LOCATION" "$vm_size" || return 1
+    TIER_B_NEW_STACK=true
+    tier_b_load_platform || return 1
+    tier_b_require_template_deployment || return 1
+    tier_b_prerequisite_ids || return 1
+    tier_b_require_providers || return 1
+    tier_b_require_empty_environment || return 1
+    tier_b_require_free_quota "$CP_LOCATION" "$vm_size" || return 1
 
-  local secret_name="tierb-${run}-admin" expiry
-  expiry="$(date -u -d '+2 days' +%s)" || return 1
-  TIER_B_PARAMETERS_FILE="$(mktemp)" || return 1
-  TIER_B_SECRET_NAME="$secret_name"
-  trap tier_b_up_cleanup EXIT
-  if ! tier_b_parameter_file "$TIER_B_PARAMETERS_FILE" "$run" "$instance_region" \
-    "$vm_size" "$secret_name"; then
-    echo "Could not prepare the Tier B deployment parameters."
-    return 1
-  fi
-  TIER_B_SECRET_ATTEMPTED=true
-  tier_b_write_admin_secret "$secret_name" "$expiry" || return 1
-
-  local root status
-  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-  status=0
-  CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_STACK" "$RG_SITE" "$root/infra/tier-b/main.bicep" \
-    "$TIER_B_PARAMETERS_FILE" none || status=$?
-  if (( status != 0 )); then
-    if [ "$(tier_b_host_stack_state 2>/dev/null || echo not-found)" = not-found ]; then
-      :
-    else
-      tier_b_report_stack_failure "$run" false
+    expiry="$(date -u -d '+2 days' +%s)" || return 1
+    TIER_B_PARAMETERS_FILE="$(mktemp)" || return 1
+    TIER_B_SECRET_NAME="$secret_name"
+    trap tier_b_up_cleanup EXIT
+    TIER_B_SECRET_ATTEMPTED=true
+    secret_version="$(tier_b_write_admin_secret "$secret_name" "$expiry" "" true)" || return 1
+    CP_TIER_B_ADMIN_SECRET_VERSION="$secret_version"
+    export CP_TIER_B_ADMIN_SECRET_VERSION
+  elif [ "$force" = true ] && [ "$stack_state" = failed ]; then
+    if ! stack_json="$(az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
+      -o json --only-show-errors 2>/dev/null)"; then
+      echo "Could not verify the host stack secret version; remove the run with ./deploy.sh tier-b-down $run."
+      return 1
     fi
-    case "$status" in
-      4|75) return "$status" ;;
-      *) return 1 ;;
-    esac
-  fi
+    secret_version="$(jq -er '(.tags // {})["cp-admin-secret-version"]
+      | select(type == "string" and test("^[A-Fa-f0-9]{32}$"))' <<<"$stack_json")" || {
+      echo "The host stack secret version is unavailable; remove the run with ./deploy.sh tier-b-down $run."
+      return 1
+    }
+    tier_b_require_bootstrap_reapply_safe "$run" || return 1
+    tier_b_load_platform || return 1
+    tier_b_require_template_deployment || return 1
+    tier_b_prerequisite_ids || return 1
+    tier_b_require_providers || return 1
+    TIER_B_PARAMETERS_FILE="$(mktemp)" || return 1
+    trap tier_b_up_cleanup EXIT
+    CP_TIER_B_ADMIN_SECRET_VERSION="$secret_version"
+    export CP_TIER_B_ADMIN_SECRET_VERSION
   fi
 
-  local remaining
+  if [ -n "$TIER_B_PARAMETERS_FILE" ]; then
+    if ! tier_b_parameter_file "$TIER_B_PARAMETERS_FILE" "$run" "$instance_region" \
+      "$vm_size" "$secret_name" "$secret_version"; then
+      echo "Could not prepare the Tier B deployment parameters."
+      return 1
+    fi
+    root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+    status=0
+    CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_STACK" "$RG_SITE" "$root/infra/tier-b/main.bicep" \
+      "$TIER_B_PARAMETERS_FILE" none || status=$?
+    if (( status != 0 )); then
+      if [ "$(tier_b_host_stack_state 2>/dev/null || echo not-found)" = not-found ]; then
+        :
+      else
+        tier_b_report_stack_failure "$run" false
+      fi
+      case "$status" in
+        4|75) return "$status" ;;
+        *) return 1 ;;
+      esac
+    fi
+  fi
+
   if tier_b_wait_bootstrap "$run"; then
     :
   else
     status=$?
     if [ "$status" -eq 2 ]; then tier_b_up_continuation "${original[@]}"; return $?; fi
-    return 1
+    return "$status"
   fi
   local rows
   rows="$(printf '%s\t%s\t%s\t%s\t%s\n' "$TIER_B_STACK" "$(tier_b_vm_name "$run")" \
     "Succeeded, removed" "$instance_region" "$TIER_B_LOCALBOX_COMMIT")"
   printf '%s\n' "$rows" | cp_table "Stack" "VM" "Bootstrap extension" "Instance region" "LocalBox commit"
-  remaining="$(cp_remaining)"
-  if CP_HOST_WAIT_SECONDS="$remaining" \
-    bash "$(dirname "${BASH_SOURCE[0]}")/tier-b-status.sh" "$run" --wait; then
+  if bash "$(dirname "${BASH_SOURCE[0]}")/tier-b-status.sh" "$run" --wait; then
     return 0
   else
     status=$?
-    if [ "$status" -eq 2 ]; then tier_b_up_continuation "${original[@]}"; return $?; fi
-    return 1
+    if [ "$status" -eq 75 ]; then tier_b_up_continuation "${original[@]}"; return $?; fi
+    return "$status"
   fi
 }
 

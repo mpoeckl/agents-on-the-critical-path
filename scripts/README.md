@@ -61,7 +61,11 @@ bootstrap wait treats no change for 1200 seconds as stalled; `CP_STALL_SECONDS`
 overrides that limit. The site stack, connected cluster, SQL VM and Flux waits use
 the same 1200-second default and override. The SQL gallery image import wait tracks
 increasing progress percentage or downloaded size and treats 1800 seconds without
-progress as stalled; `CP_IMAGE_STALL_SECONDS` overrides that limit. An optional
+progress as stalled; `CP_IMAGE_STALL_SECONDS` overrides that limit. The Kubernetes
+node image readiness wait treats 3600 seconds without change as stalled;
+`CP_KUBERNETES_IMAGE_STALL_SECONDS` overrides that limit. The SQL extension
+wait also uses a 3600-second window, overridden by
+`CP_SQL_EXTENSION_STALL_SECONDS`. An optional
 maximum run time can end a wait before its stall limit. At that limit, a resumable
 command exits 75 and prints its continuation in the `RESULT` line.
 `./deploy.sh --max-minutes` accepts a positive number of minutes; zero is invalid
@@ -70,11 +74,9 @@ and exits with a usage error rather than disabling the limit.
 In the site stack apply and resume waits, a non-final resource operation in the
 deployment or its nested deployments counts as activity even if its state does
 not change. The stall window applies only when no operation is active and nothing
-changes. An active operation reaching `CP_STACK_OPERATION_MAX_SECONDS` (default
-10800 seconds) stops the wait with reason `operation limit`. Its age uses Azure's
-operation start time, or timestamp minus duration where available, including
-after a continuation. Otherwise it uses the first observation in the current job.
-At a maximum run time, rerun the command to resume from Azure state.
+changes. An active operation continues until it reaches a terminal state or the
+command reaches its maximum run time. At a maximum run time, rerun the command
+to resume from Azure state.
 Progress lines name at most five active operations. Stack wait stop reports list
 active and failed operations with resource type, short name, state, duration and
 status code. These details are masked and contain no status messages.
@@ -104,6 +106,8 @@ their site resources.
 `./deploy.sh down [--all [--purge]]` removes deployed runs; `--all` also removes
 the platform and cloud zone, and `--purge` explicitly purges soft-deleted resources.
 Two operators must not run mutating commands against the same resource group.
+Tier B policy checks support one operator per resource group, serialised by the
+local deployment lock. This lock does not coordinate operators on different machines.
 
 | Command | Purpose | Changes Azure | Deadline (minutes) |
 | --- | --- | --- | --- |
@@ -172,6 +176,10 @@ Two operators must not run mutating commands against the same resource group.
 `soft-deleted purge` requires subscription-scope purge rights. If the pipeline
 identity does not have them, the subscription owner can run it. The resource
 prefixes and required rights are described in the [infrastructure guide](../infra/README.md).
+Soft-deleted `localbox-kv-` vaults are listed for manual review and are not
+purged by this command because the name alone does not establish ownership.
+Tier B removal disables, but retains, its per-run administrator secrets in the
+platform vault; operators may delete them under their retention policy.
 
 When the operator probe of `./deploy.sh tier-b-e2e <run>` does not return `yes tls-ok`,
 the masked ingress diagnosis also prints:

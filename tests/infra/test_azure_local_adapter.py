@@ -267,6 +267,8 @@ def test_kubernetes_audit_resources(template: dict[str, Any], example: dict[str,
         "parameters('auditExtensionVersion'))]",
     }
     assert "cluster" in extension["dependsOn"]
+    assert "arcNetworking" in extension["dependsOn"]
+    assert "clusterConfiguration" in extension["dependsOn"]
     assert diagnostics["type"] == "Microsoft.Insights/diagnosticSettings"
     assert diagnostics["apiVersion"] == "2021-05-01-preview"
     assert diagnostics["name"] == "kubernetes-audit"

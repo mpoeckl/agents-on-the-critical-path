@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,8 @@ def option(name):
     return args[args.index(name) + 1]
 extension = Path(os.environ["EXTENSION"])
 assignment = Path(os.environ["ASSIGNMENT"])
+stale_assignments = Path(os.environ["STALE_ASSIGNMENTS"])
+list_page = Path(os.environ["LIST_PAGE"])
 run_command = Path(os.environ["RUN_COMMAND"])
 mode = os.environ["MODE"]
 if args[:2] == ["extension", "show"]:
@@ -76,6 +79,33 @@ elif args[:2] == ["rest", "--method"]:
             "version":"invalid version" if invalid else "1.0.0"}}))
     elif method == "get" and "/extensionTypes/microsoft.policyinsights/versions?" in url:
         print(json.dumps({"value":[{"properties":{"version":"1.21.0"}}]}))
+    elif method == "get" and (
+        "/providers/Microsoft.Authorization/policyAssignments?api-version=" in url
+    ):
+        resources = json.loads(stale_assignments.read_text())
+        if assignment.exists():
+            resources.append(json.loads(assignment.read_text()))
+        if mode == "lease-pagination-invalid" and not list_page.exists():
+            list_page.touch()
+            print(json.dumps({"value":resources,"nextLink":"https://foreign.example/assignments"}))
+        elif mode == "lease-expired" and not list_page.exists():
+            list_page.touch()
+            print(json.dumps({"value":[],"nextLink":url + "&$skipToken=second"}))
+        else:
+            print(json.dumps({"value":resources}))
+    elif method == "get" and "/providers/Microsoft.Authorization/policyAssignments/" in url:
+        name = url.split("/providers/Microsoft.Authorization/policyAssignments/", 1)[1]
+        name = name.split("?", 1)[0]
+        current = json.loads(assignment.read_text()) if assignment.exists() else None
+        resources = json.loads(stale_assignments.read_text())
+        found = current if current and current["name"] == name else next(
+            (resource for resource in resources if resource["name"] == name), None)
+        if found is None:
+            print("ERROR: (ResourceNotFound) " + os.environ["CANARY"], file=sys.stderr)
+            raise SystemExit(1)
+        if mode == "lease-changed" and found["name"].startswith("cp-policy-r9a8b7c-"):
+            found["properties"]["metadata"]["cp-lease-until"] = "2099-01-01T00:00:00Z"
+        print(json.dumps(found))
     elif (method in ("put", "delete") and
           "/providers/Microsoft.Authorization/policyAssignments/" in url):
         prefix = "https://management.azure.com"
@@ -95,20 +125,28 @@ elif args[:2] == ["rest", "--method"]:
                     print('ERROR: {"error":{"code":"PolicyDefinitionNotFound","message":"' +
                         os.environ["CANARY"] + '"}}', file=sys.stderr)
                 raise SystemExit(1)
-            assignment.write_text(json.dumps({"name":name,"scope":scope}))
-        elif mode == "delete-fails":
+            assignment.write_text(json.dumps({
+                "id":scope + "/providers/Microsoft.Authorization/policyAssignments/" + name,
+                "name":name,"scope":scope,
+                "properties":body["properties"]}))
+        elif mode in ("delete-fails", "lease-delete-fails"):
             print('ERROR: {"error":{"code":"AuthorizationFailed","message":"' +
                 os.environ["CANARY"] + '"}}', file=sys.stderr)
             raise SystemExit(1)
-        elif not assignment.exists():
-            if mode == "assignment-refused-json":
-                print('ERROR: {"error":{"code":"PolicyAssignmentNotFound","message":"' +
-                    os.environ["CANARY"] + '"}}', file=sys.stderr)
-            else:
-                print("ERROR: (ResourceNotFound) " + os.environ["CANARY"], file=sys.stderr)
-            raise SystemExit(1)
-        else:
+        elif assignment.exists() and json.loads(assignment.read_text())["name"] == name:
             assignment.unlink()
+        else:
+            resources = json.loads(stale_assignments.read_text())
+            stale = next((resource for resource in resources if resource["name"] == name), None)
+            if stale is None:
+                if mode == "assignment-refused-json":
+                    print('ERROR: {"error":{"code":"PolicyAssignmentNotFound","message":"' +
+                        os.environ["CANARY"] + '"}}', file=sys.stderr)
+                else:
+                    print("ERROR: (ResourceNotFound) " + os.environ["CANARY"], file=sys.stderr)
+                raise SystemExit(1)
+            stale_assignments.write_text(json.dumps(
+                [resource for resource in resources if resource["name"] != name]))
     else:
         raise SystemExit(90)
 elif args[:2] == ["k8s-extension", "show"]:
@@ -225,6 +263,81 @@ else:
         encoding="utf-8",
     )
     kubectl.chmod(0o755)
+    stale_assignments = tmp_path / "stale-assignments.json"
+    stale = []
+    if mode in (
+        "lease-expired",
+        "lease-live",
+        "lease-same-run",
+        "lease-delete-fails",
+        "lease-changed",
+        "lease-invalid",
+        "lease-regex-run",
+        "lease-pagination-invalid",
+        "lease-foreign",
+        "lease-unlabelled",
+    ):
+        lease_until = (
+            "invalid"
+            if mode == "lease-invalid"
+            else (
+                datetime.now(UTC)
+                + (
+                    timedelta(minutes=10)
+                    if mode in ("lease-live", "lease-same-run")
+                    else -timedelta(minutes=10)
+                )
+            )
+            .replace(microsecond=0)
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
+        scope = (
+            "/subscriptions/11111111-2222-4333-8444-555555555555/resourceGroups/rg-test"
+            "/providers/Microsoft.Kubernetes/connectedClusters/aks-tb1a2b3c"
+        )
+        if mode in ("lease-foreign", "lease-unlabelled"):
+            stale = [
+                {
+                    "id": scope
+                    + "/providers/Microsoft.Authorization/policyAssignments/foreign-policy",
+                    "name": "foreign-policy",
+                    "properties": {
+                        "metadata": (
+                            {"cp-run": "r9a8b7c", "cp-lease-until": lease_until}
+                            if mode == "lease-foreign"
+                            else {}
+                        )
+                    },
+                }
+            ]
+        else:
+            lease_run = (
+                RUN
+                if mode == "lease-same-run"
+                else "r9a8b7."
+                if mode == "lease-regex-run"
+                else "r9a8b7c"
+            )
+            name = f"cp-policy-{lease_run}-a1b2c3"
+            stale = [
+                {
+                    "id": scope + "/providers/Microsoft.Authorization/policyAssignments/" + name,
+                    "name": name,
+                    "properties": {
+                        "displayName": "Tier B approved-registry check",
+                        "policyDefinitionId": (
+                            "/providers/Microsoft.Authorization/policyDefinitions/"
+                            "febd0533-8e55-448f-b837-bd0e06f16469"
+                        ),
+                        "metadata": {
+                            "cp-owner": "agents-on-the-critical-path/tier-b-policy-check",
+                            "cp-run": lease_run,
+                            "cp-lease-until": lease_until,
+                        },
+                    },
+                }
+            ]
+    stale_assignments.write_text(json.dumps(stale), encoding="utf-8")
     return os.environ | {
         "PATH": f"{fakebin}:{os.environ['PATH']}",
         "AZURE_RESOURCE_GROUP": "rg-test",
@@ -233,6 +346,8 @@ else:
         "KUBECTL_LOG": str(tmp_path / "kubectl.jsonl"),
         "EXTENSION": str(tmp_path / "extension"),
         "ASSIGNMENT": str(tmp_path / "assignment"),
+        "STALE_ASSIGNMENTS": str(stale_assignments),
+        "LIST_PAGE": str(tmp_path / "list-page"),
         "RUN_COMMAND": str(tmp_path / "run-command.json"),
         "ASSIGNMENT_BODY": str(tmp_path / "assignment-body"),
         "POD": str(tmp_path / "pod"),
@@ -311,10 +426,21 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
         "baseline-kyverno",
         "baseline-no-webhook",
     ):
-        assert len(puts) == len(deletes) == 1
-        assert puts[0][puts[0].index("--url") + 1] == deletes[0][deletes[0].index("--url") + 1]
+        if mode in ("assignment-refused", "assignment-refused-json"):
+            assert len(puts) == 1 and not deletes
+        else:
+            assert len(puts) == len(deletes) == 1
+            assert puts[0][puts[0].index("--url") + 1] == deletes[0][deletes[0].index("--url") + 1]
         body = json.loads(Path(env["ASSIGNMENT_BODY"]).read_text())
         assert body["properties"]["displayName"] == "Tier B approved-registry check"
+        assert body["properties"]["metadata"]["cp-run"] == RUN
+        assert body["properties"]["metadata"]["cp-owner"] == (
+            "agents-on-the-critical-path/tier-b-policy-check"
+        )
+        assert re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ",
+            body["properties"]["metadata"]["cp-lease-until"],
+        )
         assert body["properties"]["policyDefinitionId"] == (
             "/providers/Microsoft.Authorization/policyDefinitions/"
             "febd0533-8e55-448f-b837-bd0e06f16469"
@@ -331,6 +457,7 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
             assert "| assignment removed | Yes |" in result.stdout
         if mode == "delete-fails":
             assert "| assignment removed | No |" in result.stdout
+            assert "Policy assignment removal failed: AuthorizationFailed." in result.stdout
         if mode == "definition-invalid":
             assert "| Yes | Unknown | Unknown |" in result.stdout
         else:
@@ -372,6 +499,116 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
         assert "| assignment removed | Yes |" in result.stdout
     if mode == "build-read-fails":
         assert not puts
+
+
+def test_policy_check_accepts_separate_resource_groups(tmp_path: Path) -> None:
+    env = _environment(tmp_path, "success")
+    env.update(SITE_RESOURCE_GROUP="site-rg", PLATFORM_RESOURCE_GROUP="platform-rg")
+    result = subprocess.run(
+        ["bash", str(COMMAND), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    cluster = next(call for call in calls if call[:2] == ["connectedk8s", "show"])
+    assert cluster[cluster.index("--resource-group") + 1] == "site-rg"
+    platform = next(
+        call
+        for call in calls
+        if call[:3] == ["stack", "group", "show"]
+        and call[call.index("--name") + 1] == "cp-platform"
+    )
+    assert platform[platform.index("--resource-group") + 1] == "platform-rg"
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected", "text", "removed"),
+    [
+        ("lease-expired", 0, "validation.gatekeeper.sh", True),
+        ("lease-same-run", 0, "validation.gatekeeper.sh", True),
+        ("lease-live", 1, "has a live lease; skipping.", False),
+        ("lease-invalid", 1, "has an invalid lease; skipping.", False),
+        ("lease-regex-run", 1, "has an invalid lease; skipping.", False),
+        ("lease-pagination-invalid", 1, "Policy assignment pagination was invalid", False),
+        ("lease-delete-fails", 1, "Policy assignment removal failed: AuthorizationFailed.", False),
+        ("lease-changed", 1, "Policy assignment ownership changed", False),
+    ],
+)
+def test_policy_check_reconciles_only_expired_assignment_leases(
+    tmp_path: Path, mode: str, expected: int, text: str, removed: bool
+) -> None:
+    env = _environment(tmp_path, mode)
+    env["CP_WAIT_INTERVAL"] = "0"
+    result = subprocess.run(
+        ["bash", str(COMMAND), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert text in result.stdout
+    assert CANARY not in result.stdout + result.stderr
+    stale = json.loads(Path(env["STALE_ASSIGNMENTS"]).read_text())
+    assert bool(stale) is not removed
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    stale_deletes = [
+        call
+        for call in calls
+        if call[:3] == ["rest", "--method", "delete"] and "a1b2c3" in call[call.index("--url") + 1]
+    ]
+    assert bool(stale_deletes) is (removed or mode == "lease-delete-fails")
+    assert any(call[:3] == ["rest", "--method", "put"] for call in calls) is removed
+
+
+def test_policy_check_expiry_uses_configured_maximum(tmp_path: Path) -> None:
+    env = _environment(tmp_path, "success")
+    env["CP_MAX_MINUTES"] = "20"
+    started = int(datetime.now(UTC).timestamp())
+    result = subprocess.run(
+        ["bash", str(COMMAND), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    metadata = json.loads(Path(env["ASSIGNMENT_BODY"]).read_text())["properties"]["metadata"]
+    expiry = int(
+        datetime.strptime(metadata["cp-lease-until"], "%Y-%m-%dT%H:%M:%SZ")
+        .replace(tzinfo=UTC)
+        .timestamp()
+    )
+    assert started + 20 * 60 + 30 * 60 <= expiry <= started + 20 * 60 + 30 * 60 + 2
+
+
+@pytest.mark.parametrize("mode", ["lease-foreign", "lease-unlabelled"])
+def test_policy_check_does_not_claim_a_foreign_cp_run_assignment(tmp_path: Path, mode: str) -> None:
+    env = _environment(tmp_path, mode)
+    result = subprocess.run(
+        ["bash", str(COMMAND), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Unattributed policy assignment foreign-policy: review manually." in result.stdout
+    stale = json.loads(Path(env["STALE_ASSIGNMENTS"]).read_text())
+    assert len(stale) == 1 and stale[0]["name"] == "foreign-policy"
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert not any(
+        call[:3] == ["rest", "--method", "delete"]
+        and "foreign-policy" in call[call.index("--url") + 1]
+        for call in calls
+    )
 
 
 def test_policy_check_reuses_a_succeeded_extension(tmp_path: Path) -> None:

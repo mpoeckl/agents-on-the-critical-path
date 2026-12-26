@@ -181,6 +181,10 @@ tier_b_site_json_read() {
   error_file="$(mktemp)"
   response="$("$@" 2>"$error_file")" || status=$?
   if (( status != 0 )); then
+    if (( status == 75 )); then
+      rm -f -- "$error_file"
+      return 75
+    fi
     if [ "$quiet_unavailable" = true ] && [ -s "$error_file" ]; then
       TIER_B_SITE_ERROR="$(head -n 1 "$error_file" | cut -c1-300)"
       if tier_b_site_listing_unavailable "$(<"$error_file")"; then
@@ -274,6 +278,7 @@ tier_b_site_read_kubernetes_versions() {
     2)
       TIER_B_SITE_KUBERNETES_VERSIONS="$(tier_b_site_kubernetes_text_versions <<<"$TIER_B_SITE_TEXT")"
       ;;
+    75) return 75 ;;
     *)
       return 1
       ;;
@@ -285,6 +290,23 @@ tier_b_site_kubernetes_version_ready() {
   tier_b_site_read_kubernetes_versions "$custom_location" >/dev/null 2>&1 || return 1
   [ "$(tier_b_site_kubernetes_version_state "$expected" \
     "$TIER_B_SITE_KUBERNETES_VERSIONS")" = ready ]
+}
+
+tier_b_site_kubernetes_image_probe() {
+  local custom_location="$1" expected="$2"
+  tier_b_site_read_kubernetes_versions "$custom_location" >/dev/null 2>&1 || return 1
+  if [ "$(tier_b_site_kubernetes_version_state "$expected" \
+    "$TIER_B_SITE_KUBERNETES_VERSIONS")" = ready ]; then
+    return 0
+  fi
+  jq -c '
+    [.. | objects | (.patchVersions // .patch_versions // empty)
+      | to_entries[] | .key as $version
+      | .value.readiness[]? | [$version, (.osType // .os_type // ""),
+        (.osSku // .os_sku // ""), (.ready // false)]]
+    | sort
+  ' <<<"$TIER_B_SITE_JSON"
+  return 1
 }
 
 tier_b_site_require_version() {
@@ -371,10 +393,9 @@ tier_b_site_require_kubernetes_version() {
       # The Azure Local instance provisions the node images of the offered versions after its
       # deployment, so a new instance can offer the pinned version before its image is ready.
       printf 'Pinned Kubernetes version %s is offered, but its Linux image is not ready.\n' "$expected"
-      CP_WAIT_INTERVAL="${CP_KUBERNETES_IMAGE_WAIT_INTERVAL:-60}" \
-        cp_wait "the Linux image of Kubernetes version $expected" \
-        "${CP_KUBERNETES_IMAGE_WAIT_SECONDS:-1800}" \
-        tier_b_site_kubernetes_version_ready "$custom_location" "$expected"
+      cp_wait_progress "the Linux image of Kubernetes version $expected" \
+        "${CP_KUBERNETES_IMAGE_STALL_SECONDS:-3600}" \
+        tier_b_site_kubernetes_image_probe "$custom_location" "$expected"
       return
       ;;
   esac
@@ -389,16 +410,18 @@ tier_b_site_require_kubernetes_version() {
 
 tier_b_site_check_versions() {
   local region="$1" custom_location="$2"
-  local kubernetes arc_networking sql_extension
+  local kubernetes arc_networking sql_extension status=0
   kubernetes="$(tier_b_site_bom_version 'AKS on Azure Local Kubernetes')" || return 1
   arc_networking="$(tier_b_site_bom_version 'Azure Arc networking extension')" || return 1
   sql_extension="$(tier_b_site_bom_version 'WindowsAgent.SqlServer extension')" || return 1
 
-  tier_b_site_read_kubernetes_versions "$custom_location" || {
+  tier_b_site_read_kubernetes_versions "$custom_location" || status=$?
+  if (( status != 0 )); then
+    (( status != 75 )) || return 75
     echo "Available Kubernetes versions: none reported"
     return 1
-  }
-  tier_b_site_require_kubernetes_version "$kubernetes" "$custom_location" || return 1
+  fi
+  tier_b_site_require_kubernetes_version "$kubernetes" "$custom_location" || return $?
 
   tier_b_site_require_listed_version "microsoft.arcnetworking" "$arc_networking" \
     "the published Azure Arc networking extension versions" \
@@ -1044,21 +1067,20 @@ tier_b_site_stack_progress() {
 
 # Tracks operation age separately from the stable progress snapshot.
 tier_b_site_stack_observe() {
-  python3 - "$1" "${TIER_B_SITE_STACK_DETAILS:-}" "$SECONDS" "$2" "$3" <<'PY'
+  python3 - "$1" "${TIER_B_SITE_STACK_DETAILS:-}" "$SECONDS" "$2" <<'PY'
 import datetime
 import json
 import re
 import sys
 
-snapshot, previous, clock, now, limit = sys.argv[1:]
+snapshot, previous, clock, now = sys.argv[1:]
 previous = json.loads(previous) if previous else {}
 seen = previous.get("seen", {})
-clock, now, limit = int(clock), int(now), int(limit)
+clock, now = int(clock), int(now)
 operations = [op for line in snapshot.splitlines()[1:] if line
               for op in json.loads(line)]
 final = {"succeeded", "failed", "canceled", "cancelled", "deleted", "completed", "skipped"}
 running, rows, stable = [], [], []
-limited = False
 duration_pattern = re.compile(
     r"^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?"
     r"(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$"
@@ -1109,12 +1131,11 @@ for op in operations:
     fields = [clean(op["type"]), clean(op["name"]), clean(state), duration, clean(op["code"])]
     if active:
         running.append(" ".join(fields[:4]))
-        limited = limited or age >= limit
     if active or state.lower() in {"failed", "canceled", "cancelled"}:
         rows.append("\t".join(fields))
 
 print(json.dumps({"seen": seen, "snapshot": stable, "active": bool(running),
-                  "limited": limited, "running": "; ".join(running[:5]),
+                  "running": "; ".join(running[:5]),
                   "rows": "\n".join(rows)}))
 PY
 }
@@ -1211,12 +1232,11 @@ tier_b_site_wait_progress() {
   local description="$1" ready="$2" snapshot="$3" scope="${4:-}"
   local started="$SECONDS" last_at="$SECONDS" last="" current remaining delay summary="unavailable"
   local stall="${CP_STALL_SECONDS:-1200}"
-  local operation_limit="${CP_STACK_OPERATION_MAX_SECONDS:-10800}" epoch=0 running=""
-  local finished=false active=false limited=false observed
+  local epoch=0 running=""
+  local finished=false active=false observed
   local CP_AZ_WAIT_DEADLINE
   local interval="${CP_WAIT_INTERVAL:-15}" next_notice=$((SECONDS + 60))
   [[ "$stall" =~ ^[0-9]+$ ]] && (( stall > 0 )) || stall=1200
-  [[ "$operation_limit" =~ ^[0-9]+$ ]] && (( operation_limit > 0 )) || operation_limit=10800
   if [ "$snapshot" = tier_b_site_stack_progress ]; then
     TIER_B_SITE_STACK_DETAILS=""
     epoch="$(date +%s)"
@@ -1239,13 +1259,11 @@ tier_b_site_wait_progress() {
     if current="$("$snapshot" "$scope" 2>/dev/null)" && [ -n "$current" ]; then
       summary="$(tier_b_site_progress_summary "$snapshot" "$current")"
       active=false
-      limited=false
       if [ "$snapshot" = tier_b_site_stack_progress ]; then
         observed="$(tier_b_site_stack_observe "$current" \
-          "$((epoch + SECONDS - started))" "$operation_limit")" || return 1
+          "$((epoch + SECONDS - started))")" || return 1
         TIER_B_SITE_STACK_DETAILS="$observed"
         active="$(jq -r '.active' <<<"$observed")"
-        limited="$(jq -r '.limited' <<<"$observed")"
         running="$(jq -r '.running' <<<"$observed")"
         current="${current%%$'\n'*}"$'\n'"$(jq -c '.snapshot' <<<"$observed")"
       fi
@@ -1269,17 +1287,15 @@ tier_b_site_wait_progress() {
         TIER_B_SITE_PROGRESS_OBSERVED=true
       fi
     fi
-    if [ "$finished" = true ] || [ "$limited" = true ]; then
-      if [ "$finished" = true ]; then TIER_B_SITE_WAIT_STOP=terminal
-      else TIER_B_SITE_WAIT_STOP="operation limit"; fi
+    if [ "$finished" = true ]; then
+      TIER_B_SITE_WAIT_STOP=terminal
       TIER_B_SITE_WAIT_SUMMARY="$summary"
       TIER_B_SITE_WAIT_LAST_AT="$last_at"
       TIER_B_SITE_WAIT_ELAPSED="$((SECONDS - started))"
       printf '%s stopped: %s; %s.\n' "$description" "$TIER_B_SITE_WAIT_STOP" "$summary"
       tier_b_site_report_stack_operations
       # A completed failed stack still goes through the existing conflict retry classifier.
-      if [ "$finished" = true ]; then return 0; fi
-      return 1
+      return 0
     fi
     remaining="$(cp_remaining)"
     if (( SECONDS - last_at >= stall )); then
@@ -1684,7 +1700,7 @@ tier_b_site_continue() {
 }
 
 tier_b_site_sql_extension_state() {
-  local state error_file error
+  local state error_file error status
   error_file="$(mktemp)" || return 1
   if state="$(CP_AZ_EXPECT_NOT_FOUND=true \
     az connectedmachine extension show \
@@ -1696,8 +1712,10 @@ tier_b_site_sql_extension_state() {
     [[ "$state" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] || state=unknown
     printf '%s\n' "$state"
   else
+    status=$?
     error="$(<"$error_file")"
     rm -f -- "$error_file"
+    [ "$status" -ne 75 ] || return 75
     if cp_is_not_found "$error"; then
       echo not-found
     else
@@ -1708,23 +1726,39 @@ tier_b_site_sql_extension_state() {
 }
 
 tier_b_site_wait_sql_extension() {
-  local state previous="" started="$SECONDS" elapsed stop=$((SECONDS + 1200)) remaining delay
+  local state previous="" started="$SECONDS" changed="$SECONDS" elapsed remaining delay status
+  local stall="${CP_SQL_EXTENSION_STALL_SECONDS:-3600}"
+  [[ "$stall" =~ ^[1-9][0-9]*$ ]] || return 1
   while true; do
-    state="$(tier_b_site_sql_extension_state)" || return 1
+    status=0
+    state="$(tier_b_site_sql_extension_state)" || status=$?
+    (( status == 0 )) || return "$status"
     if [ "$state" != "$previous" ]; then
       elapsed=$((SECONDS - started))
       printf 'SQL Server extension provisioning state: %s (elapsed %ss)\n' "$state" "$elapsed"
       previous="$state"
+      changed=$SECONDS
     fi
-    case "$state" in
-      not-found|Succeeded|Failed|Canceled) return 0 ;;
+    case "${state,,}" in
+      not-found|succeeded|failed|canceled|cancelled) return 0 ;;
     esac
     remaining="$(cp_remaining)"
-    (( remaining > 1 && SECONDS < stop )) || return 0
-    delay=$((stop - SECONDS))
+    (( remaining > 1 )) || return 2
+    if (( SECONDS - changed >= stall )); then
+      printf 'SQL Server extension stalled in state %s.\n' "$state" >&2
+      return 4
+    fi
+    delay=60
+    if (( delay > stall - (SECONDS - changed) )); then
+      delay=$((stall - (SECONDS - changed)))
+    fi
     (( delay <= remaining )) || delay="$remaining"
-    (( delay <= 60 )) || delay=60
-    cp_sleep "$delay"
+    status=0
+    cp_sleep "$delay" || status=$?
+    if (( status != 0 )); then
+      [ "$status" -eq 75 ] && return 75
+      return 1
+    fi
   done
 }
 
@@ -1746,38 +1780,67 @@ tier_b_site_wait_stack() {
     return 1
   fi
   tier_b_site_stack_succeeded || {
+    if tier_b_site_has_transient_failures; then
+      printf 'Resuming after transient deployment failure (%s).\n' \
+        "${TIER_B_SITE_TRANSIENT_CODES:-unknown}"
+      return 0
+    fi
     echo "Tier B site stack deployment did not succeed."
     return 1
   }
 }
 
-tier_b_site_sql_extension_conflict() {
-  local deployment_id
+tier_b_site_has_transient_failures() {
+  local deployment_id codes
+  TIER_B_SITE_TRANSIENT_CODES=""
   deployment_id="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
     --query deploymentId -o tsv --only-show-errors 2>/dev/null)" || return 1
   [[ "$deployment_id" =~ ^/subscriptions/[^/]+/resourceGroups/([^/]+)/providers/Microsoft\.Resources/deployments/([^/]+)$ ]] ||
     return 1
-  cp_failed_operations "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" |
-    awk -F '\t' -v name="${TIER_B_SITE_SQL_VM_NAME}/WindowsAgent.SqlServer" '
-      tolower($1) == "microsoft.hybridcompute/machines/extensions" &&
-      tolower($2) == tolower(name) && $4 == "HCRP409" { found = 1; next }
-      tolower($1) == "microsoft.resources/deployments" && $4 == "DeploymentFailed" { next }
-      NF { other = 1 }
-      END { exit (!found || other) }
-    '
+  codes="$(cp_failed_operations "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" 0 false |
+    awk -F '\t' '
+      NF {
+        total++
+        code = tolower($4)
+        status = tolower($3)
+        permanent = code ~ /(invalid|validation|authoriz|forbidden|badrequest|quota|notfound|unsupported)/
+        if (!permanent && code != "resourcedeploymentfailure" &&
+            (code ~ /^(conflict|operationinprogress|anotheroperationinprogress|hcrp409|toomanyrequests|throttled|throttling|internalservererror|serviceunavailable|badgateway|gatewaytimeout)$/ ||
+             status == "409" || status == "429" || status ~ /^5[0-9][0-9]$/ ||
+             code == "429" || code ~ /^5[0-9][0-9]$/)) {
+          transient++
+          label = $4
+          if (label !~ /^[A-Za-z0-9._-]+$/ || label == "-") label = $3
+          if (label !~ /^[A-Za-z0-9._-]+$/ || label == "-") label = "unknown"
+          if (!seen[tolower(label)]++) labels = labels (labels == "" ? "" : ", ") label
+        }
+      }
+      END { if (!total || total != transient) exit 1; print labels }
+    ')" || return 1
+  TIER_B_SITE_TRANSIENT_CODES="$codes"
 }
 
 tier_b_site_apply_stack() {
-  local version="$1" root="$2" parameters="$3" remaining attempt status
+  local version="$1" root="$2" parameters="$3" remaining attempt retry_attempt status extension_state
   TIER_B_SITE_FAILED_STEP="apply the Tier B site stack"
-  # Submission failures and accepted asynchronous conflicts share one retry budget.
-  for attempt in 1 2 3 4; do
+  # Allow two extra SQL extension conflict retries while provisioning is active.
+  attempt=0
+  while true; do
+    attempt=$((attempt + 1))
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$version"
       return 0
     fi
-    tier_b_site_wait_sql_extension || return 1
+    status=0
+    tier_b_site_wait_sql_extension || status=$?
+    if (( status != 0 )); then
+      if (( status == 2 || status == 75 )); then
+        tier_b_site_continue "$CP_RUN_ID" "$version"
+        return 0
+      fi
+      return "$status"
+    fi
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$version"
@@ -1810,10 +1873,33 @@ tier_b_site_apply_stack() {
       if tier_b_site_stack_succeeded; then
         return 0
       fi
-      if [ "$attempt" -lt 4 ] && tier_b_site_sql_extension_conflict; then
-        printf 'ERROR: (HCRP409) attempt %s\n' "$attempt" >&2
+      if tier_b_site_has_transient_failures; then
+        if (( attempt >= 6 )); then
+          echo "Tier B site stack deployment did not succeed."
+          return 1
+        fi
+        retry_attempt="$attempt"
+        if [ "$attempt" -ge 4 ]; then
+          extension_state=""
+          if [[ ", ${TIER_B_SITE_TRANSIENT_CODES,,}, " == *", hcrp409, "* ]]; then
+            status=0
+            extension_state="$(tier_b_site_sql_extension_state)" || status=$?
+            if (( status == 75 )); then
+              tier_b_site_continue "$CP_RUN_ID" "$version"
+              return 0
+            fi
+            (( status == 0 )) || return "$status"
+          fi
+          case "${extension_state,,}" in
+            creating|updating|installing|running|accepted|inprogress|provisioning|pending|notstarted)
+              retry_attempt=3 ;;
+            *) echo "Tier B site stack deployment did not succeed."; return 1 ;;
+          esac
+        fi
+        printf 'Transient deployment failure (%s), attempt %s.\n' \
+          "${TIER_B_SITE_TRANSIENT_CODES:-unknown}" "$attempt" >&2
         status=0
-        cp_az_retry_delay "$attempt" || status=$?
+        cp_az_retry_delay "$retry_attempt" || status=$?
         if (( status != 0 )); then
           (( status == 124 )) || return 1
           tier_b_site_continue "$CP_RUN_ID" "$version"
@@ -1949,6 +2035,30 @@ tier_b_site_prepare_acr_token() {
   fi
 }
 
+tier_b_site_wait_image_deletion() {
+  local image_id="$1" started="$SECONDS" remaining delay status
+  local stall="${CP_IMAGE_STALL_SECONDS:-1800}" interval="${CP_WAIT_INTERVAL:-15}"
+  [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[0-9]+$ ]] || return 1
+  while true; do
+    tier_b_resource_absent_id "$image_id" && return 0
+    remaining="$(cp_remaining)"
+    (( remaining > 1 )) || return 2
+    if (( SECONDS - started >= stall )); then
+      echo "SQL gallery image deletion stalled; the earlier image is still present." >&2
+      return 4
+    fi
+    delay=$interval
+    (( delay <= remaining )) || delay=$remaining
+    (( delay <= stall - (SECONDS - started) )) || delay=$((stall - (SECONDS - started)))
+    status=0
+    cp_sleep "$delay" || status=$?
+    if (( status != 0 )); then
+      [ "$status" -ne 75 ] || return 2
+      return "$status"
+    fi
+  done
+}
+
 tier_b_site_create_sql_image() {
   local region="$1" custom_location="$2" disk_name disk_exists sas_file body_file
   local subscription image_id image_state remaining
@@ -1975,6 +2085,10 @@ tier_b_site_create_sql_image() {
         echo "The earlier SQL gallery image import did not succeed; the image is imported again."
         az resource delete --ids "$image_id" --api-version 2024-01-01 \
           --only-show-errors --output none >/dev/null || return 1
+        tier_b_site_wait_image_deletion "$image_id" || return $?
+        ;;
+      deleting)
+        tier_b_site_wait_image_deletion "$image_id" || return $?
         ;;
       *)
         printf 'SQL gallery image state is unavailable (%s).\n' \
@@ -2280,6 +2394,7 @@ tier_b_site_set_extra_namespace_variables() {
     | .sqlAdminPassword = {
         reference: {keyVault: {id: $vault}, secretName: $secret}
       }
+
     | {parameters: .}
   ' <<<"$current" >"$parameters" || return 1
   chmod 600 "$parameters"
@@ -2290,4 +2405,25 @@ tier_b_site_set_extra_namespace_variables() {
     cp_wait "Tier B test Flux configuration" "$remaining" tier_b_site_stack_finished || return 1
     tier_b_site_stack_succeeded || return 1
   fi
+}
+
+tier_b_site_reset_test_namespace_variables() {
+  local parameters current parameters_file root
+  parameters="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query parameters -o json --only-show-errors 2>/dev/null)" || return 1
+  current="$(jq -cer '
+    .extraNamespaceVariables.value // {}
+    | select(type == "object")
+    | tojson
+  ' <<<"$parameters")" || {
+    echo "Could not verify Tier B test namespace variables."
+    return 1
+  }
+  [ "$current" = '{}' ] && return 0
+  parameters_file="$TIER_B_SITE_TEMP_DIR/reset-test-namespace-variables.json"
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 1
+  tier_b_site_set_extra_namespace_variables '{}' "$parameters_file" "$root" \
+    "$TIER_B_KEY_VAULT_ID" || return 1
+  tier_b_site_wait_progress "Tier B Flux configurations to settle" \
+    tier_b_site_flux_settled tier_b_site_flux_progress all
 }

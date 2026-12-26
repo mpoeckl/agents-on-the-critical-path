@@ -1554,6 +1554,62 @@ cp_stack_up() {
   done
   generation="$(cp_generation "$name" "$resource_group")" || return $?
   tags=(project=agents-on-the-critical-path "layer=$layer" "generation=$generation")
+  if [ "$layer" = tier-b ]; then
+    local host_stack_json host_principals host_secret_version host_tag_key host_tag_value
+    host_secret_version="${CP_TIER_B_ADMIN_SECRET_VERSION:-}"
+    if [ -n "$host_secret_version" ] &&
+      [[ ! "$host_secret_version" =~ ^[A-Fa-f0-9]{32}$ ]]; then
+      echo "Invalid Tier B administrator secret version tag." >&2
+      return 1
+    fi
+    if host_stack_json="$(az stack group show --name "$name" --resource-group "$resource_group" \
+      -o json --only-show-errors 2>&1)"; then
+      jq -e '(.tags // {}) | type == "object" and all(.[]; type == "string")' \
+        <<<"$host_stack_json" >/dev/null || {
+        echo "Could not read the host stack tags." >&2
+        return 1
+      }
+      host_principals="$(jq -er 'if (.tags // {} | has("cp-localbox-principals"))
+        then .tags["cp-localbox-principals"] else "" end | select(type == "string")' \
+        <<<"$host_stack_json")" || return 1
+      if [ -n "$host_principals" ]; then
+        [[ ${#host_principals} -le 256 && "$host_principals" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(,[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})*$ ]] || {
+          echo "Invalid LocalBox principal tag." >&2; return 1;
+        }
+        tags+=("cp-localbox-principals=$host_principals")
+      fi
+      local saved_secret_version
+      saved_secret_version="$(jq -er 'if (.tags // {} | has("cp-admin-secret-version"))
+        then .tags["cp-admin-secret-version"] else "" end | select(type == "string")' \
+        <<<"$host_stack_json")" || return 1
+      if [ -n "$saved_secret_version" ]; then
+        [[ "$saved_secret_version" =~ ^[A-Fa-f0-9]{32}$ ]] || {
+          echo "Invalid Tier B administrator secret version tag." >&2
+          return 1
+        }
+        if [ -n "$host_secret_version" ] && [ "$host_secret_version" != "$saved_secret_version" ]; then
+          echo "Tier B administrator secret version does not match the host stack tag." >&2
+          return 1
+        fi
+        host_secret_version="$saved_secret_version"
+      fi
+      while IFS= read -r -d '' host_tag_key && IFS= read -r -d '' host_tag_value; do
+        tags+=("$host_tag_key=$host_tag_value")
+      done < <(jq -jr '
+        (.tags // {}) | to_entries[]
+        | select((.key | ascii_downcase) as $key
+            | ["project", "layer", "generation", "run", "createdat",
+               "cp-localbox-principals", "cp-admin-secret-version"]
+            | index($key) == null)
+        | .key, "\u0000", .value, "\u0000"
+      ' <<<"$host_stack_json")
+    elif ! cp_is_not_found "$host_stack_json"; then
+      echo "Could not read the host stack principal tag." >&2
+      return 1
+    fi
+    [ -z "$host_secret_version" ] ||
+      tags+=("cp-admin-secret-version=$host_secret_version")
+  fi
   if [ -n "${CP_RUN_ID:-}" ]; then
     cp_run_id_ok "$CP_RUN_ID" || { echo "Invalid CP_RUN_ID."; return 1; }
     tags+=("run=$CP_RUN_ID")
@@ -1680,12 +1736,19 @@ cp_failed_operations() {
   (( depth < 4 )) || return 0
   operations="$(az deployment operation group list --resource-group "$resource_group" \
     --name "$deployment" -o json --only-show-errors 2>/dev/null)" || return 0
-  jq -r --arg messages "$messages" '.[]? | select(.properties.provisioningState == "Failed")
+  jq -r --arg messages "$messages" '
+    def inner_failure_code:
+      . as $error
+      | if ($error.code // "") == "ResourceDeploymentFailure" then
+          ([$error.details[]? | inner_failure_code | select(. != "-")][0] // $error.code)
+        else $error.code // "-"
+        end;
+    .[]? | select(.properties.provisioningState == "Failed")
     | select(.properties.targetResource.resourceType != "Microsoft.Resources/deployments")
     | [(.properties.targetResource.resourceType // "-"),
       (.properties.targetResource.resourceName // "-"),
       (.properties.statusCode // "-" | tostring),
-      (.properties.statusMessage.error.code // "-" | tostring)] +
+      (.properties.statusMessage.error | inner_failure_code | tostring)] +
       (if $messages == "true" then
         [((.properties.statusMessage.error.message // "") | tostring
           | gsub("[\t\r\n|`]"; " "))]

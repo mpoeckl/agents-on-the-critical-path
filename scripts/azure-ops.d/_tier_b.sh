@@ -3,6 +3,104 @@
 # shellcheck shell=bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+tier_b_principal_read_error() {
+  if cp_wait_transient_error "$1"; then return 3; fi
+  printf 'Could not read LocalBox principal data (code %s).\n' "$(cp_az_error_code "$1")" >&2
+  return 1
+}
+
+# Reads only the two LocalBox machine identities and the validated host-stack history.
+tier_b_localbox_principals() {
+  local stack_json resources machine_id principal saved="" response
+  [[ $# -eq 0 || ( $# -eq 1 && "$1" = --skip-stack ) ]] || return 1
+  TIER_B_PRINCIPALS=()
+  TIER_B_PRINCIPALS_STACK=false
+  if [ "${1:-}" = --skip-stack ]; then
+    :
+  elif stack_json="$(az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
+    -o json --only-show-errors 2>&1)"; then
+    TIER_B_PRINCIPALS_STACK=true
+    saved="$(jq -er 'if (.tags // {} | has("cp-localbox-principals"))
+      then .tags["cp-localbox-principals"] else "" end | select(type == "string")' \
+      <<<"$stack_json")" || { echo "Invalid LocalBox principal tag." >&2; return 1; }
+    if [ -n "$saved" ]; then
+      [[ "$saved" =~ ^[0-9a-fA-F-]+(,[0-9a-fA-F-]+)*$ ]] || {
+        echo "Invalid LocalBox principal tag." >&2; return 1;
+      }
+      local -a saved_ids=()
+      IFS=, read -r -a saved_ids <<<"$saved"
+      for principal in "${saved_ids[@]}"; do
+        [[ "$principal" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || {
+          echo "Invalid LocalBox principal tag." >&2; return 1;
+        }
+        TIER_B_PRINCIPALS+=("${principal,,}")
+      done
+    fi
+  else
+    if ! cp_is_not_found "$stack_json"; then
+      tier_b_principal_read_error "$stack_json"
+      return $?
+    fi
+  fi
+  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)" || {
+    tier_b_principal_read_error "$resources"; return $?;
+  }
+  response="$(jq -r '[if type == "array" then .[] else error("Invalid resource list") end
+    | select((.type // "" | ascii_downcase) == "microsoft.hybridcompute/machines")
+    | select((.name // "" | ascii_downcase) == "azlhost1" or (.name // "" | ascii_downcase) == "azlhost2")
+    | .id | strings] | .[]' <<<"$resources")" || return 1
+  while IFS= read -r machine_id; do
+    [ -n "$machine_id" ] || continue
+    principal="$(az resource show --ids "$machine_id" --query identity.principalId \
+      -o tsv --only-show-errors 2>&1)" || {
+      tier_b_principal_read_error "$principal"; return $?;
+    }
+    case "$principal" in ""|None|null) continue ;; esac
+    [[ "$principal" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || {
+      echo "Invalid LocalBox machine identity." >&2; return 1;
+    }
+    TIER_B_PRINCIPALS+=("${principal,,}")
+  done <<<"$response"
+  response="$(printf '%s\n' "${TIER_B_PRINCIPALS[@]}" | sed '/^$/d' | sort -u | paste -sd, -)"
+  TIER_B_PRINCIPALS=()
+  [ -z "$response" ] || IFS=, read -r -a TIER_B_PRINCIPALS <<<"$response"
+  TIER_B_PRINCIPALS_SAVED="$saved"
+}
+
+tier_b_save_localbox_principals() {
+  local value scope
+  tier_b_localbox_principals || return $?
+  [ "$TIER_B_PRINCIPALS_STACK" = true ] || return 0
+  value="$(IFS=,; echo "${TIER_B_PRINCIPALS[*]}")"
+  [ -n "$value" ] || return 0
+  [ "$value" != "$TIER_B_PRINCIPALS_SAVED" ] || return 0
+  [ "${#value}" -le 256 ] || { echo "LocalBox principal tag is full." >&2; return 1; }
+  scope="$(az group show --name "$RG_SITE" --query id -o tsv --only-show-errors 2>&1)" || {
+    tier_b_principal_read_error "$scope"; return $?;
+  }
+  if ! az tag update --resource-id "$scope/providers/Microsoft.Resources/deploymentStacks/$TIER_B_STACK" \
+    --operation Merge --tags "cp-localbox-principals=$value" --output none --only-show-errors >/dev/null 2>&1; then
+    echo "Could not save LocalBox machine identities on the host stack." >&2
+    return 1
+  fi
+}
+
+# Report unattributed Unknown principals without granting authority to delete them.
+tier_b_unknown_role_rows() {
+  local scope assignments known="${1:-[]}"
+  scope="$(az group show --name "$RG_SITE" --query id -o tsv --only-show-errors)" || return 1
+  assignments="$(az role assignment list --scope "$scope" --fill-principal-name false \
+    -o json --only-show-errors)" || return 1
+  jq -r --arg scope "${scope,,}" --argjson known "$known" '
+    if type != "array" then error("Invalid role assignments") else .[] end
+    | select((.scope // "" | ascii_downcase) == $scope)
+    | select((.principalType // "" | ascii_downcase) == "unknown")
+    | select((.principalId // "" | ascii_downcase) as $id | ($known | index($id)) == null)
+    | [(.name // (.id // "" | split("/") | last) | if test("^[A-Za-z0-9-]{1,100}$") then . else "unknown" end),
+       "review and remove manually"] | @tsv
+  ' <<<"$assignments"
+}
+
 tier_b_timed_az() {
   local wait_for="$1"
   shift
@@ -33,6 +131,7 @@ tier_b_resource_absent_id() {
 
 tier_b_delete_resource() {
   local type="$1" name="$2" id="$3" wait_for="$4" not_found="${5:-false}" response status code message=""
+  TIER_B_DELETE_LAST_CODE=""
   if [ "$#" -ge 5 ]; then shift 5; else set --; fi
   if [ "$#" -eq 0 ]; then
     set -- resource delete --ids "$id"
@@ -51,6 +150,7 @@ tier_b_delete_resource() {
     grep -Eo '\([A-Za-z0-9]+\)' || true)"
   [ -n "$code" ] || code="$(grep -Eo '\([A-Za-z0-9]+\)' <<<"$response" | head -n 1 || true)"
   code="${code:1:${#code}-2}"
+  TIER_B_DELETE_LAST_CODE="$code"
   if [ "$not_found" = true ] && cp_is_not_found "$response"; then
     return 0
   fi
@@ -83,6 +183,38 @@ tier_b_orphan_locks() {
   jq -e 'type == "array"' <<<"$locks" >/dev/null || return 1
   jq -r '.[] | "Management lock: \(.name // "unknown") [\(.level // "unknown")]"' \
     <<<"$locks" | cp_sanitise
+}
+
+tier_b_orphan_lower_rank_remains() {
+  local id="$2" resources="$3"
+  jq -e --arg id "${id,,}" '
+    def rank:
+      (.type | ascii_downcase) as $type
+      | if $type == "microsoft.hybridcontainerservice/provisionedclusters/agentpools" then 8
+        elif $type == "microsoft.hybridcontainerservice/provisionedclusters" then 10
+        elif $type == "microsoft.kubernetes/connectedclusters" then 20
+        elif $type == "microsoft.hybridcompute/machines" then 25
+        elif $type == "microsoft.azurestackhci/virtualmachines"
+          or $type == "microsoft.azurestackhci/virtualmachineinstances" then 30
+        elif $type == "microsoft.azurestackhci/networkinterfaces" then 35
+        elif $type == "microsoft.azurestackhci/galleryimages" then 40
+        elif $type == "microsoft.azurestackhci/storagecontainers" then 45
+        elif $type == "microsoft.azurestackhci/logicalnetworks" then 55
+        elif $type == "microsoft.extendedlocation/customlocations" then 60
+        elif $type == "microsoft.resourceconnector/appliances" then 70
+        elif $type == "microsoft.azurestackhci/clusters"
+          or ($type | startswith("microsoft.azurestackhci/clusters/")) then 80
+        elif $type == "microsoft.azurearcdata/sqlserverinstances" then 85
+        else 75 end;
+    . as $resources
+    | [$resources[] | select((.id // "" | ascii_downcase) == $id)][0] as $target
+    | ($target | rank) as $target_rank
+    | ($target.extendedLocation.name // "" | ascii_downcase) as $location
+    | any($resources[]; (.id // "" | ascii_downcase) != $id
+      and ($location != "")
+      and ((.extendedLocation.name // "" | ascii_downcase) == $location)
+      and (. | rank) < $target_rank)
+  ' <<<"$resources" >/dev/null 2>&1
 }
 
 tier_b_remove_orphan() {
@@ -306,9 +438,65 @@ tier_b_require_empty_environment() {
   fi
 }
 
+tier_b_require_bootstrap_reapply_safe() {
+  local run="$1" extension_state resources cluster_id settings_id response
+  extension_state="$(az vm extension show --resource-group "$RG_SITE" \
+    --vm-name "$(tier_b_vm_name "$run")" --name Bootstrap \
+    --query provisioningState -o tsv --only-show-errors 2>&1)" || {
+    echo "Could not verify the failed bootstrap extension; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  }
+  if [ "${extension_state,,}" != failed ]; then
+    echo "The bootstrap extension is not confirmed failed; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  fi
+  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)" || {
+    echo "Could not verify LocalBox resources; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  }
+  jq -e 'type == "array" and all(.[]; type == "object"
+      and (.type | type) == "string" and (.name | type) == "string"
+      and (.id | type) == "string")' <<<"$resources" >/dev/null 2>&1 || {
+    echo "Could not verify LocalBox resources; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  }
+  if jq -e 'any(.[]; (.type // "" | ascii_downcase) == "microsoft.hybridcompute/machines"
+      and ((.name // "" | ascii_downcase) == "azlhost1"
+        or (.name // "" | ascii_downcase) == "azlhost2"))' \
+    <<<"$resources" >/dev/null; then
+    echo "Azure Arc host machines exist; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  fi
+  if jq -e 'any(.[]; (.type // "" | ascii_downcase) == "microsoft.azurestackhci/deploymentsettings"
+      or ((.id // "" | ascii_downcase) | contains("/localboxcluster/deploymentsettings/")))' \
+    <<<"$resources" >/dev/null; then
+    echo "LocalBox deployment settings exist; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  fi
+  cluster_id="$(jq -r '[.[] | select((.type // "" | ascii_downcase)
+      == "microsoft.azurestackhci/clusters")
+      | select((.name // "" | ascii_downcase) == "localboxcluster")
+      | .id | strings] | first // ""' <<<"$resources")" || {
+    echo "Could not verify LocalBox resources; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  }
+  if [ -n "$cluster_id" ]; then
+    settings_id="${cluster_id%/}/deploymentSettings/default"
+    if response="$(az resource show --ids "$settings_id" -o json --only-show-errors 2>&1)"; then
+      echo "LocalBox deployment settings exist; remove the run with ./deploy.sh tier-b-down $run."
+      return 1
+    elif ! cp_is_not_found "$response"; then
+      echo "Could not verify LocalBox deployment settings; remove the run with ./deploy.sh tier-b-down $run."
+      return 1
+    fi
+  fi
+}
+
 tier_b_write_admin_secret() (
+  set -o pipefail
   umask 077
-  local secret_name="$1" expiry="$2" output_file="${3:-}" directory
+  local secret_name="$1" expiry="$2" output_file="${3:-}" capture_version="${4:-false}"
+  local directory version
   directory="$(mktemp -d)" || return 1
   trap 'rm -rf -- "$directory"' EXIT
   python3 - "$directory/value" <<'PY' || return 1
@@ -332,7 +520,22 @@ PY
   jq -n --rawfile value "$directory/value" --argjson expiry "$expiry" \
     '{properties:{value:$value,contentType:"text/plain",attributes:{enabled:true,exp:$expiry}}}' \
     >"$directory/body" || return 1
-  if ! az rest --method put \
+  if [ "$capture_version" = true ]; then
+    version="$(az rest --method put \
+      --url "https://management.azure.com${TIER_B_KEY_VAULT_ID}/secrets/${secret_name}?api-version=2023-07-01" \
+      --headers Content-Type=application/json --body "@$directory/body" \
+      --output json --only-show-errors 2>/dev/null | jq -er --arg secret "$secret_name" '
+        .properties.secretUriWithVersion
+        | strings
+        | capture("^https://[^/]+/secrets/(?<name>[A-Za-z0-9-]+)/(?<version>[A-Fa-f0-9]{32})$")
+        | select(.name == $secret)
+        | .version
+      ')" || {
+      echo "Could not capture the Tier B administrator secret version."
+      return 1
+    }
+    printf '%s\n' "$version"
+  elif ! az rest --method put \
     --url "https://management.azure.com${TIER_B_KEY_VAULT_ID}/secrets/${secret_name}?api-version=2023-07-01" \
     --headers Content-Type=application/json --body "@$directory/body" \
     --output none --only-show-errors >/dev/null 2>&1; then
@@ -394,7 +597,7 @@ tier_b_require_template_deployment() {
 }
 
 tier_b_parameter_file() {
-  local path="$1" run="$2" instance_region="$3" vm_size="$4" secret_name="$5"
+  local path="$1" run="$2" instance_region="$3" vm_size="$4" secret_name="$5" secret_version="$6"
   jq -n \
     --arg run "$run" \
     --arg location "$CP_LOCATION" \
@@ -406,7 +609,8 @@ tier_b_parameter_file() {
     --arg workspace "$TIER_B_WORKSPACE_NAME" \
     --arg commit "$TIER_B_LOCALBOX_COMMIT" \
     --arg keyVaultId "$TIER_B_KEY_VAULT_ID" \
-    --arg secretName "$secret_name" '
+    --arg secretName "$secret_name" \
+    --arg secretVersion "$secret_version" '
     {
       "$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
       contentVersion:"1.0.0.0",
@@ -416,7 +620,8 @@ tier_b_parameter_file() {
         azureLocalInstanceLocation:{value:$instanceRegion},
         vmSize:{value:$vmSize},
         adminUsername:{value:"cpadmin"},
-        adminPassword:{reference:{keyVault:{id:$keyVaultId},secretName:$secretName}},
+        adminPassword:{reference:{keyVault:{id:$keyVaultId},secretName:$secretName,
+          secretVersion:$secretVersion}},
         azureLocalProviderObjectId:{value:$providerId},
         platformVnetId:{value:$platformVnetId},
         resolverInboundIp:{value:$resolverIp},
@@ -450,28 +655,29 @@ tier_b_extension_code() {
 }
 
 tier_b_cleanup_targets() {
-  local run="$1" resources custom_id
+  local run="$1" layer="${2:-}" resources custom_id
   resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   custom_id="$(jq -r '
     .[] | select((.type | ascii_downcase) == "microsoft.extendedlocation/customlocations")
     | select((.name | ascii_downcase) == "jumpstart") | .id
   ' <<<"$resources" | head -n 1)"
-  jq -r --arg run "$run" --arg custom "$custom_id" --arg sql "sql-t${run#r}" --arg site_sql "sql-tb${run#r}" '
+  jq -r --arg run "$run" --arg layer "$layer" --arg custom "$custom_id" \
+    --arg sql "sql-t${run#r}" --arg site_sql "sql-tb${run#r}" '
     def layer_ok:
       ((((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"))
       or (((.tags // {}).layer == "tier-b-site")
-        and ((.type | ascii_downcase) == "microsoft.azurestackhci/galleryimages")
         and ((.tags // {}).run == $run)))
       and (((.tags // {}).run // $run) == $run);
     def on_custom: ($custom != "" and ((.extendedLocation.name // "") | ascii_downcase) == ($custom | ascii_downcase));
     def rank:
       (.type | ascii_downcase) as $type
-      | if $type == "microsoft.hybridcontainerservice/provisionedclusters"
-          or $type == "microsoft.hybridcontainerservice/provisionedclusters/agentpools" then 10
+      | if $type == "microsoft.hybridcontainerservice/provisionedclusters/agentpools" then 8
+        elif $type == "microsoft.hybridcontainerservice/provisionedclusters" then 10
         elif $type == "microsoft.kubernetes/connectedclusters" then 20
+        elif $type == "microsoft.hybridcompute/machines" then 25
         elif $type == "microsoft.azurestackhci/virtualmachines"
-          or $type == "microsoft.azurestackhci/virtualmachineinstances"
-          or $type == "microsoft.azurestackhci/networkinterfaces" then 30
+          or $type == "microsoft.azurestackhci/virtualmachineinstances" then 30
+        elif $type == "microsoft.azurestackhci/networkinterfaces" then 35
         elif $type == "microsoft.azurestackhci/galleryimages" then 40
         elif $type == "microsoft.azurestackhci/storagecontainers" then 45
         elif $type == "microsoft.azurestackhci/logicalnetworks" then 55
@@ -489,6 +695,8 @@ tier_b_cleanup_targets() {
     [
     .[] as $r
     | select($r | layer_ok)
+    | select($layer != "tier-b-site" or
+        ((($r.tags // {}).layer == $layer) and (($r.tags // {}).run == $run)))
     | select(
         (($r.tags // {}).run == $run)
         or (($r.type | ascii_downcase) == "microsoft.azurestackhci/clusters"

@@ -2,7 +2,7 @@
 # Usage: ./deploy.sh status
 # Lists the stacks, runs, running machines, hourly-charged gateways, unmanaged resources and soft-deleted resources of the test environment
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
 
 age_filter="$CP_JQ_TIME"' def age: (.systemData.createdAt // .properties.createdAtUtc // .properties.timestamp // .tags.createdAt // "") as $created | if $created == "" then "unknown" else (try ((now - ($created | cp_epoch)) / 3600 | floor | tostring) catch "unknown") end;'
 
@@ -115,6 +115,32 @@ main() {
   done
   [ "$pipeline_found" = false ] || unmanaged_rows+="pipeline identity (not managed by a stack)"$'\n'
   printf '%s' "$unmanaged_rows" | cp_table "Name" "Type"
+
+  cp_section "Unknown resource group role assignments"
+  local host_stack known_ids='[]' unknown_rows provider_id
+  local -a known_principals=()
+  while IFS= read -r host_stack; do
+    [ -n "$host_stack" ] || continue
+    TIER_B_STACK="$host_stack"
+    if tier_b_localbox_principals 2>/dev/null; then
+      known_principals+=("${TIER_B_PRINCIPALS[@]}")
+    fi
+    provider_id="$(az group show --name "$RG_SITE" --query tags.cpAzureLocalProviderObjectId \
+      -o tsv --only-show-errors 2>/dev/null || true)"
+    if [[ "$provider_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+      known_principals+=("${provider_id,,}")
+    fi
+  done < <(jq -r '.[] | select(.name | test("^cp-tierb-r[0-9a-f]{6}$")) | .name' <<<"$site_stacks")
+  # Live machines can outlast the host stack.
+  if tier_b_localbox_principals --skip-stack 2>/dev/null; then
+    known_principals+=("${TIER_B_PRINCIPALS[@]}")
+  fi
+  known_ids="$(printf '%s\n' "${known_principals[@]}" | jq -Rsc 'split("\n")')"
+  if unknown_rows="$(tier_b_unknown_role_rows "$known_ids" 2>/dev/null)"; then
+    printf '%s\n' "$unknown_rows" | cp_table "Assignment" "Action"
+  else
+    echo "Role assignments could not be read."
+  fi
 
   cp_section "Soft-deleted resources"
   local deleted_kv deleted_ai deleted_apim deleted_rows=""

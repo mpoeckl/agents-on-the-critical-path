@@ -414,6 +414,22 @@ tier_b_status_snapshot() {
     echo "Instance: unavailable"
     echo "Deployment steps: unavailable"
   fi
+  local settings_states
+  settings_states="$(jq -r '
+    (.properties.reportedProperties // .properties.ReportedProperties
+      // .properties.reported_properties // .properties // {}) as $reported |
+    ["Operation", "Validation", "Deployment"][] as $name
+    | (if $name == "Operation" then .properties // {}
+      elif $name == "Validation" then
+        ($reported.validationStatus // $reported.ValidationStatus // $reported.validation_status // {})
+      else
+        ($reported.deploymentStatus // $reported.DeploymentStatus // $reported.deployment_status // {})
+      end) as $status
+    | [$name, ($status.status // $status.provisioningState // "unavailable"
+        | if type == "string" and test("^[A-Za-z0-9._/-]{1,80}$") then . else "unknown" end)]
+    | @tsv
+  ' <<<"$settings_json")"
+  printf '%s\n' "$settings_states" | cp_table "Deployment settings" "Status"
 
   cp_section "Failed step details and witness storage"
   local detail_rows witness_rows write_rows storage_policy_rows
@@ -514,64 +530,69 @@ tier_b_status_snapshot() {
   return 0
 }
 
-tier_b_status_wait() {
-  local run="$1" limit="${CP_HOST_WAIT_SECONDS:-900}" stall="${CP_STALL_SECONDS:-1200}"
-  local interval="${CP_WAIT_INTERVAL:-60}" started=$SECONDS changed=$SECONDS
-  local remaining snapshot="" latest="" seen=$'\n' step last_step=none summary new elapsed delay
-  local baseline=false progressed=false
-  [[ "$limit" =~ ^[0-9]+$ && "$stall" =~ ^[0-9]+$ && "$interval" =~ ^[0-9]+$ ]] || {
-    echo "Invalid Tier B wait setting."
+tier_b_status_probe() {
+  local run="$1" summary fingerprint capture_status=0
+  TIER_B_STATUS_LATEST=""
+  if [ "${TIER_B_CAPTURE_PRINCIPALS:-false}" = true ]; then
+    TIER_B_STACK="$(tier_b_stack_name "$run")"
+    tier_b_save_localbox_principals || capture_status=$?
+    if [ "$capture_status" -eq 3 ]; then
+      printf '%s\n' "$TIER_B_STATUS_FINGERPRINT"
+      return 1
+    elif [ "$capture_status" -ne 0 ]; then
+      TIER_B_STATUS_LATEST=""
+      return 2
+    fi
+  fi
+  if ! TIER_B_STATUS_LATEST="$(bash "${BASH_SOURCE[0]}" "$run")"; then
+    TIER_B_STATUS_LATEST=""
+    printf '%s\n' "$TIER_B_STATUS_FINGERPRINT"
     return 1
-  }
-  while true; do
-    remaining=$((limit - (SECONDS - started)))
-    if (( remaining <= 0 )); then
-      if [ "$progressed" = true ]; then
-        echo "Tier B nested build deadline reached."
-        return 2
-      fi
-      echo "Tier B nested build deadline reached without observed progress."
-      [ -z "$latest" ] || printf '%s\n' "$latest"
-      return 1
-    fi
-    if snapshot="$(timeout "$remaining" bash "${BASH_SOURCE[0]}" "$run" 2>/dev/null)"; then
-      latest="$snapshot"
-      summary="$(tail -n 1 <<<"$snapshot")"
-      case "$summary" in
-        deployed) printf '%s\n' "$snapshot"; return 0 ;;
-        failed) printf '%s\n' "$snapshot"; return 1 ;;
-      esac
-      new=false
-      while IFS= read -r step; do
-        [ -n "$step" ] || continue
-        if [[ "$seen" != *$'\n'"$step"$'\n'* ]]; then
-          seen+="$step"$'\n'
-          last_step="$step"
-          new=true
-        fi
-      done < <(grep -E '^\[Build cluster - Step [0-9]+/[0-9]+\]$' <<<"$snapshot" || true)
-      if [ "$new" = true ]; then
-        changed=$SECONDS
-        [ "$baseline" = false ] || progressed=true
-        printf 'Nested build progress: %s\n' "$(grep -E '^\[Build cluster - Step [0-9]+/[0-9]+\]$' \
-          <<<"$snapshot" | tail -n 1)"
-      fi
-      baseline=true
-    fi
-    elapsed=$((SECONDS - changed))
-    if (( elapsed >= stall )); then
-      printf 'Tier B nested build stalled: last progress %s; no new step for %ss.\n' \
-        "$last_step" "$elapsed"
-      [ -z "$latest" ] || printf '%s\n' "$latest"
-      return 1
-    fi
-    remaining=$((limit - (SECONDS - started)))
-    (( remaining > 0 )) || continue
-    delay="$interval"
-    (( delay <= remaining )) || delay="$remaining"
-    (( delay <= stall - elapsed )) || delay=$((stall - elapsed))
-    cp_sleep "$delay"
-  done
+  fi
+  summary="$(tail -n 1 <<<"$TIER_B_STATUS_LATEST")"
+  case "$summary" in
+    deployed) return 0 ;;
+    failed) return 3 ;;
+  esac
+  fingerprint="$(awk '
+    /^## / { section = $0 }
+    /^\[Build cluster - Step [0-9]+\/[0-9]+\]$/ { print; next }
+    /^\| (Resource group|Host VM|localcluster-validate|localcluster-deploy|AzLHOST1|AzLHOST2|Resource bridge|Custom location) \|/ { print; next }
+    section == "## Azure Local instance" && /^\| (Operation|Validation|Deployment) \|/ { print }
+  ' <<<"$TIER_B_STATUS_LATEST")"
+  TIER_B_STATUS_FINGERPRINT="$fingerprint"
+  if awk -F '|' '
+    {
+      name = $2; state = $3
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", state)
+      name = tolower(name); state = tolower(state)
+      if ((name == "localcluster-deploy" ||
+          (NF == 4 && (name == "operation" || name == "validation" || name == "deployment"))) &&
+          state !~ /^(|unknown|unavailable|not-found|none|succeeded|success|failed|error|canceled|cancelled)$/)
+        active = 1
+    }
+    END { exit !active }
+  ' <<<"$fingerprint"; then
+    # shellcheck disable=SC2034
+    CP_WAIT_ACTIVE=true
+  fi
+  printf '%s\n' "$fingerprint"
+  return 1
+}
+
+tier_b_status_wait() {
+  local run="$1" status=0 TIER_B_STATUS_LATEST="" TIER_B_STATUS_FINGERPRINT=""
+  if [ "${TIER_B_CAPTURE_PRINCIPALS:-false}" = true ]; then
+    cp_init
+  fi
+  CP_WAIT_PRESERVE_STATUS=3 cp_wait_progress "Tier B nested build" \
+    "${CP_HOST_STALL_SECONDS:-3600}" tier_b_status_probe "$run" || status=$?
+  [ -z "$TIER_B_STATUS_LATEST" ] || printf '%s\n' "$TIER_B_STATUS_LATEST"
+  case "$status" in
+    0|4|75) return "$status" ;;
+    *) return 1 ;;
+  esac
 }
 
 main() {
