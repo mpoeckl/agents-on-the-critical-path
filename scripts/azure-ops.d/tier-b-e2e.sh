@@ -86,10 +86,105 @@ grant_partner_secret_access() {
   for secret in partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls; do
     assignment="$(az role assignment create --assignee-object-id "$BUILD_IDENTITY" \
       --assignee-principal-type ServicePrincipal --role "Key Vault Secrets User" \
+      --description "Tier B e2e run ${CP_RUN_ID}" \
       --scope "${KEY_VAULT_ID}/secrets/${secret}" -o json --only-show-errors)" || return 1
     assignment="$(jq -er '.id | strings | select(length > 0)' <<<"$assignment")" || return 1
     ROLE_ASSIGNMENT_IDS+=("$assignment")
   done
+}
+
+tier_b_e2e_remove_stale_run_commands() {
+  local subscription api name url response
+  subscription="$(az account show --query id -o tsv --only-show-errors)" || return 1
+  api="$(tier_b_site_bom_version 'Azure Arc Run Command API')" || return 1
+  for name in "ingress-probe-${CP_RUN_ID}" "sql-config-${CP_RUN_ID}"; do
+    url="https://management.azure.com/subscriptions/${subscription}/resourceGroups/${RG_SITE}/providers/Microsoft.HybridCompute/machines/sql-tb${CP_RUN_ID#r}/runCommands/${name}?api-version=${api}"
+    if ! response="$(az rest --method delete --url "$url" --only-show-errors \
+      --output none 2>&1)"; then
+      cp_is_not_found "$response" || {
+        printf 'Could not remove stale run command %s.\n' "$name"
+        return 1
+      }
+    fi
+  done
+}
+
+tier_b_e2e_remove_stale_secret_assignments() {
+  local secret scope assignments item description id
+  for secret in partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls; do
+    scope="${KEY_VAULT_ID}/secrets/${secret}"
+    assignments="$(az role assignment list --scope "$scope" --all -o json \
+      --only-show-errors 2>/dev/null)" || {
+      echo "Could not list stale Key Vault role assignments."
+      return 1
+    }
+    jq -e 'type == "array"' <<<"$assignments" >/dev/null || return 1
+    while IFS= read -r item; do
+      description="$(jq -r '.description // .properties.description // ""' <<<"$item")"
+      id="$(jq -r '.id // ""' <<<"$item")"
+      if [ "$description" = "Tier B e2e run ${CP_RUN_ID}" ]; then
+        [ -n "$id" ] || return 1
+        az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1 || {
+          echo "Could not remove a stale Key Vault role assignment."
+          return 1
+        }
+      elif [ -z "$description" ] && [ "$(jq -r '.principalId // .properties.principalId // ""' \
+        <<<"$item")" = "$BUILD_IDENTITY" ]; then
+        printf 'Unlabelled Key Vault role assignment %s: review manually.\n' \
+          "$(jq -r '.name // "unknown"' <<<"$item" | sed -E 's/[^A-Za-z0-9._-]/?/g')"
+      fi
+    done < <(jq -c --arg id "${BUILD_IDENTITY,,}" '
+      .[] | select((.principalId // .properties.principalId // "" | ascii_downcase) == $id)
+    ' <<<"$assignments")
+  done
+}
+
+tier_b_e2e_reconcile_previous_attempt() {
+  local parameters previous_run power
+  parameters="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query parameters -o json --only-show-errors 2>/dev/null)" || {
+    echo "Could not inspect the Tier B site test run."
+    return 1
+  }
+  previous_run="$(jq -er '
+    .extraNamespaceVariables.value["tier-a-tests"].SITE_TEST_RUN // ""
+    | select(type == "string")
+  ' <<<"$parameters")" || return 1
+  if [ -n "$previous_run" ] && [ "$previous_run" != "$RUN_ID" ]; then
+    [[ "$previous_run" =~ ^t[0-9a-f]{6}$ ]] || {
+      echo "The previous Tier B test run identifier is invalid."
+      return 1
+    }
+    TIER_B_SITE_PROXY_PID=""
+    tier_b_site_renew_proxy "$TEMP_DIR/kubeconfig" "$TEMP_DIR/proxy.log" || {
+      echo "The Tier B cluster-connect proxy did not become ready."
+      return 1
+    }
+    local parameters_file="$TEMP_DIR/reconcile-site-parameters.json"
+    tier_b_site_set_extra_namespace_variables '{}' "$parameters_file" "$SCRIPT_ROOT" \
+      "$KEY_VAULT_ID" || return 1
+    cp_wait "Tier B Flux configurations to settle" 600 tier_b_site_flux_settled || return 1
+    run_tool tier_a_e2e.sh remove "$previous_run" >/dev/null || {
+      echo "Could not remove the previous Tier B end-to-end jobs."
+      return 1
+    }
+    run_tool sample_commit.sh remove "$previous_run" >/dev/null || {
+      echo "Could not remove the previous Tier B committer resources."
+      return 1
+    }
+  fi
+  tier_b_e2e_remove_stale_run_commands || return 1
+  tier_b_e2e_remove_stale_secret_assignments || return 1
+  power="$(az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$BUILD_MACHINE_NAME" \
+    --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
+    -o tsv --only-show-errors 2>/dev/null)" || return 1
+  if [ "$power" = PowerState/running ]; then
+    az vm deallocate --resource-group "$RG_PLATFORM" --name "$BUILD_MACHINE_NAME" \
+      --only-show-errors >/dev/null 2>&1 || return 1
+  elif [ "$power" != PowerState/deallocated ]; then
+    echo "The platform build machine has an unexpected power state."
+    return 1
+  fi
 }
 
 build_machine_running() {
@@ -487,10 +582,6 @@ main() {
     echo "The Tier B cluster must be connected."
     return 1
   }
-  tier_b_site_flux_settled || {
-    echo "Every Tier B Flux configuration must be Compliant."
-    return 1
-  }
   KEY_VAULT_ID="$(cp_stack_output cp-platform "$RG_PLATFORM" keyVaultId | jq -er 'strings')" ||
     return 1
   BUILD_MACHINE_NAME="$(cp_stack_output cp-platform "$RG_PLATFORM" buildMachineName |
@@ -498,20 +589,25 @@ main() {
   BUILD_IDENTITY="$(cp_stack_output cp-platform "$RG_PLATFORM" buildIdentityPrincipalId |
     jq -er 'strings')" || return 1
   [[ "$BUILD_IDENTITY" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
-  registry_data="$(cp_stack_output cp-platform "$RG_PLATFORM" registryDataHost |
-    jq -er 'strings')" || return 1
   cp_partner_directory || return 1
   PARTITION="${CP_PARTNER_PARTITIONS[0]}"
   APPLICATION="${CP_PARTNER_APPLICATIONS[0]}"
   [[ -n "$PARTITION" && "$APPLICATION" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
-  GATEWAY="$(cp_stack_output cp-cloud "$RG_CLOUD" partnerGatewayHost | jq -er 'strings')" ||
-    return 1
-
-  TIER_B_SITE_PROXY_PID=""
-  tier_b_site_renew_proxy "$TEMP_DIR/kubeconfig" "$TEMP_DIR/proxy.log" || {
-    echo "The Tier B cluster-connect proxy did not become ready."
+  tier_b_e2e_reconcile_previous_attempt || return 1
+  tier_b_site_flux_settled || {
+    echo "Every Tier B Flux configuration must be Compliant."
     return 1
   }
+  registry_data="$(cp_stack_output cp-platform "$RG_PLATFORM" registryDataHost |
+    jq -er 'strings')" || return 1
+  GATEWAY="$(cp_stack_output cp-cloud "$RG_CLOUD" partnerGatewayHost | jq -er 'strings')" ||
+    return 1
+  if [ -z "$TIER_B_SITE_PROXY_PID" ]; then
+    tier_b_site_renew_proxy "$TEMP_DIR/kubeconfig" "$TEMP_DIR/proxy.log" || {
+      echo "The Tier B cluster-connect proxy did not become ready."
+      return 1
+    }
+  fi
 
   TIER_B_SITE_CONFIGURATION_STARTED=true
   parameters="$TEMP_DIR/site-parameters.json"

@@ -324,6 +324,7 @@ main() {
     fi
     if [ "$site_state" = succeeded ] && [ "$configured" = true ] &&
       [ "$releases_suspended" = false ] && tier_b_site_release_deployed; then
+      tier_b_site_reset_test_namespace_variables || return 1
       TIER_B_SITE_FAILED_STEP="wait for all Flux configurations"
       remaining="$(cp_remaining)"
       if (( remaining <= 1 )); then

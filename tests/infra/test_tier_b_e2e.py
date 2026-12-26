@@ -51,6 +51,8 @@ def emit(value):
 
 if args[:2] == ["account", "show"]:
     emit("subscription")
+elif args[:3] == ["role", "assignment", "list"]:
+    emit([])
 elif args[:3] == ["stack", "group", "show"]:
     name, query = option("--name"), option("--query")
     if query == "provisioningState":
@@ -153,13 +155,19 @@ def _full_environment(
     fail_flow: bool = False,
     stall_flow: bool = False,
     fail_test_configuration: str = "",
+    previous_test_run: str = "",
+    build_running: bool = False,
     submission_failures: int = 0,
     sleep_advance: int = 600,
 ) -> tuple[dict[str, str], Path]:
     fakebin = Path(environment["PATH"].split(":")[0])
     state_file = tmp_path / "e2e-state.json"
     state_file.write_text(
-        '{"updates":[],"assignments":[],"build_running":false,"proxy_stopped":false,'
+        '{"updates":[],"assignments":[],"build_running":'
+        + json.dumps(build_running)
+        + ',"previous_test_run":"'
+        + previous_test_run
+        + '","proxy_stopped":false,'
         '"e2e_created":false,"cleanup_created":false,"cleanup_logs":false,'
         '"test_run":"","submission_attempts":0,"events":[]}',
         encoding="utf-8",
@@ -277,6 +285,11 @@ elif "get cronjob sample-commit" in " ".join(args):
     ]}}}}}})
 elif "get jobs" in " ".join(args):
     emit({"items":[]})
+elif "delete" in args and "job" in args:
+    previous_jobs = [item for item in args if item.startswith("tier-a-e2e-t")]
+    if previous_jobs:
+        state["events"].append("removed:" + previous_jobs[0])
+        save()
 elif "get job tier-a-e2e-" in " ".join(args) and "-close" in " ".join(args):
     if not state["cleanup_created"]:
         raise SystemExit(1)
@@ -424,6 +437,8 @@ def emit(value):
 
 if args[:2] == ["account", "show"]:
     emit("subscription")
+elif args[:3] == ["role", "assignment", "list"]:
+    emit(json.loads(os.environ.get("STALE_ROLE_ASSIGNMENTS", "[]")))
 elif args[:3] == ["stack", "group", "show"]:
     query = option("--query")
     if query == "provisioningState": emit("Succeeded")
@@ -434,7 +449,11 @@ elif args[:3] == ["stack", "group", "show"]:
     elif query == "parameters.configureCluster.value": emit("true")
     elif query == "parameters.releasesSuspended.value": emit("false")
     elif query == "parameters":
-        emit({"extraNamespaceVariables":{"value":{}},
+        variables = (
+            {"tier-a-tests": {"SITE_TEST_RUN": state["previous_test_run"]}}
+            if state["previous_test_run"] else {}
+        )
+        emit({"extraNamespaceVariables":{"value":variables},
               "sqlAdminPassword":{"value":None},
               "releasesSuspended":{"value":False}})
     elif query and query.startswith("outputs."):
@@ -477,6 +496,9 @@ elif args[:3] == ["stack", "group", "create"]:
     parameters = json.loads(Path(filename).read_text())["parameters"]
     if not parameters["extraNamespaceVariables"]["value"]:
         state["events"].append("release-removal")
+    state["previous_test_run"] = parameters["extraNamespaceVariables"]["value"].get(
+        "tier-a-tests", {}
+    ).get("SITE_TEST_RUN", "")
     state["updates"].append({
         "variables":parameters["extraNamespaceVariables"]["value"],
         "password":parameters["sqlAdminPassword"]
@@ -629,6 +651,7 @@ else:
             "FAIL_TEST_CONFIGURATION": fail_test_configuration,
             "SUBMISSION_FAILURES": str(submission_failures),
             "BASH_ENV": str(bash_env),
+            "STALE_ROLE_ASSIGNMENTS": "[]",
         },
         state_file,
     )
@@ -761,6 +784,62 @@ def test_success_prints_content_free_step_table(
     assert any("tier-a-user-token-keys" in command and "delete" in command for command in commands)
     assert "PRIVATE KEY" not in result.stdout
     assert "sample-report" not in result.stdout
+
+
+def test_e2e_reconciles_previous_test_run_before_flux_gate(
+    environment: dict[str, str], tmp_path: Path
+) -> None:
+    configured, state_file = _full_environment(
+        environment, tmp_path, previous_test_run="t123abc", build_running=True
+    )
+    configured["STALE_ROLE_ASSIGNMENTS"] = json.dumps(
+        [
+            {
+                "id": "/roleAssignments/owned",
+                "name": "owned",
+                "principalId": "11111111-2222-4333-8444-555555555555",
+                "description": "Tier B e2e run r1a2b3c",
+            },
+            {
+                "id": "/roleAssignments/unlabelled",
+                "name": "unlabelled",
+                "principalId": "11111111-2222-4333-8444-555555555555",
+            },
+        ]
+    )
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["updates"][0]["variables"] == {}
+    assert state["updates"][1]["variables"]["tier-a-tests"]["SITE_TEST_RUN"] == state["test_run"]
+    assert state["previous_test_run"] == state["test_run"]
+    assert "Unlabelled Key Vault role assignment unlabelled: review manually." in result.stdout
+    assert "removed:tier-a-e2e-t123abc" in state["events"]
+    calls = [json.loads(line) for line in Path(configured["AZ_LOG"]).read_text().splitlines()]
+    creates = [i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]]
+    flux = [
+        i for i, call in enumerate(calls) if call[:3] == ["k8s-configuration", "flux", "list"]
+    ]
+    removed_previous_jobs = next(
+        i for i, call in enumerate(calls)
+        if "delete" in call and "tier-a-e2e-t123abc" in " ".join(call)
+    )
+    assert creates[0] < flux[0] < removed_previous_jobs < creates[1]
+    assert any(
+        call[:3] == ["rest", "--method", "delete"]
+        and "ingress-probe-r1a2b3c" in call[call.index("--url") + 1]
+        for call in calls
+    )
+    assert any(call[:3] == ["role", "assignment", "delete"] and "/owned" in call for call in calls)
+    assert any(call[:2] == ["vm", "deallocate"] for call in calls)
 
 
 def test_ingress_failure_is_reported_before_flow(

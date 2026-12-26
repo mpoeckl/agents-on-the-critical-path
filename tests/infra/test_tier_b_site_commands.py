@@ -119,6 +119,7 @@ def _full_site_environment(
     site_state: str = "absent",
     configured: bool = False,
     suspended: bool = True,
+    extra_namespace_variables: dict[str, object] | None = None,
 ) -> dict[str, str]:
     fakebin = tmp_path / "bin"
     fakebin.mkdir()
@@ -139,6 +140,7 @@ def _full_site_environment(
                 "run_command_deleted": False,
                 "stages": [],
                 "key_vault_values": [],
+                "extra_namespace_variables": extra_namespace_variables or {},
             }
         ),
         encoding="utf-8",
@@ -213,6 +215,11 @@ elif args[:3] == ["stack", "group", "show"]:
         if release_read == "unreadable":
             raise SystemExit(4)
         output({} if release_read == "empty" else state["release"])
+    elif query == "parameters":
+        output({
+            "extraNamespaceVariables": {"value": state["extra_namespace_variables"]},
+            "sqlAdminPassword": {"value": None},
+        })
     elif query == "tags.generation":
         output("generation-1")
     elif query == "parameters.configureCluster.value":
@@ -343,6 +350,7 @@ elif args[:3] == ["stack", "group", "create"]:
     state["configured"] = parameters["parameters"]["configureCluster"]["value"]
     state["suspended"] = parameters["parameters"]["releasesSuspended"]["value"]
     state["release"] = parameters["parameters"]["release"]["value"]
+    state["extra_namespace_variables"] = parameters["parameters"]["extraNamespaceVariables"]["value"]
     state["stages"].append({
         "configureCluster": state["configured"],
         "releasesSuspended": state["suspended"],
@@ -533,6 +541,7 @@ parameters = {
         "releasesSuspended": {"value": os.environ["CP_RELEASES_SUSPENDED"] == "true"},
         "oidcIssuerUrl": {"value": os.environ["CP_OIDC_ISSUER_URL"]},
         "release": {"value": json.loads(os.environ["CP_RELEASE_JSON"])},
+        "extraNamespaceVariables": {"value": {}},
     }
 }
 print(json.dumps({"parametersJson": json.dumps(parameters)}))
@@ -1473,6 +1482,33 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
     assert "false" in status.stdout
     for configuration in ("platform", "local-data", "model-serving"):
         assert configuration in status.stdout
+
+
+def test_tier_b_site_up_fast_path_resets_test_namespace_variables(tmp_path: Path) -> None:
+    env = _full_site_environment(
+        tmp_path,
+        site_state="Succeeded",
+        configured=True,
+        suspended=False,
+        extra_namespace_variables={"tier-a-tests": {"SITE_TEST_RUN": "t123abc"}},
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert state["extra_namespace_variables"] == {}
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    create_index = next(i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "create"])
+    flux_index = next(
+        i for i, call in enumerate(calls) if call[:3] == ["k8s-configuration", "flux", "list"]
+    )
+    assert create_index < flux_index
 
 
 def test_resumed_releases_only_wait_for_flux_compliance(tmp_path: Path) -> None:

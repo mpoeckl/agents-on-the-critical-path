@@ -2394,6 +2394,7 @@ tier_b_site_set_extra_namespace_variables() {
     | .sqlAdminPassword = {
         reference: {keyVault: {id: $vault}, secretName: $secret}
       }
+
     | {parameters: .}
   ' <<<"$current" >"$parameters" || return 1
   chmod 600 "$parameters"
@@ -2404,4 +2405,25 @@ tier_b_site_set_extra_namespace_variables() {
     cp_wait "Tier B test Flux configuration" "$remaining" tier_b_site_stack_finished || return 1
     tier_b_site_stack_succeeded || return 1
   fi
+}
+
+tier_b_site_reset_test_namespace_variables() {
+  local parameters current parameters_file root
+  parameters="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query parameters -o json --only-show-errors 2>/dev/null)" || return 1
+  current="$(jq -cer '
+    .extraNamespaceVariables.value // {}
+    | select(type == "object")
+    | tojson
+  ' <<<"$parameters")" || {
+    echo "Could not verify Tier B test namespace variables."
+    return 1
+  }
+  [ "$current" = '{}' ] && return 0
+  parameters_file="$TIER_B_SITE_TEMP_DIR/reset-test-namespace-variables.json"
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 1
+  tier_b_site_set_extra_namespace_variables '{}' "$parameters_file" "$root" \
+    "$TIER_B_KEY_VAULT_ID" || return 1
+  tier_b_site_wait_progress "Tier B Flux configurations to settle" \
+    tier_b_site_flux_settled tier_b_site_flux_progress all
 }
