@@ -172,7 +172,7 @@ site_node_name() {
 site_install_extensions() {
   cp_az_extension connectedk8s "${CP_CONNECTEDK8S_EXTENSION_VERSION:-1.11.6}" &&
     cp_az_extension k8s-configuration "${CP_K8S_CONFIGURATION_EXTENSION_VERSION:-2.3.0}" &&
-    cp_az_extension k8s-extension 1.9.5
+    cp_az_extension k8s-extension "${CP_K8S_EXTENSION_VERSION:-1.9.5}"
 }
 
 site_required_output() {

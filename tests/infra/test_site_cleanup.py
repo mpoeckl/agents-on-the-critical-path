@@ -25,8 +25,10 @@ def run_shell(
 
 
 @pytest.mark.parametrize("fail_extension", [False, True])
+@pytest.mark.parametrize("extension_version", ["", "1.9.4"])
 def test_site_install_extensions_pins_k8s_extension_and_propagates_failure(
     fail_extension: bool,
+    extension_version: str,
 ) -> None:
     result = run_shell(
         r"""
@@ -37,10 +39,13 @@ cp_az_extension() {
 }
 site_install_extensions
 """,
-        {"FAIL_EXTENSION": "1" if fail_extension else "0"},
+        {
+            "FAIL_EXTENSION": "1" if fail_extension else "0",
+            "CP_K8S_EXTENSION_VERSION": extension_version,
+        },
     )
     assert result.returncode == (7 if fail_extension else 0)
-    assert result.stdout.splitlines()[-1] == "k8s-extension 1.9.5"
+    assert result.stdout.splitlines()[-1] == f"k8s-extension {extension_version or '1.9.5'}"
 
 
 @pytest.mark.parametrize("failure", ["", "flux", "extension"])
