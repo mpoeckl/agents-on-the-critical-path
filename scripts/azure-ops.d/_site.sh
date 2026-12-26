@@ -11,6 +11,33 @@ SITE_CUSTOM_DATA=""
 SITE_CREDENTIALS=""
 CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
 
+site_wait_transient_error() {
+  local error="$1"
+  grep -Eiq 'AuthorizationFailed|Forbidden|Invalid(Input|Template|ResourceType)|BadRequest|QuotaExceeded|NotFound' <<<"$error" && return 1
+  grep -Eiq 'HCRP409' <<<"$error" && return 0
+  if grep -Eiq 'Conflict|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+409([^0-9]|$)' <<<"$error"; then
+    grep -Eiq 'OperationInProgress|(^|:[[:space:]]*|another[[:space:]]+|an?[[:space:]]+|the[[:space:]]+)operation([[:space:]]+(on|for)[[:space:]]+(this|the|same)[[:space:]]+resource)?[[:space:]]+(is[[:space:]]+)?((already|currently)[[:space:]]+)?in[[:space:]]+progress' <<<"$error"
+    return
+  fi
+  grep -Eiq 'TooManyRequests|Throttl(ed|ing)|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+429([^0-9]|$)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+5[0-9]{2}([^0-9]|$)|OperationInProgress|connection (reset|aborted)|ConnectionResetError|remote end closed connection' <<<"$error"
+}
+
+# Shared progress waits resolve this predicate in the Tier A command's shell.
+cp_wait_transient_error() {
+  site_wait_transient_error "$1"
+}
+
+site_wait_error_message() {
+  local message
+  message="$(cp_wait_error_message "$1")"
+  if [[ "$message" == *"(Conflict)"* ]] &&
+    site_wait_transient_error "$1" && ! site_wait_transient_error "$message"; then
+    printf 'ERROR: (Conflict) OperationInProgress\n'
+  else
+    printf '%s\n' "$message"
+  fi
+}
+
 site_profile_valid() {
   case "${1:-}" in
     lean|gpu|fidelity) return 0 ;;
@@ -644,7 +671,7 @@ site_cluster_connected() {
     echo "Arc connectivity: not-found"
     return 1
   else
-    cp_wait_error_message "$state" >&2
+    site_wait_error_message "$state" >&2
     return 2
   fi
   printf 'Arc connectivity: %s\n' "$state"
@@ -786,7 +813,7 @@ site_node_power_states() {
     elif cp_is_not_found "$response"; then
       state=not-found
     else
-      cp_wait_error_message "$response" >&2
+      site_wait_error_message "$response" >&2
       return 2
     fi
     printf '%s\t%s\n' "$vm" "$state"
@@ -928,7 +955,7 @@ site_flux_deletion_probe() {
     if cp_is_not_found "$response" && ! cp_is_resource_group_not_found "$response"; then
       return 0
     fi
-    cp_wait_error_message "$response" >&2
+    site_wait_error_message "$response" >&2
     return 2
   fi
   state="$(jq -er 'if type == "object" then
@@ -1015,7 +1042,9 @@ site_remove_cluster() {
         continue
       fi
       status=1
-      if cp_wait_transient_error "$output"; then
+      if site_wait_transient_error "$output" ||
+        { ! grep -Eiq 'AuthorizationFailed|Forbidden|Invalid(Input|Template|ResourceType)|BadRequest|QuotaExceeded|NotFound' <<<"$output" &&
+          grep -Eiq 'Conflict|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+409([^0-9]|$)' <<<"$output"; }; then
         CP_SITE_FLUX_STATE=""
         status=0
         site_flux_deletion_probe "$name" >/dev/null 2>&1 || status=$?

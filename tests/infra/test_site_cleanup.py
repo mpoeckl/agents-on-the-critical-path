@@ -24,6 +24,76 @@ def run_shell(
     )
 
 
+@pytest.mark.parametrize(
+    ("error", "retry"),
+    [
+        ("ERROR: (Conflict) Resource already exists", False),
+        ("ERROR: (Conflict) No operation is in progress", False),
+        ("ERROR: (Conflict) OperationInProgress", True),
+        ("ERROR: (HCRP409) Resource already exists", True),
+        ("ERROR: (Forbidden) HCRP409 OperationInProgress", False),
+        ("ERROR: (ResourceNotFound) OperationInProgress", False),
+        ("ERROR: HTTP 429 throttled", True),
+    ],
+)
+def test_site_wait_classifies_transient_conflicts(error: str, retry: bool) -> None:
+    result = run_shell(
+        r"""
+source "$1"
+calls=0
+probe() {
+  calls=$((calls + 1))
+  if (( calls == 1 )); then echo "$ERROR" >&2; return 2; fi
+  if (( calls == 2 )); then CP_WAIT_ACTIVE=true; echo running; return 1; fi
+  return 0
+}
+cp_sleep() { SECONDS=$((SECONDS + 2)); }
+cp_wait_progress "site operation" 1 probe
+""",
+        {"ERROR": error, "CP_PROGRESS_SECONDS": "1"},
+    )
+    assert result.returncode == (0 if retry else 1), result.stdout + result.stderr
+    if retry:
+        assert "operation running" in result.stdout
+        assert result.stderr == ""
+    else:
+        assert result.stderr.count("probe failed") == 1
+        assert "stalled" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("message", "retry"),
+    [
+        ("ERROR: (Conflict) attempt 4\nERROR: OperationInProgress private", True),
+        ("ERROR: (Conflict) attempt 4\nERROR: Resource already exists", False),
+        ("ERROR: (Conflict) attempt 4\nERROR: Forbidden OperationInProgress", False),
+    ],
+)
+def test_flux_probe_preserves_retry_classification(
+    tmp_path: Path, message: str, retry: bool
+) -> None:
+    result = run_shell(
+        r"""
+source "$1"
+CP_RUN_ID=r1a2b3c
+RG_SITE=rg
+az() {
+  if [ ! -f "$SEEN" ]; then
+    : > "$SEEN"; printf '%s\n' "$MESSAGE" >&2; return 1
+  fi
+  echo 'ERROR: (ResourceNotFound) absent' >&2
+  return 1
+}
+cp_wait_progress "Flux deletion" 5 site_flux_deletion_probe platform
+""",
+        {"MESSAGE": message, "SEEN": str(tmp_path / "seen")},
+    )
+    assert result.returncode == (0 if retry else 1), result.stdout + result.stderr
+    assert "private" not in result.stdout + result.stderr
+    if not retry:
+        assert result.stderr.count("probe failed") == 1
+
+
 @pytest.mark.parametrize("fail_extension", [False, True])
 @pytest.mark.parametrize("extension_version", ["", "1.9.4"])
 def test_site_install_extensions_pins_k8s_extension_and_propagates_failure(
@@ -130,6 +200,8 @@ site_remove_cluster
         ("running", 0, True, True),
         ("resume", 0, False, True),
         ("race", 0, True, True),
+        ("race-permanent", 1, True, True),
+        ("race-forbidden", 1, True, True),
         ("race-75", 75, True, False),
         ("transient", 0, True, True),
         ("race-missing", 0, True, True),
@@ -182,7 +254,9 @@ az() {
         delete-error) echo 'ERROR: (Forbidden) denied' >&2; return 1 ;;
         delete-invalid) echo 'ERROR: (InvalidInput) invalid' >&2; return 1 ;;
         delete-group-missing) echo 'ERROR: (ResourceGroupNotFound) not found' >&2; return 1 ;;
-        race|race-75|race-missing) echo 'ERROR: (Conflict) already deleting' >&2; return 1 ;;
+        race|race-75|race-missing|race-permanent)
+          echo 'ERROR: (Conflict) already deleting' >&2; return 1 ;;
+        race-forbidden) echo 'ERROR: (Forbidden) Conflict' >&2; return 1 ;;
         transient) echo 'ERROR: (ServiceUnavailable) unavailable' >&2; return 1 ;;
         missing) echo 'ERROR: (ResourceNotFound) not found' >&2; return 1 ;;
       esac ;;
@@ -194,7 +268,7 @@ az() {
         race-missing) echo 'ERROR: (ResourceNotFound) not found' >&2; return 1 ;;
         show-failed) echo '{"properties":{"provisioningState":"Failed"}}'; return ;;
         show-invalid) echo '[]'; return ;;
-        stalled|delete-error) echo '{"provisioningState":"Succeeded"}'; return ;;
+        stalled|delete-error|race-permanent) echo '{"provisioningState":"Succeeded"}'; return ;;
       esac
       count=0
       [ ! -f "$STATE_DIR/show-count" ] || count="$(cat "$STATE_DIR/show-count")"
@@ -243,6 +317,12 @@ site_remove_cluster
         assert "ResourceGroupNotFound" in result.stderr
     if scenario == "delete-invalid":
         assert "InvalidInput" in result.stderr
+    if scenario == "race-permanent":
+        assert "Could not remove site Flux configuration platform" in result.stderr
+        assert sum(line.startswith("k8s-configuration flux show") for line in lines) == 1
+    if scenario == "race-forbidden":
+        assert "Forbidden" in result.stderr
+        assert not any(line.startswith("k8s-configuration flux show") for line in lines)
     if scenario == "stalled":
         assert "stalled" in result.stderr
 
