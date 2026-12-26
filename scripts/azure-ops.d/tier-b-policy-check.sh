@@ -63,7 +63,7 @@ policy_assignment_lease_status() {
 }
 
 policy_assignment_leases() {
-  local assignments item status name lease_run url failed=0 page_json next_link
+  local assignments item status name lease_run url failed=0 page_json next_link current error code
   local collection_url seen_pages=$'\n' page_count=0 completed=false
   collection_url="https://management.azure.com${POLICY_SCOPE}/providers/Microsoft.Authorization/policyAssignments?api-version=2023-04-01"
   assignments='[]'
@@ -108,31 +108,47 @@ policy_assignment_leases() {
     [ "$status" = unattributed ] && continue
     name="$(jq -r '.name // ""' <<<"$item")"
     lease_run="$(jq -r '.properties.metadata["cp-run"] // ""' <<<"$item")"
-    case "$status" in
-      live)
+    if [ "$status" = invalid ]; then
+      printf 'Policy assignment for run %s has an invalid lease; skipping.\n' \
+        "${lease_run//[^A-Za-z0-9._-]/?}"
+      failed=1
+      continue
+    fi
+    if ! [[ "$name" =~ ^cp-policy-${lease_run}-[0-9a-f]{6}$ ]] ||
+      [ "$(jq -r '.id // ""' <<<"$item")" != \
+        "${POLICY_SCOPE}/providers/Microsoft.Authorization/policyAssignments/${name}" ]; then
+      printf 'Policy assignment for run %s has invalid resource metadata; skipping.\n' "$lease_run"
+      failed=1
+      continue
+    fi
+    if [ "$status" = live ] && [ "$lease_run" != "$CP_RUN_ID" ]; then
         printf 'Policy assignment for run %s has a live lease; skipping.\n' "$lease_run"
         failed=1
-        ;;
-      invalid)
-        printf 'Policy assignment for run %s has an invalid lease; skipping.\n' \
-          "${lease_run//[^A-Za-z0-9._-]/?}"
-        failed=1
-        ;;
-      expired)
-        if ! [[ "$name" =~ ^[A-Za-z0-9._-]{1,128}$ ]] ||
-          ! [[ "$name" =~ ^cp-policy-${lease_run}-[0-9a-f]{6}$ ]] ||
-          [ "$(jq -r '.id // ""' <<<"$item")" != \
-            "${POLICY_SCOPE}/providers/Microsoft.Authorization/policyAssignments/${name}" ]; then
-          printf 'Expired policy assignment for run %s has invalid resource metadata; skipping.\n' \
-            "$lease_run"
-          failed=1
-          continue
-        fi
-        printf 'Expired policy assignment lease for run %s cannot be safely reclaimed; skipping.\n' \
-          "$lease_run"
-        failed=1
-        ;;
-    esac
+        continue
+    fi
+    url="https://management.azure.com${POLICY_SCOPE}/providers/Microsoft.Authorization/policyAssignments/${name}?api-version=2023-04-01"
+    if ! current="$(az rest --method get --url "$url" --only-show-errors -o json 2>&1)"; then
+      if cp_is_not_found "$current"; then continue; fi
+      echo "Policy assignment ownership could not be checked; skipping."
+      failed=1
+      continue
+    fi
+    if ! jq -e --argjson original "$item" '
+      .id == $original.id and .name == $original.name and
+      .properties.metadata == $original.properties.metadata and
+      .properties.displayName == $original.properties.displayName and
+      .properties.policyDefinitionId == $original.properties.policyDefinitionId
+    ' <<<"$current" >/dev/null 2>&1; then
+      echo "Policy assignment ownership changed; it was not removed."
+      failed=1
+      continue
+    fi
+    if ! error="$(az rest --method delete --url "$url" --only-show-errors 2>&1)"; then
+      if cp_is_not_found "$error"; then continue; fi
+      code="$(policy_error_code <(printf '%s\n' "$error"))"
+      printf 'Policy assignment removal failed: %s.\n' "$code"
+      failed=1
+    fi
   done < <(jq -c '.[]' <<<"$assignments")
   [ "$failed" -eq 0 ]
 }

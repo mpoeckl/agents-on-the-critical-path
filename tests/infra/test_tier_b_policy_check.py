@@ -103,6 +103,8 @@ elif args[:2] == ["rest", "--method"]:
         if found is None:
             print("ERROR: (ResourceNotFound) " + os.environ["CANARY"], file=sys.stderr)
             raise SystemExit(1)
+        if mode == "lease-changed" and found["name"].startswith("cp-policy-r9a8b7c-"):
+            found["properties"]["metadata"]["cp-lease-until"] = "2099-01-01T00:00:00Z"
         print(json.dumps(found))
     elif (method in ("put", "delete") and
           "/providers/Microsoft.Authorization/policyAssignments/" in url):
@@ -127,7 +129,7 @@ elif args[:2] == ["rest", "--method"]:
                 "id":scope + "/providers/Microsoft.Authorization/policyAssignments/" + name,
                 "name":name,"scope":scope,
                 "properties":body["properties"]}))
-        elif mode == "delete-fails":
+        elif mode in ("delete-fails", "lease-delete-fails"):
             print('ERROR: {"error":{"code":"AuthorizationFailed","message":"' +
                 os.environ["CANARY"] + '"}}', file=sys.stderr)
             raise SystemExit(1)
@@ -266,6 +268,9 @@ else:
     if mode in (
         "lease-expired",
         "lease-live",
+        "lease-same-run",
+        "lease-delete-fails",
+        "lease-changed",
         "lease-invalid",
         "lease-pagination-invalid",
         "lease-foreign",
@@ -275,7 +280,11 @@ else:
             if mode == "lease-invalid"
             else (
                 datetime.now(UTC)
-                + (timedelta(minutes=10) if mode == "lease-live" else -timedelta(minutes=10))
+                + (
+                    timedelta(minutes=10)
+                    if mode in ("lease-live", "lease-same-run")
+                    else -timedelta(minutes=10)
+                )
             )
             .replace(microsecond=0)
             .strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -296,12 +305,12 @@ else:
                 }
             ]
         else:
+            lease_run = RUN if mode == "lease-same-run" else "r9a8b7c"
+            name = f"cp-policy-{lease_run}-a1b2c3"
             stale = [
                 {
-                    "id": scope
-                    + "/providers/Microsoft.Authorization/policyAssignments/"
-                    + "cp-policy-r9a8b7c-a1b2c3",
-                    "name": "cp-policy-r9a8b7c-a1b2c3",
+                    "id": scope + "/providers/Microsoft.Authorization/policyAssignments/" + name,
+                    "name": name,
                     "properties": {
                         "displayName": "Tier B approved-registry check",
                         "policyDefinitionId": (
@@ -310,7 +319,7 @@ else:
                         ),
                         "metadata": {
                             "cp-owner": "agents-on-the-critical-path/tier-b-policy-check",
-                            "cp-run": "r9a8b7c",
+                            "cp-run": lease_run,
                             "cp-lease-until": lease_until,
                         },
                     },
@@ -504,22 +513,22 @@ def test_policy_check_accepts_separate_resource_groups(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("mode", "expected", "text"),
+    ("mode", "expected", "text", "removed"),
     [
-        (
-            "lease-expired",
-            1,
-            "Expired policy assignment lease for run r9a8b7c cannot be safely reclaimed; skipping.",
-        ),
-        ("lease-live", 1, "has a live lease; skipping."),
-        ("lease-invalid", 1, "has an invalid lease; skipping."),
-        ("lease-pagination-invalid", 1, "Policy assignment pagination was invalid"),
+        ("lease-expired", 0, "validation.gatekeeper.sh", True),
+        ("lease-same-run", 0, "validation.gatekeeper.sh", True),
+        ("lease-live", 1, "has a live lease; skipping.", False),
+        ("lease-invalid", 1, "has an invalid lease; skipping.", False),
+        ("lease-pagination-invalid", 1, "Policy assignment pagination was invalid", False),
+        ("lease-delete-fails", 1, "Policy assignment removal failed: AuthorizationFailed.", False),
+        ("lease-changed", 1, "Policy assignment ownership changed", False),
     ],
 )
 def test_policy_check_reconciles_only_expired_assignment_leases(
-    tmp_path: Path, mode: str, expected: int, text: str
+    tmp_path: Path, mode: str, expected: int, text: str, removed: bool
 ) -> None:
     env = _environment(tmp_path, mode)
+    env["CP_WAIT_INTERVAL"] = "0"
     result = subprocess.run(
         ["bash", str(COMMAND), RUN],
         env=env,
@@ -532,17 +541,15 @@ def test_policy_check_reconciles_only_expired_assignment_leases(
     assert text in result.stdout
     assert CANARY not in result.stdout + result.stderr
     stale = json.loads(Path(env["STALE_ASSIGNMENTS"]).read_text())
-    assert stale
+    assert bool(stale) is not removed
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     stale_deletes = [
         call
         for call in calls
-        if call[:3] == ["rest", "--method", "delete"]
-        and "cp-policy-r9a8b7c-a1b2c3" in call[call.index("--url") + 1]
+        if call[:3] == ["rest", "--method", "delete"] and "a1b2c3" in call[call.index("--url") + 1]
     ]
-    assert not stale_deletes
-    assert not any(call[:3] == ["rest", "--method", "put"] for call in calls)
-    assert not any(call[:3] == ["rest", "--method", "delete"] for call in calls)
+    assert bool(stale_deletes) is (removed or mode == "lease-delete-fails")
+    assert any(call[:3] == ["rest", "--method", "put"] for call in calls) is removed
 
 
 def test_policy_check_expiry_uses_configured_maximum(tmp_path: Path) -> None:
