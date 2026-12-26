@@ -135,16 +135,31 @@ tier_b_site_run_secret_staging() {
   return 1
 }
 
+tier_b_site_admin_progress() {
+  local kubeconfig="$1" namespaces secrets
+  namespaces="$(KUBECONFIG="$kubeconfig" kubectl auth can-i create namespaces 2>/dev/null)" || namespaces=unknown
+  if [ "$namespaces" != yes ]; then
+    echo "no unknown"
+    return 1
+  fi
+  secrets="$(KUBECONFIG="$kubeconfig" kubectl auth can-i create secrets --all-namespaces 2>/dev/null)" || secrets=unknown
+  [ "$secrets" = yes ] || secrets=no
+  printf '%s %s\n' "$namespaces" "$secrets"
+  [ "$namespaces" = yes ] && [ "$secrets" = yes ]
+}
+
 tier_b_site_stage_secrets() {
   local kubeconfig="$TIER_B_SITE_TEMP_DIR/kubeconfig"
   local operator_dir="$TIER_B_SITE_TEMP_DIR/operator-ca"
-  local site_secrets
+  local site_secrets wait_status
   mkdir -m 700 "$operator_dir" || return 1
   tier_b_site_connect_cluster || return 1
-  if ! cp_wait "cluster administrator access" "${CP_CLUSTER_ACCESS_WAIT_SECONDS:-900}" \
-    tier_b_site_cluster_admin_ready "$kubeconfig"; then
+  wait_status=0
+  cp_wait_progress "cluster administrator access" "${CP_CLUSTER_ACCESS_WAIT_SECONDS:-900}" \
+    tier_b_site_admin_progress "$kubeconfig" || wait_status=$?
+  if [ "$wait_status" -ne 0 ]; then
     echo "The deployment identity has no administrator access to the cluster yet."
-    return 1
+    return "$wait_status"
   fi
 
   if ! KUBECONFIG="$kubeconfig" kubectl -n cert-manager get secret operator-ca \

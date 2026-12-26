@@ -7,6 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
 
 upgrade_read_error() {
   local step="$1" error_file="$2" code
+  if cp_wait_transient_error "$(<"$error_file")"; then UPGRADE_READ_TRANSIENT=true; fi
   code="$(sed -nE 's/^ERROR: \(([A-Za-z][A-Za-z0-9]{0,63})\).*/\1/p' "$error_file" | head -n 1)"
   printf '%s' "$step"
   [ -z "$code" ] || printf ': %s' "$code"
@@ -15,6 +16,7 @@ upgrade_read_error() {
 
 upgrade_read_cluster() {
   local response error_file
+  UPGRADE_READ_TRANSIENT=false
   error_file="$(mktemp)" || return 1
   response="$(az aksarc show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
     -o json --only-show-errors 2>"$error_file")" || {
@@ -108,6 +110,41 @@ upgrade_report_final() {
   fi
 }
 
+upgrade_progress() {
+  local state token
+  if ! upgrade_read_cluster >/dev/null; then
+    if [ "${UPGRADE_READ_TRANSIENT:-false}" = true ]; then
+      printf '%s\n' "${UPGRADE_PROGRESS_TOKEN:-}"
+      return 1
+    fi
+    return 2
+  fi
+  state="$(jq -r '.properties.provisioningState // .provisioningState // "unknown"' <<<"$UPGRADE_CLUSTER")"
+  token="$(jq -cn --arg state "$state" --argjson cluster "$UPGRADE_CLUSTER" --argjson pools "$UPGRADE_POOLS" '
+    [$state, ($cluster.properties.kubernetesVersion // $cluster.kubernetesVersion),
+     [$pools[] | [(.name // ""), (.properties.kubernetesVersion // .kubernetesVersion // ""),
+       (.properties.provisioningState // .provisioningState // "")]] | sort_by(.[0])]'
+  )"
+  UPGRADE_PROGRESS_TOKEN="$token"
+  printf '%s\n' "$token"
+  case "${state,,}" in
+    failed|canceled|cancelled) return 0 ;;
+    updating|upgrading|creating) return 1 ;;
+    succeeded) ;;
+    *) return 1 ;;
+  esac
+  if jq -e 'any(.[]; ((.properties.provisioningState // .provisioningState // "") | ascii_downcase)
+    | . == "failed" or . == "canceled" or . == "cancelled")' <<<"$UPGRADE_POOLS" >/dev/null; then
+    return 0
+  fi
+  if jq -e 'any(.[]; ((.properties.provisioningState // .provisioningState // "") | ascii_downcase)
+    | . == "updating" or . == "upgrading" or . == "creating")' <<<"$UPGRADE_POOLS" >/dev/null; then
+    return 1
+  fi
+  jq -e 'all(.[]; ((.properties.provisioningState // .provisioningState // "") | ascii_downcase)
+    == "succeeded")' <<<"$UPGRADE_POOLS" >/dev/null
+}
+
 main() {
   if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || ! cp_run_id_ok "$1"; then
     echo "Usage: ./deploy.sh tier-b-k8s-upgrade <run> [<version>]"
@@ -131,8 +168,14 @@ main() {
     echo "The connected cluster could not be read."
     return 1
   }
-  local response offered current target state started next_progress remaining interval finished=false
+  local response offered current target state wait_status
   upgrade_read_cluster || { echo "The cluster versions could not be read."; return 1; }
+  current="$(jq -r '.properties.kubernetesVersion // .kubernetesVersion' <<<"$UPGRADE_CLUSTER")"
+  state="$(jq -r '.properties.provisioningState // .provisioningState // "unknown"' <<<"$UPGRADE_CLUSTER")"
+  target="${2:-}"
+  if [ "${state,,}" = updating ]; then
+    echo "Resuming the Kubernetes upgrade already in progress."
+  else
   response="$(az aksarc get-upgrades --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
     -o json --only-show-errors 2>/dev/null)" || { echo "The offered upgrades could not be read."; return 1; }
   response="$(tier_b_site_normalise_json <<<"$response" 2>/dev/null)" || return 1
@@ -149,8 +192,6 @@ main() {
     fi
   }
   upgrade_table "$offered"
-  current="$(jq -r '.properties.kubernetesVersion // .kubernetesVersion' <<<"$UPGRADE_CLUSTER")"
-  target="${2:-}"
   if [ -n "$target" ]; then
     grep -Fxq -- "$target" <<<"$offered" || { echo "The requested version is not offered."; return 1; }
   else
@@ -164,7 +205,7 @@ main() {
     ' 2>/dev/null)"
   fi
   [ -n "$target" ] || { echo "No upgrade is offered for the cluster."; return 0; }
-  [ "$(cp_remaining)" -gt 0 ] || { echo "The upgrade deadline has elapsed."; return 1; }
+  [ "$(cp_remaining)" -gt 0 ] || { echo "The upgrade deadline has elapsed."; return 75; }
   printf 'Upgrade target: %s\n' "$target"
   if ! az aksarc upgrade --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
     --kubernetes-version "$target" --yes --no-wait -o none --only-show-errors >/dev/null 2>&1; then
@@ -173,31 +214,23 @@ main() {
     upgrade_report_final failure
     return 1
   fi
-  started=$SECONDS
-  next_progress=60
-  interval="${CP_WAIT_INTERVAL:-15}"
-  [[ "$interval" =~ ^[1-9][0-9]*$ ]] || interval=15
-  state=unknown
-  while (( $(cp_remaining) > 0 )); do
-    if upgrade_read_cluster; then
-      state="$(jq -r '.properties.provisioningState // .provisioningState // "unknown"' <<<"$UPGRADE_CLUSTER")"
-      case "$state" in Succeeded|Failed) finished=true; break ;; esac
-    fi
-    if (( SECONDS - started >= next_progress )); then
-      printf 'Waiting for the Kubernetes upgrade (%ss elapsed).\n' "$((SECONDS - started))"
-      next_progress=$((SECONDS - started + 60))
-    fi
-    remaining="$(cp_remaining)"
-    if (( remaining < interval )); then cp_sleep "$remaining"; else cp_sleep "$interval"; fi
-  done
+  fi
+  wait_status=0
+  cp_wait_progress "Kubernetes upgrade" "${CP_UPGRADE_STALL_SECONDS:-1200}" upgrade_progress || wait_status=$?
+  if [ "$wait_status" -ne 0 ]; then
+    echo "The Kubernetes upgrade did not finish."
+    upgrade_report_final failure
+    return "$wait_status"
+  fi
   if ! upgrade_read_cluster; then
     echo "The final cluster versions could not be read."
     upgrade_report_final failure
     return 1
   fi
   state="$(jq -r '.properties.provisioningState // .provisioningState // "unknown"' <<<"$UPGRADE_CLUSTER")"
+  [ -n "$target" ] || target="$(jq -r '.properties.kubernetesVersion // .kubernetesVersion' <<<"$UPGRADE_CLUSTER")"
   upgrade_table
-  if [ "$finished" != true ] || [ "$state" != Succeeded ] ||
+  if [ "$state" != Succeeded ] ||
     ! jq -e --arg v "$target" '(.properties.kubernetesVersion // .kubernetesVersion) == $v' <<<"$UPGRADE_CLUSTER" >/dev/null ||
     ! jq -e --arg v "$target" 'all(.[];
       (.properties.kubernetesVersion // .kubernetesVersion // $v) == $v and
