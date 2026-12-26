@@ -2110,6 +2110,7 @@ def test_tier_b_site_up_cleans_sql_command_and_certificate_after_error_or_timeou
 
 def test_failed_sql_configuration_retries_before_releases_resume(tmp_path: Path) -> None:
     env = _full_site_environment(tmp_path, fail="sql-run-command")
+    env["CP_WAIT_INTERVAL"] = "0"
     command = ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"]
     first = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
     assert first.returncode != 0
