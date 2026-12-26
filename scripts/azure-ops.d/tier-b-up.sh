@@ -186,6 +186,12 @@ main() {
   stack_state="${stack_state,,}"
 
   if [ "$stack_state" = not-found ]; then
+    tier_b_require_tools || return 1
+    tier_b_require_localbox_source \
+      "https://raw.githubusercontent.com/microsoft/azure_arc/${TIER_B_LOCALBOX_COMMIT}/azure_jumpstart_localbox/artifacts/PowerShell/Bootstrap.ps1" ||
+      return 1
+    vm_size="$(tier_b_select_vm_size "$CP_LOCATION" "$vm_size")" || return 1
+    tier_b_site_require_sql_image "$CP_LOCATION" || return 1
     TIER_B_NEW_STACK=true
     tier_b_load_platform || return 1
     tier_b_require_template_deployment || return 1
@@ -214,6 +220,10 @@ main() {
       return 1
     }
     tier_b_require_bootstrap_reapply_safe "$run" || return 1
+    tier_b_require_tools || return 1
+    tier_b_require_localbox_source \
+      "https://raw.githubusercontent.com/microsoft/azure_arc/${TIER_B_LOCALBOX_COMMIT}/azure_jumpstart_localbox/artifacts/PowerShell/Bootstrap.ps1" ||
+      return 1
     tier_b_load_platform || return 1
     tier_b_require_template_deployment || return 1
     tier_b_prerequisite_ids || return 1

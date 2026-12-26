@@ -36,22 +36,37 @@ tier_b_site_image_name() {
 }
 
 tier_b_site_bom_version() {
-  local name="$1" root version
+  tier_b_site_bom_value "$1" version
+}
+
+tier_b_site_bom_value() {
+  local name="$1" field="$2" root value
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-  version="$(awk -v wanted="$name" '
+  value="$(awk -v wanted="$name" -v field="$field" '
     /^  - name: / { in_entry = substr($0, 11) == wanted; next }
-    in_entry && /^    version: / {
-      sub(/^    version: /, "")
+    in_entry && $0 ~ ("^    " field ": ") {
+      sub("^    " field ": ", "")
       gsub(/^'\''|'\''$/, "")
       print
       exit
     }
   ' "$root/infra/bom.yaml")"
-  [ -n "$version" ] || {
-    printf 'The bill of materials has no version for %s.\n' "$name"
+  [ -n "$value" ] || {
+    printf 'The bill of materials has no %s for %s.\n' "$field" "$name"
     return 1
   }
-  printf '%s\n' "$version"
+  printf '%s\n' "$value"
+}
+
+tier_b_site_require_sql_image() {
+  local region="$1" image
+  image="$(tier_b_site_bom_value \
+    'SQL Server 2025 on Windows Server 2025, Enterprise Developer' source)" || return 1
+  az vm image show --location "$region" --urn "$image" -o json \
+    --only-show-errors >/dev/null 2>&1 || {
+    printf 'The pinned SQL marketplace image is unavailable in %s.\n' "$region"
+    return 1
+  }
 }
 
 tier_b_site_load_platform() {
@@ -2108,8 +2123,11 @@ tier_b_site_create_sql_image() {
     disk_exists=true
   fi
   if [ "$disk_exists" = false ]; then
+    local image_reference
+    image_reference="$(tier_b_site_bom_value \
+      'SQL Server 2025 on Windows Server 2025, Enterprise Developer' source)" || return 1
     az disk create --resource-group "$RG_SITE" --name "$disk_name" --location "$CP_LOCATION" \
-      --image-reference "MicrosoftSQLServer:sql2025-ws2025:entdev-gen2:17.0.251204" \
+      --image-reference "$image_reference" \
       --os-type Windows --hyper-v-generation V2 --only-show-errors --output none >/dev/null || {
       echo "The SQL image disk could not be created."
       return 1

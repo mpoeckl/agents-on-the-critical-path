@@ -205,6 +205,7 @@ main() {
   }
   cp_release_version_check "$2" || return $?
   cp_init || return 1
+  tier_b_site_require_sql_image "$CP_LOCATION" || return 1
   cp_deadline 110 || return 1
   tier_b_site_install_extensions || return 1
   CP_RUN_ID="$1"

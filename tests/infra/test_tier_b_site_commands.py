@@ -366,6 +366,11 @@ elif args[:3] == ["stack", "group", "create"]:
         "release": state["release"],
     })
     save()
+elif args[:3] == ["vm", "image", "show"]:
+    if os.environ.get("SITE_SQL_IMAGE_AVAILABLE", "true") != "true":
+        print("ERROR: (ResourceNotFound) SQL image unavailable", file=sys.stderr)
+        raise SystemExit(3)
+    output({"urn": option("--urn")})
 elif args[:2] == ["resource", "list"]:
     output([{"id": "/subscriptions/sub/resourceGroups/rg-test/providers/"
                    "Microsoft.AzureStackHCI/galleryImages/sql-1a2b3c"}]
@@ -1540,6 +1545,28 @@ def test_tier_b_site_up_fast_path_resets_test_namespace_variables(tmp_path: Path
         i for i, call in enumerate(calls) if call[:3] == ["k8s-configuration", "flux", "list"]
     )
     assert create_index < flux_index
+
+
+def test_tier_b_site_up_missing_sql_image_stops_before_password_write(tmp_path: Path) -> None:
+    env = _full_site_environment(tmp_path, site_state="absent")
+    env["SITE_SQL_IMAGE_AVAILABLE"] = "false"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert "The pinned SQL marketplace image is unavailable" in result.stdout
+    state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert state["key_vault_values"] == []
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert any(call[:3] == ["vm", "image", "show"] for call in calls)
+    assert not any(
+        call[:2] == ["rest", "--method"] and "secret" in " ".join(call) for call in calls
+    )
 
 
 @pytest.mark.parametrize(

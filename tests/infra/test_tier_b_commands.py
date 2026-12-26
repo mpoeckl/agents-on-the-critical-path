@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -215,9 +216,29 @@ elif args[:2] == ["keyvault", "show"]:
 elif args[:2] == ["provider", "show"]:
     provider = option("--namespace")
     print("NotRegistered" if provider == os.environ["AZ_UNREGISTERED"] else "Registered")
+elif args[:3] == ["vm", "list-skus", "--location"]:
+    vm_size = option("--size")
+    restrictions = json.loads(os.environ["AZ_VM_SKU_RESTRICTIONS"])
+    if vm_size not in json.loads(os.environ["AZ_VM_SKU_AVAILABLE"]):
+        print("[]")
+    else:
+        sku_restrictions = restrictions.get(vm_size, [])
+        if not sku_restrictions:
+            Path(os.environ["AZ_VM_SELECTED_SIZE"]).write_text(vm_size)
+        print(json.dumps([{
+            "name": vm_size,
+            "restrictions": sku_restrictions,
+        }]))
+elif args[:3] == ["vm", "image", "show"]:
+    if os.environ["AZ_SQL_IMAGE_AVAILABLE"] != "true":
+        print("ERROR: (ResourceNotFound) image unavailable", file=sys.stderr)
+        raise SystemExit(3)
+    print(json.dumps({"urn": option("--urn")}))
 elif args[:3] == ["vm", "list-usage", "--location"]:
+    vm_size = Path(os.environ["AZ_VM_SELECTED_SIZE"]).read_text() \
+        if Path(os.environ["AZ_VM_SELECTED_SIZE"]).exists() else os.environ["AZ_VM_SIZE"]
     family = "standardESv6Family"
-    if os.environ["AZ_VM_SIZE"] == "Standard_E32s_v5":
+    if vm_size == "Standard_E32s_v5":
         family = "standardESv5Family"
     family_limit = 64 if os.environ["AZ_QUOTA_FREE"] == "true" else 16
     cores_limit = 64 if os.environ["AZ_QUOTA_TOTAL_FREE"] == "true" else 16
@@ -382,6 +403,18 @@ else:
         encoding="utf-8",
     )
     az.chmod(0o755)
+    python3 = tmp_path / "python3"
+    python3.write_text(
+        f"""#!/usr/bin/env bash
+if [[ "$1" == "-c" && "$2" == *"urllib.request"* ]]; then
+  [[ "${{AZ_SOURCE_REACHABLE:-true}}" == true ]] || exit 1
+  exit 0
+fi
+exec {shlex.quote(sys.executable)} "$@"
+""",
+        encoding="utf-8",
+    )
+    python3.chmod(0o755)
     date = tmp_path / "date"
     date.write_text(
         '#!/bin/sh\ncase "$*" in *+%H) echo "${TEST_UTC_HOUR:-10}";; '
@@ -461,6 +494,11 @@ else:
             }
         ),
         "AZ_VM_SIZE": "Standard_E32s_v6",
+        "AZ_VM_SKU_RESTRICTIONS": "{}",
+        "AZ_VM_SKU_AVAILABLE": json.dumps(["Standard_E32s_v6", "Standard_E32s_v5"]),
+        "AZ_VM_SELECTED_SIZE": str(tmp_path / "selected-vm-size"),
+        "AZ_SQL_IMAGE_AVAILABLE": "true",
+        "AZ_SOURCE_REACHABLE": "true",
         "AZ_ACTIVITY": json.dumps(activity or []),
         "AZ_POLICY_ASSIGNMENTS": json.dumps(policy_assignments or []),
         "AZ_FLUX_CONFIGURATIONS": json.dumps(flux_configurations or []),
@@ -645,6 +683,40 @@ def test_tier_b_up_refuses_preconditions_before_any_change(
     assert result.returncode != 0
     assert message in result.stdout
     assert not _has_mutation(_calls(env))
+
+
+def test_tier_b_up_stops_on_restricted_vm_skus_before_any_write(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    env["AZ_VM_SKU_RESTRICTIONS"] = json.dumps(
+        {
+            "Standard_E32s_v6": [{"type": "Location"}],
+            "Standard_E32s_v5": [{"type": "Location"}],
+        }
+    )
+    result = _run(f"tier-b-up {RUN} westeurope", env)
+    assert result.returncode != 0
+    assert "No supported Tier B VM size is available without restrictions" in result.stdout
+    assert not _has_mutation(_calls(env))
+
+
+def test_tier_b_up_falls_back_to_unrestricted_v5_vm_size(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    env["AZ_VM_SKU_RESTRICTIONS"] = json.dumps({"Standard_E32s_v6": [{"type": "Location"}]})
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; tier_b_select_vm_size swedencentral Standard_E32s_v6',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/_tier_b.sh"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "Standard_E32s_v5"
 
 
 def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -> None:

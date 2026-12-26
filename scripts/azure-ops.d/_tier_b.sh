@@ -335,6 +335,65 @@ tier_b_region_ok() {
   return 1
 }
 
+tier_b_require_tools() {
+  local tool
+  for tool in bicep kubectl openssl ssh-keygen python3; do
+    command -v "$tool" >/dev/null 2>&1 || {
+      printf 'Required tool %s is unavailable.\n' "$tool"
+      return 1
+    }
+  done
+}
+
+tier_b_require_localbox_source() {
+  local url="$1"
+  python3 -c '
+import sys
+from urllib.request import Request, urlopen
+
+try:
+    with urlopen(Request(sys.argv[1], method="HEAD"), timeout=10) as response:
+        if response.status < 200 or response.status >= 300:
+            raise OSError()
+except Exception:
+    sys.exit(1)
+' "$url" || {
+    echo "The pinned LocalBox bootstrap source is unreachable."
+    return 1
+  }
+}
+
+tier_b_vm_size_available() {
+  local region="$1" vm_size="$2" skus
+  skus="$(az vm list-skus --location "$region" --size "$vm_size" --all \
+    -o json --only-show-errors)" || return 2
+  jq -e 'type == "array"' <<<"$skus" >/dev/null 2>&1 || return 2
+  jq -e --arg size "$vm_size" '
+    any(.[]; .name == $size and ((.restrictions // []) | length == 0))
+  ' <<<"$skus" >/dev/null 2>&1 && return 0
+  return 1
+}
+
+tier_b_select_vm_size() {
+  local region="$1" preferred="$2" candidate status
+  local -a candidates=("$preferred")
+  if [ -z "${TIER_B_VM_SIZE:-}" ] && [ "$preferred" = Standard_E32s_v6 ]; then
+    candidates+=(Standard_E32s_v5)
+  fi
+  for candidate in "${candidates[@]}"; do
+    status=0
+    tier_b_vm_size_available "$region" "$candidate" || status=$?
+    case "$status" in
+      0) printf '%s\n' "$candidate"; return 0 ;;
+      1) ;;
+      *) printf 'The available VM sizes in %s could not be read.\n' "$region"; return 1 ;;
+    esac
+  done
+  printf 'No supported Tier B VM size is available without restrictions in %s.\n' \
+    "$region" >&2
+  return 1
+}
+
 tier_b_load_platform() {
   local state workspace_id
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
