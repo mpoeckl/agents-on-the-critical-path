@@ -24,6 +24,25 @@ def run_shell(
     )
 
 
+@pytest.mark.parametrize("fail_extension", [False, True])
+def test_site_install_extensions_pins_k8s_extension_and_propagates_failure(
+    fail_extension: bool,
+) -> None:
+    result = run_shell(
+        r"""
+source "$1"
+cp_az_extension() {
+  printf '%s %s\n' "$1" "$2"
+  if [ "$1" = k8s-extension ] && [ "$FAIL_EXTENSION" = 1 ]; then return 7; fi
+}
+site_install_extensions
+""",
+        {"FAIL_EXTENSION": "1" if fail_extension else "0"},
+    )
+    assert result.returncode == (7 if fail_extension else 0)
+    assert result.stdout.splitlines()[-1] == "k8s-extension 1.9.5"
+
+
 @pytest.mark.parametrize("failure", ["", "flux", "extension"])
 def test_site_cluster_removal_deletes_flux_extension_and_cluster(
     tmp_path: Path, failure: str
