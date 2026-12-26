@@ -1094,6 +1094,8 @@ def test_platform_up_skips_role_assignments_for_owner(
     [
         '[{"name":"cp-cloud"}]',
         '[{"name":"cp-site-r1a2b3c"}]',
+        '[{"name":"cp-tierb-r123abc"}]',
+        '[{"name":"cp-tierb-site-r123abc"}]',
     ],
 )
 def test_platform_down_refuses_while_dependent_stacks_exist(
@@ -1105,6 +1107,7 @@ def test_platform_down_refuses_while_dependent_stacks_exist(
     assert result.returncode == 1
     assert "./deploy.sh sweep --all" in result.stdout
     assert "./deploy.sh cloud-zone-down" in result.stdout
+    assert "./deploy.sh tier-b-down <run>" in result.stdout
     assert not any(call[:3] == ["stack", "group", "delete"] for call in read_az_calls(log_path))
 
 

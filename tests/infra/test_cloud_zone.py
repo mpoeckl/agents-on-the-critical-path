@@ -1155,12 +1155,17 @@ def test_cloud_zone_up_generates_a_valid_generation_when_missing(
     assert all(f"generation={generation}" in line for line in creates)
 
 
-def test_cloud_zone_down_refuses_site_stack(fake_az: tuple[dict[str, str], Path]) -> None:
+@pytest.mark.parametrize("name", ["cp-site-r1a2b3c", "cp-tierb-r123abc", "cp-tierb-site-r123abc"])
+def test_cloud_zone_down_refuses_site_stack(
+    fake_az: tuple[dict[str, str], Path], name: str
+) -> None:
     env, log = fake_az
-    env["AZ_SITE_STACKS"] = '[{"name":"cp-site-r1a2b3c"}]'
+    env["AZ_SITE_STACKS"] = json.dumps([{"name": name}])
     result = run_command(DOWN, env)
     assert result.returncode == 1
     assert "Run ./deploy.sh sweep --all first" in result.stdout
+    assert name in result.stdout
+    assert "./deploy.sh tier-b-down <run>" in result.stdout
     assert "stack group delete" not in log.read_text(encoding="utf-8")
 
 

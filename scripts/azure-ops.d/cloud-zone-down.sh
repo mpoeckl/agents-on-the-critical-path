@@ -23,10 +23,12 @@ main() {
   if (( wait_seconds > 900 )); then wait_seconds=900; fi
 
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  site_stack="$(jq -r '[.[] | select(.name | startswith("cp-site-")) | .name][0] // ""' \
+  site_stack="$(jq -r '[.[] | select(.name |
+    startswith("cp-site-") or startswith("cp-tierb-")) | .name] | join("\n")' \
     <<<"$stacks")" || return 1
   [ -z "$site_stack" ] || {
-    echo "A site stack is still present. Run ./deploy.sh sweep --all first."
+    printf 'Dependent stacks are still present:\n%s\n' "$site_stack"
+    echo "Run ./deploy.sh sweep --all first. For Tier B, run ./deploy.sh tier-b-down <run> first."
     return 1
   }
 

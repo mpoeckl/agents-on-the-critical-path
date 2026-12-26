@@ -15,11 +15,13 @@ main() {
     seen["$group"]=1
     stacks="$(az stack group list --resource-group "$group" -o json --only-show-errors)"
     dependent="$(jq -r '
-      .[] | select(.name == "cp-cloud" or (.name | startswith("cp-site-"))) | .name
+      .[] | select(.name == "cp-cloud" or
+        (.name | startswith("cp-site-") or startswith("cp-tierb-"))) | .name
     ' <<<"$stacks")"
     if [ -n "$dependent" ]; then
       printf 'Cannot remove the platform while dependent stacks remain:\n%s\n' "$dependent"
       echo "Run ./deploy.sh sweep --all and ./deploy.sh cloud-zone-down first."
+      echo "For Tier B stacks, run ./deploy.sh tier-b-down <run> first."
       return 1
     fi
   done
