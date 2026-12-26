@@ -12,6 +12,8 @@ POLICY_ASSIGNMENT=""
 POLICY_ASSIGNMENT_URL=""
 POLICY_ASSIGNMENT_STARTED=false
 POLICY_ASSIGNMENT_REMOVED="Not run"
+POLICY_LEASE_UNTIL=""
+POLICY_LEASE_OWNER="agents-on-the-critical-path/tier-b-policy-check"
 POLICY_OFFERED="Unavailable"
 POLICY_VERSION="Unknown"
 POLICY_STATE="Unknown"
@@ -31,6 +33,146 @@ policy_error_code() {
     error="$(grep -oE '\([A-Za-z][A-Za-z0-9_.-]{0,79}\)' "$1" | head -n 1 | tr -d '()' || true)"
   fi
   printf '%s' "${error:-Unknown}"
+}
+
+policy_assignment_lease_status() {
+  local now
+  now="$(date -u +%s)" || return 1
+  jq -er --argjson now "$now" --arg owner "$POLICY_LEASE_OWNER" '
+    (.properties.metadata // null) as $metadata |
+    if ($metadata | type) != "object" or $metadata["cp-owner"] != $owner then
+      "unattributed"
+    elif .properties.displayName != "Tier B approved-registry check" or
+      .properties.policyDefinitionId !=
+        "/providers/Microsoft.Authorization/policyDefinitions/febd0533-8e55-448f-b837-bd0e06f16469" then
+      "invalid"
+    elif (($metadata["cp-run"] | type) != "string") or
+      (($metadata["cp-run"] | test("^r[0-9a-f]{6}$")) | not) or
+      (($metadata["cp-lease-until"] | type) != "string") or
+      (($metadata["cp-lease-until"] |
+        test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) | not) then
+      "invalid"
+    else
+      try ($metadata["cp-lease-until"] | fromdateiso8601) as $expiry |
+        if ($expiry | todateiso8601) != $metadata["cp-lease-until"] then "invalid"
+        elif $expiry <= $now then "expired"
+        else "live" end
+      catch "invalid"
+    end
+  ' <<<"$1"
+}
+
+policy_assignment_leases() {
+  local assignments item status name lease_run url failed=0 page_json next_link
+  local collection_url seen_pages=$'\n' page_count=0 completed=false
+  collection_url="https://management.azure.com${POLICY_SCOPE}/providers/Microsoft.Authorization/policyAssignments?api-version=2023-04-01"
+  assignments='[]'
+  url="$collection_url"
+  while (( page_count < 1000 )); do
+    page_json="$(az rest --method get --url "$url" --only-show-errors -o json 2>/dev/null)" || {
+      echo "Existing policy assignment leases could not be checked."
+      return 1
+    }
+    jq -e 'type == "object" and (.value | type == "array") and
+      ((.nextLink == null) or (.nextLink | type == "string"))' \
+      <<<"$page_json" >/dev/null 2>&1 || {
+      echo "Existing policy assignment leases could not be checked."
+      return 1
+    }
+    assignments="$(jq -cn --argjson all "$assignments" --argjson page "$page_json" \
+      '$all + ($page.value)')" || return 1
+    next_link="$(jq -r '.nextLink // empty' <<<"$page_json")"
+    if [ -z "$next_link" ]; then
+      completed=true
+      break
+    fi
+    if [[ "$next_link" != "$collection_url&"* ]] ||
+      [[ "$next_link" == *$'\n'* || "$next_link" == *$'\r'* || "$next_link" == *'#'* ]] ||
+      [[ "$seen_pages" == *$'\n'"$next_link"$'\n'* ]]; then
+      echo "Policy assignment pagination was invalid; the check is being skipped."
+      return 1
+    fi
+    seen_pages+="$next_link"$'\n'
+    url="$next_link"
+    page_count=$((page_count + 1))
+  done
+  if [ "$completed" != true ]; then
+    echo "Policy assignment pagination exceeded its safety limit; the check is being skipped."
+    return 1
+  fi
+  while IFS= read -r item; do
+    status="$(policy_assignment_lease_status "$item")" || {
+      echo "A policy assignment lease could not be validated; skipping the check."
+      return 1
+    }
+    [ "$status" = unattributed ] && continue
+    name="$(jq -r '.name // ""' <<<"$item")"
+    lease_run="$(jq -r '.properties.metadata["cp-run"] // ""' <<<"$item")"
+    case "$status" in
+      live)
+        printf 'Policy assignment for run %s has a live lease; skipping.\n' "$lease_run"
+        failed=1
+        ;;
+      invalid)
+        printf 'Policy assignment for run %s has an invalid lease; skipping.\n' \
+          "${lease_run//[^A-Za-z0-9._-]/?}"
+        failed=1
+        ;;
+      expired)
+        if ! [[ "$name" =~ ^[A-Za-z0-9._-]{1,128}$ ]] ||
+          ! [[ "$name" =~ ^cp-policy-${lease_run}-[0-9a-f]{6}$ ]] ||
+          [ "$(jq -r '.id // ""' <<<"$item")" != \
+            "${POLICY_SCOPE}/providers/Microsoft.Authorization/policyAssignments/${name}" ]; then
+          printf 'Expired policy assignment for run %s has invalid resource metadata; skipping.\n' \
+            "$lease_run"
+          failed=1
+          continue
+        fi
+        printf 'Expired policy assignment lease for run %s cannot be safely reclaimed; skipping.\n' \
+          "$lease_run"
+        failed=1
+        ;;
+    esac
+  done < <(jq -c '.[]' <<<"$assignments")
+  [ "$failed" -eq 0 ]
+}
+
+policy_cleanup_assignment() {
+  local assignment error ownership
+  error="$TIER_B_SITE_TEMP_DIR/assignment-read.out"
+  if assignment="$(az rest --method get --url "$POLICY_ASSIGNMENT_URL" \
+    --only-show-errors -o json 2>"$error")"; then
+    ownership="$(jq -r --arg run "$CP_RUN_ID" --arg until "$POLICY_LEASE_UNTIL" \
+      --arg owner "$POLICY_LEASE_OWNER" '
+      if .properties.metadata["cp-run"] == $run and
+        .properties.metadata["cp-lease-until"] == $until and
+        .properties.metadata["cp-owner"] == $owner and
+        .properties.displayName == "Tier B approved-registry check" and
+        .properties.policyDefinitionId ==
+          "/providers/Microsoft.Authorization/policyDefinitions/febd0533-8e55-448f-b837-bd0e06f16469"
+      then "owned" else "other" end
+    ' <<<"$assignment" 2>/dev/null)" || ownership=invalid
+    if [ "$ownership" != owned ]; then
+      POLICY_ASSIGNMENT_REMOVED=No
+      echo "The policy assignment ownership changed; it was not removed."
+      return 1
+    fi
+    if az rest --method delete --url "$POLICY_ASSIGNMENT_URL" \
+      --only-show-errors >"$TIER_B_SITE_TEMP_DIR/assignment-delete.out" 2>&1; then
+      POLICY_ASSIGNMENT_REMOVED=Yes
+      return 0
+    fi
+    POLICY_ASSIGNMENT_REMOVED=No
+    echo "The policy assignment changed during cleanup or could not be removed."
+    return 1
+  fi
+  if cp_is_not_found "$(<"$error")"; then
+    POLICY_ASSIGNMENT_REMOVED=Yes
+    return 0
+  fi
+  POLICY_ASSIGNMENT_REMOVED=No
+  echo "The policy assignment state could not be checked; it was not removed."
+  return 1
 }
 
 policy_probe_webhook() {
@@ -119,18 +261,7 @@ policy_on_exit() {
   local status=$?
   trap - EXIT INT TERM
   if [ "$POLICY_ASSIGNMENT_STARTED" = true ]; then
-    if az rest --method delete --url "$POLICY_ASSIGNMENT_URL" \
-      --only-show-errors >"$TIER_B_SITE_TEMP_DIR/assignment-delete.out" 2>&1; then
-      POLICY_ASSIGNMENT_REMOVED=Yes
-    else
-      if cp_is_not_found "$(<"$TIER_B_SITE_TEMP_DIR/assignment-delete.out")"; then
-        POLICY_ASSIGNMENT_REMOVED=Yes
-      fi
-      if [ "$POLICY_ASSIGNMENT_REMOVED" != Yes ]; then
-        POLICY_ASSIGNMENT_REMOVED=No
-        status=1
-      fi
-    fi
+    policy_cleanup_assignment || status=1
   fi
   tier_b_site_stop_proxy || true
   [ -z "$TIER_B_SITE_TEMP_DIR" ] || rm -rf -- "$TIER_B_SITE_TEMP_DIR"
@@ -149,8 +280,19 @@ main() {
     echo "Usage: ./deploy.sh tier-b-policy-check <run>"
     return 1
   fi
+  local policy_started_at max_minutes
+  max_minutes="${CP_MAX_MINUTES:-60}"
+  if ! [[ "$max_minutes" =~ ^[0-9]{1,6}$ ]] || (( 10#$max_minutes < 1 )); then
+    echo "CP_MAX_MINUTES must be a positive number for policy assignment leases."
+    return 1
+  fi
+  CP_MAX_MINUTES="$max_minutes"
+  export CP_MAX_MINUTES
+  policy_started_at="$(date -u +%s)" || return 1
   cp_init || return 1
   cp_deadline 60 || return 1
+  POLICY_LEASE_UNTIL="$(date -u -d "@$((policy_started_at + 10#$max_minutes * 60 + 1800))" \
+    +%Y-%m-%dT%H:%M:%SZ)" || return 1
   CP_RUN_ID="$1"
   TIER_B_SITE_STACK="$(tier_b_site_stack_name "$1")"
   TIER_B_SITE_CLUSTER="$(tier_b_site_cluster_name "$1")"
@@ -163,6 +305,7 @@ main() {
   subscription="$(az account show --query id -o tsv --only-show-errors 2>/dev/null)" || return 1
   [[ "$subscription" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
   POLICY_SCOPE="/subscriptions/$subscription/resourceGroups/$RG_SITE/providers/Microsoft.Kubernetes/connectedClusters/$TIER_B_SITE_CLUSTER"
+  policy_assignment_leases || return 1
   cluster="$(az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
     -o json --only-show-errors 2>/dev/null)" || return 1
   facts="$(jq -r '[.kind, .distribution, .distributionVersion, .infrastructure,
@@ -269,8 +412,12 @@ main() {
   POLICY_ASSIGNMENT="cp-policy-${CP_RUN_ID}-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   POLICY_ASSIGNMENT_URL="https://management.azure.com${POLICY_SCOPE}/providers/Microsoft.Authorization/policyAssignments/${POLICY_ASSIGNMENT}?api-version=2023-04-01"
   (umask 077; jq -cn --arg definition "$POLICY_DEFINITION" --argjson parameters "$parameters" \
+    --arg run "$CP_RUN_ID" --arg lease_until "$POLICY_LEASE_UNTIL" \
+    --arg owner "$POLICY_LEASE_OWNER" \
     '{properties:{displayName:"Tier B approved-registry check",policyDefinitionId:$definition,
-      parameters:$parameters}}' >"$TIER_B_SITE_TEMP_DIR/assignment.json")
+      parameters:$parameters,metadata:{"cp-run":$run,"cp-lease-until":$lease_until,
+        "cp-owner":$owner}}}' \
+    >"$TIER_B_SITE_TEMP_DIR/assignment.json")
   POLICY_ASSIGNMENT_STARTED=true
   if ! az rest --method put --url "$POLICY_ASSIGNMENT_URL" \
     --body "@$TIER_B_SITE_TEMP_DIR/assignment.json" --only-show-errors \
