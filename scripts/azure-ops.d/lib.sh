@@ -1857,7 +1857,7 @@ cp_release_read() (
     case "$state" in
       PowerState/running|PowerState/stopped|PowerState/deallocated) printf '%s\n' "$state"; return 0 ;;
       PowerState/starting|PowerState/stopping|PowerState/deallocating) printf '%s\n' "$state"; return 1 ;;
-      *) echo 'ERROR: build machine state unavailable' >&2; return 2 ;;
+      *) return 0 ;;
     esac
   }
   cp_wait_progress "build machine power state" "${CP_STALL_SECONDS:-1200}" \

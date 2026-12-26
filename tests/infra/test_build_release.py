@@ -2115,6 +2115,18 @@ def test_release_read_waits_for_build_machine_power_transition(
     assert _count_calls(calls, ["vm", "deallocate"]) == (cleanup == "deallocate")
 
 
+@pytest.mark.parametrize("state", ["PowerState/unknown", "untrusted-state-value", ""])
+def test_release_read_reports_unknown_build_machine_state(
+    release_read_environment: dict[str, str], state: str
+) -> None:
+    release_read_environment["AZ_MACHINE_STATES"] = json.dumps([state])
+    result, calls = _run_release_read(release_read_environment, [])
+    assert result.returncode != 0
+    assert result.stderr == "Build machine state is unavailable.\n"
+    assert _count_calls(calls, ["vm", "get-instance-view"]) == 1
+    assert _count_calls(calls, ["vm", "start"]) == 0
+
+
 @pytest.mark.parametrize(
     "error", ["ERROR: (ResourceNotFound) private-value", "ERROR: (Forbidden) private-value"]
 )
