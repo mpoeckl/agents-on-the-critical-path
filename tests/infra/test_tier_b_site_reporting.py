@@ -168,7 +168,17 @@ def test_set_extra_namespace_variables_keeps_only_parameter_value_or_reference(
     result = _bash(
         f"""
         source {SITE_SCRIPT}
-        az() {{ printf '%s\\n' "$STACK_PARAMETERS"; }}
+        az() {{
+          case "$1 $2 $3" in
+            "stack group show") printf '%s\\n' "$STACK_PARAMETERS" ;;
+            "rest --method get")
+              printf '%s%s%s\\n' '{{"properties":{{"secretUriWithVersion":' \
+                '"https://vault.example/secrets/tierb-r1a2b3c-sql/' \
+                '0123456789abcdef0123456789abcdef"}}}}' ;;
+            "rest --method patch") : ;;
+            *) return 1 ;;
+          esac
+        }}
         cp_stack_up() {{ printf '%s\\n' "$@" >"$STACK_UP_ARGS"; }}
         cp_remaining() {{ printf '0\\n'; }}
         TIER_B_SITE_STACK=cp-tierb-site-r1a2b3c

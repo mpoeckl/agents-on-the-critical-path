@@ -111,6 +111,9 @@ module extensions './modules/extensions.bicep' = {
 
 module fluxConfigurations './modules/flux-configurations.bicep' = {
   name: 'localZoneFluxConfigurations'
+  dependsOn: [
+    extensions
+  ]
   params: {
     site: checkedSite
     platformRepository: platformRepository
@@ -141,6 +144,9 @@ module approvedRegistries './modules/approved-registries.bicep' = if (!empty(pol
 
 module monitoring './modules/monitoring.bicep' = {
   name: 'localZoneMonitoring'
+  dependsOn: [
+    extensions
+  ]
   params: {
     clusterResourceId: site.clusterResourceId
     logAnalyticsWorkspaceId: logAnalyticsWorkspaceId

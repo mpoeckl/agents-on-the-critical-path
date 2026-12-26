@@ -66,7 +66,8 @@ main() {
             | if ($groups | length) == 0 then "" else $parts[$groups[0] + 1] end)
         end;
       [
-        ($keyVaults | map(select(in_location and ((.name // "") | startswith("kv-cp-")))
+        ($keyVaults | map(select(in_location and ((.name // "") |
+          (startswith("kv-cp-") or test("^localbox-kv-[a-z0-9]{5}$"))))
           | . as $resource
           | ($resource | dates) + {name: .name, type: "Key Vault", resourceGroup: "-"})),
         ($aiAccounts | map(select(in_location and
@@ -102,6 +103,10 @@ main() {
   local result_rows=""
   while IFS=$'\t' read -r name type resource_group deletion_date purge_date; do
     [ -n "$name" ] || continue
+    if [[ "$name" =~ ^localbox-kv-[a-z0-9]{5}$ ]]; then
+      result_rows+="$name"$'\t'"$type"$'\t'"$deletion_date"$'\t'"$purge_date"$'\t'"review manually"$'\n'
+      continue
+    fi
     [[ "$name" =~ ^(kv-cp-|oai-cp-|cs-cp-|apim-cp-)[A-Za-z0-9-]+$ ]] || {
       name="unresolved"
       result="failed"

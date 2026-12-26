@@ -212,6 +212,19 @@ def test_module_parameters_and_defaults(bicep: str, template: dict[str, Any]) ->
     assert "fail(" in missing
 
 
+def test_configurations_wait_for_extensions(bicep: str, template: dict[str, Any]) -> None:
+    assert "extensions" in template["resources"]["fluxConfigurations"]["dependsOn"]
+    assert "extensions" in template["resources"]["monitoring"]["dependsOn"]
+
+    extension_template = _build_json(bicep, LOCAL_ZONE / "modules/extensions.bicep")
+    monitor = next(
+        resource
+        for resource in extension_template["resources"]
+        if resource["name"] == "azuremonitor-containers"
+    )
+    assert any("'flux'" in dependency for dependency in monitor["dependsOn"])
+
+
 def test_extensions_are_pinned_and_minor_auto_upgrade_is_disabled(
     resources: list[dict[str, Any]],
 ) -> None:
