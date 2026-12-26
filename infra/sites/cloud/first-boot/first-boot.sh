@@ -445,7 +445,8 @@ arc_transient() {
   local error
   error="$(<"$work/arc-error")"
   grep -Eiq 'AuthorizationFailed|Forbidden|Invalid(Input|Template|ResourceType)|BadRequest|QuotaExceeded|NotFound' <<<"$error" && return 1
-  if grep -Eiq 'Conflict|HCRP409|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+409([^0-9]|$)' <<<"$error"; then
+  grep -Eiq 'HCRP409' <<<"$error" && return 0
+  if grep -Eiq 'Conflict|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+409([^0-9]|$)' <<<"$error"; then
     grep -Eiq 'OperationInProgress|(^|:[[:space:]]*|another[[:space:]]+|an?[[:space:]]+|the[[:space:]]+)operation([[:space:]]+(on|for)[[:space:]]+(this|the|same)[[:space:]]+resource)?[[:space:]]+(is[[:space:]]+)?((already|currently)[[:space:]]+)?in[[:space:]]+progress' <<<"$error"
     return
   fi

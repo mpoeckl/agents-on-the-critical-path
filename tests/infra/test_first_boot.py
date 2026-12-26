@@ -869,7 +869,8 @@ def run_boot(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         (["connection reset"], False, 2, True),
         (["ERROR: (Conflict) Resource already exists"], True, 1, False),
         (["ERROR: (Conflict) HTTP 503 Resource already exists"], True, 1, False),
-        (["ERROR: (HCRP409) Resource already exists"], True, 1, False),
+        (["ERROR: (HCRP409) Resource already exists"], True, 2, True),
+        (["ERROR: (HCRP409)"] * 4, True, 4, False),
         (["HTTP 409: Resource already exists"], True, 1, False),
         (["ERROR: (Conflict) OperationInProgress"], True, 2, True),
         (["ERROR: (OperationInProgress)"], True, 2, True),
@@ -927,7 +928,6 @@ def test_arc_connect_retries_only_transient_failures(
         "ERROR: (Forbidden)",
         "ERROR: (ResourceGroupNotFound)",
         "ERROR: (Conflict) Resource already exists",
-        "ERROR: (HCRP409) Resource already exists",
     ],
 )
 def test_arc_show_permanent_failure_does_not_connect(
@@ -947,6 +947,7 @@ def test_arc_show_permanent_failure_does_not_connect(
     [
         "ERROR: (Conflict) OperationInProgress",
         "ERROR: (HCRP409) Another operation is in progress",
+        "ERROR: (HCRP409) Resource already exists",
     ],
 )
 def test_arc_show_retries_operation_in_progress(
