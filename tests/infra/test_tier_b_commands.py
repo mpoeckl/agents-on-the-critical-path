@@ -425,7 +425,7 @@ else:
     az.chmod(0o755)
     python3 = tmp_path / "python3"
     python3.write_text(
-        f"""#!/usr/bin/env bash
+        f"""#!/bin/bash
 if [[ "$1" == "-c" && "$2" == *"urllib.request"* ]]; then
   [[ "${{AZ_SOURCE_REACHABLE:-true}}" == true ]] || exit 1
   exit 0
