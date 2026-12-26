@@ -884,6 +884,16 @@ def test_e2e_reconciles_previous_test_run_before_flux_gate(
     assert "elsewhere: review manually." not in result.stdout
     assert "removed:tier-a-e2e-t123abc" in state["events"]
     calls = [json.loads(line) for line in Path(configured["AZ_LOG"]).read_text().splitlines()]
+    role_reads = [
+        call for call in calls if call[:3] == ["role", "assignment", "list"] and "--scope" in call
+    ]
+    assert len(role_reads) == 3
+    assert all(
+        "--all" not in call
+        and call[call.index("--assignee-object-id") + 1] == "11111111-2222-4333-8444-555555555555"
+        and call[call.index("--fill-principal-name") + 1] == "false"
+        for call in role_reads
+    )
     creates = [i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]]
     flux = [i for i, call in enumerate(calls) if call[:3] == ["k8s-configuration", "flux", "list"]]
     removed_previous_jobs = next(

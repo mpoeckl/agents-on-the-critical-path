@@ -87,7 +87,6 @@ tier_b_wait_bootstrap() {
                 echo "Could not remove the bootstrap extension."
                 return 1
               fi
-              TIER_B_BOOTSTRAP_PROGRESS=true
               return 0 ;;
             extension:failed) tier_b_report_stack_failure "$run"; return 1 ;;
           esac
@@ -114,13 +113,11 @@ tier_b_wait_bootstrap() {
     [ -z "$extension_view" ] || last_extension_view="$extension_view"
     fingerprint="$state|$last_snapshot|$last_extension_view"
     if [ "$fingerprint" != "$previous" ] && [ "$state" != unknown ]; then
-      [ -z "$previous" ] || TIER_B_BOOTSTRAP_PROGRESS=true
       previous="$fingerprint"
       changed=$SECONDS
     fi
     if [ "$active" = true ]; then
       changed=$SECONDS
-      TIER_B_BOOTSTRAP_PROGRESS=true
     fi
     elapsed=$((SECONDS - changed))
     if (( elapsed >= stall )); then

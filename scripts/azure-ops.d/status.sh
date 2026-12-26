@@ -121,6 +121,7 @@ main() {
   local -a known_principals=()
   while IFS= read -r host_stack; do
     [ -n "$host_stack" ] || continue
+    # shellcheck disable=SC2034
     TIER_B_STACK="$host_stack"
     if tier_b_localbox_principals 2>/dev/null; then
       known_principals+=("${TIER_B_PRINCIPALS[@]}")

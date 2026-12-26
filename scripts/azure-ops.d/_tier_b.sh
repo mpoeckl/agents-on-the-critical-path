@@ -10,6 +10,7 @@ tier_b_principal_read_error() {
 }
 
 # Reads only the two LocalBox machine identities and the validated host-stack history.
+# shellcheck disable=SC2120
 tier_b_localbox_principals() {
   local stack_json resources machine_id principal saved="" response
   [[ $# -eq 0 || ( $# -eq 1 && "$1" = --skip-stack ) ]] || return 1
@@ -150,6 +151,7 @@ tier_b_delete_resource() {
     grep -Eo '\([A-Za-z0-9]+\)' || true)"
   [ -n "$code" ] || code="$(grep -Eo '\([A-Za-z0-9]+\)' <<<"$response" | head -n 1 || true)"
   code="${code:1:${#code}-2}"
+  # shellcheck disable=SC2034
   TIER_B_DELETE_LAST_CODE="$code"
   if [ "$not_found" = true ] && cp_is_not_found "$response"; then
     return 0

@@ -113,7 +113,8 @@ tier_b_e2e_remove_stale_secret_assignments() {
   local secret scope assignments item description id
   for secret in partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls; do
     scope="${KEY_VAULT_ID}/secrets/${secret}"
-    assignments="$(az role assignment list --scope "$scope" --all -o json \
+    assignments="$(az role assignment list --scope "$scope" --assignee-object-id "$BUILD_IDENTITY" \
+      --fill-principal-name false -o json \
       --only-show-errors 2>/dev/null)" || {
       echo "Could not list stale Key Vault role assignments."
       return 1
