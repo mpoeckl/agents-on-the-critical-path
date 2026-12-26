@@ -846,6 +846,45 @@ cp_wait_progress "Tier A test Job" 3 tier_configuration_terminal
         assert "Tier A test Job: stalled" in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("error", "retry"),
+    [
+        ("ERROR: (Conflict) Resource already exists", False),
+        ("ERROR: (Conflict) attempt 4\nERROR: OperationInProgress private", True),
+    ],
+)
+def test_tier_a_test_wait_classifies_flux_read_errors(
+    tmp_path: Path, error: str, retry: bool
+) -> None:
+    script = """
+source "$1"
+eval "$(sed -n '/^tier_configuration_terminal() {/,/^}/p' "$2")"
+CP_WAIT_INTERVAL=0
+RG_SITE=rg-site
+site_cluster_name() { echo arc-cp-r111111; }
+site_nodes_running() { :; }
+az() {
+  if [ ! -f "$SEEN" ]; then
+    : > "$SEEN"; printf '%s\\n' "$ERROR" >&2; return 1
+  fi
+  echo '{"complianceState":"Compliant"}'
+}
+cp_wait_progress "Tier A test Job" 3 tier_configuration_terminal
+"""
+    result = subprocess.run(  # noqa: S603
+        ["bash", "-c", script, "bash", str(ROOT / "scripts/azure-ops.d/_site.sh"), str(COMMAND)],  # noqa: S607
+        env=os.environ | {"ERROR": error, "SEEN": str(tmp_path / "seen")},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if retry else 1), result.stdout + result.stderr
+    assert "private" not in result.stdout + result.stderr
+    if not retry:
+        assert result.stderr.count("probe failed") == 1
+
+
 @pytest.mark.parametrize("progress", [True, False])
 def test_tier_a_result_log_wait_tracks_valid_check_records(progress: bool) -> None:
     script = """
