@@ -4800,6 +4800,8 @@ exit 1
     ("code", "resource", "deadline", "conflicts", "applies", "success", "resumable"),
     [
         ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 1, 2, True, False),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 2, 3, True, False),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 3, 4, True, False),
         ("Conflict", "flux", False, 1, 2, True, False),
         ("OperationInProgress", "fluxConfiguration", False, 1, 2, True, False),
         ("InvalidTemplate", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 1, 1, False, False),
@@ -4841,7 +4843,7 @@ elif args[:4] == ["deployment", "operation", "group", "list"]:
         "targetResource": {"resourceType": "Microsoft.HybridCompute/machines/extensions",
                            "resourceName": os.environ["RESOURCE"]},
         "statusMessage": {"error": {"code": os.environ["CODE"],
-                                    "message": "settings must not be printed"}}
+                                    "message": "private-operation-message-marker"}}
     }}]))
 else:
     raise SystemExit(1)
@@ -4885,7 +4887,9 @@ else:
     if applies >= 2:
         expected_delays[1:1] = ["5"] * 12
     assert (delays.read_text().splitlines() if delays.exists() else []) == expected_delays
-    assert "settings" not in result.stdout + result.stderr
+    assert "private-operation-message-marker" not in result.stdout + result.stderr
+    if applies > 1:
+        assert f"Transient deployment failure ({code}), attempt 1." in result.stderr
 
 
 def _make_platform_flux_pending(env: dict[str, str]) -> None:
@@ -5084,7 +5088,7 @@ tier_b_site_has_transient_failures
 
 @pytest.mark.parametrize(
     ("extra_code", "expected_applies"),
-    [("", 2), ("InvalidTemplate", 1), ("InternalServerError", 2)],
+    [("", 2), ("InvalidTemplate", 1), ("QuotaExceeded", 1), ("InternalServerError", 2)],
 )
 def test_site_apply_retries_flux_conflicts_once(extra_code: str, expected_applies: int) -> None:
     command = """
@@ -5116,8 +5120,13 @@ printf 'submissions=%s status=%s\\n' "$submissions" "$status"
         ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
     )
     assert f"submissions={expected_applies}" in result.stdout + result.stderr
-    expected_status = 1 if extra_code == "InvalidTemplate" else 0
+    expected_status = 1 if extra_code in {"InvalidTemplate", "QuotaExceeded"} else 0
     assert f"status={expected_status}" in result.stdout
+    if expected_status:
+        assert result.stdout.count("Tier B site stack deployment did not succeed.") == 1
+        assert "Transient deployment failure" not in result.stderr
+    else:
+        assert "Transient deployment failure (Conflict, OperationInProgress" in result.stderr
 
 
 @pytest.mark.parametrize(

@@ -1752,12 +1752,13 @@ tier_b_site_wait_stack() {
 }
 
 tier_b_site_has_transient_failures() {
-  local deployment_id
+  local deployment_id codes
+  TIER_B_SITE_TRANSIENT_CODES=""
   deployment_id="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
     --query deploymentId -o tsv --only-show-errors 2>/dev/null)" || return 1
   [[ "$deployment_id" =~ ^/subscriptions/[^/]+/resourceGroups/([^/]+)/providers/Microsoft\.Resources/deployments/([^/]+)$ ]] ||
     return 1
-  cp_failed_operations "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" 0 false |
+  codes="$(cp_failed_operations "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" 0 false |
     awk -F '\t' '
       NF {
         total++
@@ -1767,10 +1768,17 @@ tier_b_site_has_transient_failures() {
         if (!permanent && code != "resourcedeploymentfailure" &&
             (code ~ /^(conflict|operationinprogress|anotheroperationinprogress|hcrp409|toomanyrequests|throttled|throttling|internalservererror|serviceunavailable|badgateway|gatewaytimeout)$/ ||
              status == "409" || status == "429" || status ~ /^5[0-9][0-9]$/ ||
-             code == "429" || code ~ /^5[0-9][0-9]$/)) transient++
+             code == "429" || code ~ /^5[0-9][0-9]$/)) {
+          transient++
+          label = $4
+          if (label !~ /^[A-Za-z0-9._-]+$/ || label == "-") label = $3
+          if (label !~ /^[A-Za-z0-9._-]+$/ || label == "-") label = "unknown"
+          if (!seen[tolower(label)]++) labels = labels (labels == "" ? "" : ", ") label
+        }
       }
-      END { exit (!total || total != transient) }
-    '
+      END { if (!total || total != transient) exit 1; print labels }
+    ')" || return 1
+  TIER_B_SITE_TRANSIENT_CODES="$codes"
 }
 
 tier_b_site_apply_stack() {
@@ -1817,7 +1825,8 @@ tier_b_site_apply_stack() {
         return 0
       fi
       if [ "$attempt" -lt 4 ] && tier_b_site_has_transient_failures; then
-        printf 'ERROR: (Conflict) attempt %s\n' "$attempt" >&2
+        printf 'Transient deployment failure (%s), attempt %s.\n' \
+          "${TIER_B_SITE_TRANSIENT_CODES:-unknown}" "$attempt" >&2
         status=0
         cp_az_retry_delay "$attempt" || status=$?
         if (( status != 0 )); then
