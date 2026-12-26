@@ -855,6 +855,19 @@ def run_boot(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     [
         (["ERROR: (ServiceUnavailable)"], True, 2, True),
         (["HTTP 429"] * 4, True, 4, False),
+        (["HTTP 503"], False, 2, True),
+        (["connection reset"], False, 2, True),
+        (["ERROR: (Conflict) Resource already exists"], True, 1, False),
+        (["ERROR: (Conflict) HTTP 503 Resource already exists"], True, 1, False),
+        (["ERROR: (HCRP409) Resource already exists"], True, 1, False),
+        (["HTTP 409: Resource already exists"], True, 1, False),
+        (["ERROR: (Conflict) OperationInProgress"], True, 2, True),
+        (["ERROR: (OperationInProgress)"], True, 2, True),
+        (["ERROR: (HCRP409) Another operation is currently in progress"], True, 2, True),
+        (["HTTP 409: Another operation is in progress"], True, 2, True),
+        (["ERROR: (Conflict) Another operation on this resource is in progress"], True, 2, True),
+        (["ERROR: (Conflict) No operation is in progress"], True, 1, False),
+        (["ERROR: (ResourceNotFound) OperationInProgress"], False, 1, False),
         (["ERROR: (Forbidden)"], True, 1, False),
         (["ERROR: (ResourceNotFound)"], False, 1, False),
     ],
@@ -898,7 +911,15 @@ def test_arc_connect_retries_only_transient_failures(
     assert "private-error-value" not in result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("error", ["ERROR: (Forbidden)", "ERROR: (ResourceGroupNotFound)"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR: (Forbidden)",
+        "ERROR: (ResourceGroupNotFound)",
+        "ERROR: (Conflict) Resource already exists",
+        "ERROR: (HCRP409) Resource already exists",
+    ],
+)
 def test_arc_show_permanent_failure_does_not_connect(
     boot_node: tuple[Path, dict[str, str]], error: str
 ) -> None:
@@ -908,6 +929,31 @@ def test_arc_show_permanent_failure_does_not_connect(
     assert result.returncode != 0
     assert '"connectedk8s", "connect"' not in commands
     assert "first-boot: arc retry" not in result.stdout
+    assert "private-error-value" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR: (Conflict) OperationInProgress",
+        "ERROR: (HCRP409) Another operation is in progress",
+    ],
+)
+def test_arc_show_retries_operation_in_progress(
+    boot_node: tuple[Path, dict[str, str]], tmp_path: Path, error: str
+) -> None:
+    _, env = boot_node
+    sleep = tmp_path / "arc-sleep"
+    sleep.write_text("sleep() { :; }\n")
+    result = run_boot(env | {"ARC_SHOW_ERROR": error, "BASH_ENV": str(sleep)})
+    commands = [
+        json.loads(line)
+        for line in (Path(env["FAKE_BOOT_STATE"]) / "commands").read_text().splitlines()
+    ]
+    assert result.returncode != 0
+    assert sum(row[:3] == ["az", "connectedk8s", "show"] for row in commands) == 4
+    assert not any(row[:3] == ["az", "connectedk8s", "connect"] for row in commands)
+    assert result.stdout.count("first-boot: arc retry ") == 3
     assert "private-error-value" not in result.stdout + result.stderr
 
 
