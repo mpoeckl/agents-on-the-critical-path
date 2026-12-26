@@ -639,6 +639,10 @@ case "$1 $2 $3" in
     stat -c '%a' "${body#@}" >>"$AZ_FILE_MODE_CAPTURE"
     dirname "${body#@}" >"$AZ_TEMP_DIR_CAPTURE"
     secret="${url%%\\?*}"; secret="${secret##*/}"
+    if [ "$secret" = "${AZ_FAIL_WRITE_NAME:-}" ]; then
+      echo "ERROR: (Forbidden) Secret write refused." >&2
+      exit 1
+    fi
     if [ "$secret" = partner-gateway-tls ]; then
       printf '%s\\n' '{"properties":{"secretUriWithVersion":"https://kv-test.vault.azure.net/secrets/partner-gateway-tls/version-1","attributes":{"exp":1798848000}}}'
     else
@@ -1003,6 +1007,18 @@ def test_cloud_zone_up_requires_platform_success(fake_az: tuple[dict[str, str], 
     assert result.returncode == 1
     assert "Run ./deploy.sh platform-up first" in result.stdout
     assert "unbound variable" not in result.stdout + result.stderr
+    assert "stack group create" not in log.read_text(encoding="utf-8")
+
+
+def test_cloud_zone_up_stops_when_gateway_secret_write_fails(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_FAIL_WRITE_NAME"] = "partner-gateway-tls"
+    result = run_command(UP, env)
+    assert result.returncode == 1
+    assert "partner-gateway-tls" in result.stdout
+    assert "Secret write refused" in result.stdout
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 

@@ -247,12 +247,18 @@ main() {
   export CP_CLOUD_IMAGES CP_DEPLOY_APPS
 
   parameters_file="$(mktemp)"
+  CP_CLOUD_PARAMETERS_FILE="$parameters_file"
+  CP_PARTNER_TEMP_DIR=""
+  trap 'rm -f "$CP_CLOUD_PARAMETERS_FILE"; rm -rf "$CP_PARTNER_TEMP_DIR"' EXIT
   CP_PARTNER_TEMP_DIR="$(mktemp -d)"
   chmod 700 "$CP_PARTNER_TEMP_DIR"
-  trap 'rm -f "$parameters_file"; rm -rf "$CP_PARTNER_TEMP_DIR"' EXIT
   CP_LOCATION="$AZURE_LOCATION"
   export CP_LOCATION CP_PARTNER_TOKEN_ISSUER CP_PARTNER_TOKEN_AUDIENCE
-  cp_partner_generate "$CP_PARTNER_TEMP_DIR" || return 1
+  cp_partner_generate "$CP_PARTNER_TEMP_DIR" || {
+    local status=$?
+    echo "Could not prepare partner-path credentials." >&2
+    return "$status"
+  }
   export CP_PARTNER_GATEWAY_DNS_LABEL CP_PARTNER_GATEWAY_CERTIFICATE CP_PARTNER_CLIENT_CA
   export CP_PARTNER_CLIENT_THUMBPRINTS CP_PARTNER_ISSUER_KEY
   started="$SECONDS"
@@ -371,13 +377,14 @@ main() {
 
 # main runs in a pipeline, so its settings do not reach this shell; the failure report needs them.
 cp_init || exit 1
-if main "$@" 2>&1 | cp_sanitise; then
-  :
-else
-  command_status="${PIPESTATUS[0]}"
-  if [ "$command_status" -eq 4 ] || [ "$command_status" -eq 75 ]; then
-    exit "$command_status"
-  fi
+set +e
+( set -e; main "$@" ) 2>&1 | cp_sanitise
+command_status="${PIPESTATUS[0]}"
+set -e
+if [ "$command_status" -eq 4 ] || [ "$command_status" -eq 75 ]; then
+  exit "$command_status"
+fi
+if [ "$command_status" -ne 0 ]; then
   report_failed_resources | cp_sanitise >&2
   exit 1
 fi

@@ -17,7 +17,7 @@ GUID = "12345678-9ABC-4def-8123-456789abcdef"
 
 @pytest.mark.parametrize("status", [0, 1, 4, 75])
 def test_sanitising_pipeline_preserves_command_status(status: int) -> None:
-    wrapper = "if main " + COMMAND.read_text(encoding="utf-8").rsplit("\nif main ", 1)[1]
+    wrapper = "set +e\n" + COMMAND.read_text(encoding="utf-8").rsplit("\nset +e\n", 1)[1]
     script = f"set -o pipefail; main() {{ return {status}; }}; cp_sanitise() {{ cat; }}\n{wrapper}"
     result = subprocess.run(
         ["bash", "-c", script],
@@ -26,6 +26,21 @@ def test_sanitising_pipeline_preserves_command_status(status: int) -> None:
         text=True,
     )
     assert result.returncode == status
+
+
+def test_sanitising_pipeline_stops_on_failed_step() -> None:
+    wrapper = "set +e\n" + COMMAND.read_text(encoding="utf-8").rsplit("\nset +e\n", 1)[1]
+    script = (
+        f"set -o pipefail; main() {{ false; echo continued; }}; cp_sanitise() {{ cat; }}\n{wrapper}"
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "continued" not in result.stdout
 
 
 @pytest.fixture
@@ -278,4 +293,4 @@ def test_purge_succeeds_when_every_resource_is_purged(
 def test_command_has_thirty_minute_deadline_and_sanitises_output() -> None:
     source = COMMAND.read_text(encoding="utf-8")
     assert re.search(r"cp_deadline 30\b", source)
-    assert 'main "$@" 2>&1 | cp_sanitise' in source
+    assert '( set -e; main "$@" ) 2>&1 | cp_sanitise' in source

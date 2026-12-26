@@ -159,12 +159,11 @@ main() {
   [ "$failed" -eq 0 ]
 }
 
-if main "$@" 2>&1 | cp_sanitise; then
-  :
-else
-  command_status="${PIPESTATUS[0]}"
-  case "$command_status" in
-    4|75) exit "$command_status" ;;
-    *) exit 1 ;;
-  esac
-fi
+set +e
+( set -e; main "$@" ) 2>&1 | cp_sanitise
+command_status="${PIPESTATUS[0]}"
+set -e
+case "$command_status" in
+  0|4|75) exit "$command_status" ;;
+  *) exit 1 ;;
+esac

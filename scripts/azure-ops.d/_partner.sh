@@ -29,18 +29,26 @@ cp_partner_directory() {
 }
 
 cp_partner_write_secret() {
-  local name="$1" value_file="$2" content_type="$3" body="$4" response expiry
+  local name="$1" value_file="$2" content_type="$3" body="$4" response expiry error_file status
   jq -cn --rawfile input "$value_file" --arg contentType "$content_type" \
     '{properties:{value:($input|rtrimstr("\n")),contentType:$contentType,attributes:{exp:(now + 2592000 | floor)}}}' \
-    >"$body"
-  chmod 600 "$body"
-  response="$(az rest --method put \
+    >"$body" || return 1
+  chmod 600 "$body" || return 1
+  error_file="$(mktemp)" || return 1
+  if response="$(az rest --method put \
     --url "https://management.azure.com${CP_KEY_VAULT_ID}/secrets/${name}?api-version=2023-07-01" \
-    --body "@$body" --only-show-errors)"
-  if [ "$name" = partner-gateway-tls ]; then
-    CP_PARTNER_GATEWAY_CERTIFICATE="$(jq -er '.properties.secretUriWithVersion' <<<"$response")"
+    --body "@$body" --only-show-errors 2>"$error_file")"; then
+    rm -f "$error_file"
+  else
+    status=$?
+    cp_wait_error_message "$(<"$error_file")" >&2
+    rm -f "$error_file"
+    return "$status"
   fi
-  expiry="$(jq -r '.properties.attributes.exp | strftime("%Y-%m-%d")' <<<"$response")"
+  if [ "$name" = partner-gateway-tls ]; then
+    CP_PARTNER_GATEWAY_CERTIFICATE="$(jq -er '.properties.secretUriWithVersion' <<<"$response")" || return 1
+  fi
+  expiry="$(jq -er '.properties.attributes.exp | strftime("%Y-%m-%d")' <<<"$response")" || return 1
   printf '%s\twritten (%s)\n' "$name" "$expiry"
 }
 
@@ -49,18 +57,18 @@ cp_partner_generate() {
   local ca_key ca_cert gateway_key gateway_cert gateway_name p12 body
   local index partition application client_key client_csr client_cert client_p12 thumbprint
   umask 077
-  mkdir -p "$directory"
-  chmod 700 "$directory"
+  mkdir -p "$directory" || return 1
+  chmod 700 "$directory" || return 1
   CP_PARTNER_GATEWAY_DNS_LABEL="cp${CP_GENERATION}partner"
   gateway_name="${CP_PARTNER_GATEWAY_DNS_LABEL}.${CP_LOCATION}.cloudapp.azure.com"
   CP_PARTNER_KEY_FILE="$directory/issuer.key"
 
   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -pkeyopt rsa_keygen_pubexp:65537 \
-    -out "$CP_PARTNER_KEY_FILE" 2>/dev/null
-  chmod 600 "$CP_PARTNER_KEY_FILE"
+    -out "$CP_PARTNER_KEY_FILE" 2>/dev/null || { echo "Could not generate the partner issuer key." >&2; return 1; }
+  chmod 600 "$CP_PARTNER_KEY_FILE" || return 1
   public_file="$directory/issuer.pub"
-  openssl pkey -in "$CP_PARTNER_KEY_FILE" -pubout -out "$public_file" 2>/dev/null
-  modulus="$(openssl rsa -pubin -in "$public_file" -noout -modulus 2>/dev/null)"
+  openssl pkey -in "$CP_PARTNER_KEY_FILE" -pubout -out "$public_file" 2>/dev/null || return 1
+  modulus="$(openssl rsa -pubin -in "$public_file" -noout -modulus 2>/dev/null)" || return 1
   modulus="${modulus#Modulus=}"
   while [[ "$modulus" == 00* ]]; do modulus="${modulus:2}"; done
   local raw_modulus=""
@@ -68,37 +76,41 @@ cp_partner_generate() {
     raw_modulus+="\\x${modulus:index:2}"
   done
   local n e
-  n="$(printf '%b' "$raw_modulus" | cp_partner_b64url)"
+  n="$(printf '%b' "$raw_modulus" | cp_partner_b64url)" || return 1
   # The public exponent 65537 (0x010001) set above, base64url-encoded.
   e=AQAB
-  canonical="$(jq -cn --arg n "$n" --arg e "$e" '{e:$e,kty:"RSA",n:$n}')"
-  kid="$(printf '%s' "$canonical" | openssl dgst -sha256 -binary | cp_partner_b64url)"
+  canonical="$(jq -cn --arg n "$n" --arg e "$e" '{e:$e,kty:"RSA",n:$n}')" || return 1
+  kid="$(printf '%s' "$canonical" | openssl dgst -sha256 -binary | cp_partner_b64url)" || return 1
   CP_PARTNER_ISSUER_KEY="$(jq -cn --arg kid "$kid" --arg n "$n" --arg e "$e" \
-    '{kid:$kid,n:$n,e:$e}')"
+    '{kid:$kid,n:$n,e:$e}')" || return 1
 
   ca_key="$directory/ca.key"
   ca_cert="$directory/ca.crt"
   openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout "$ca_key" -out "$ca_cert" \
     -subj '/CN=cp test partner CA' \
     -addext 'basicConstraints=critical,CA:TRUE' \
-    -addext 'keyUsage=critical,keyCertSign,cRLSign' 2>/dev/null
-  chmod 600 "$ca_key" "$ca_cert"
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' 2>/dev/null || return 1
+  chmod 600 "$ca_key" "$ca_cert" || return 1
 
   gateway_key="$directory/gateway.key"
   gateway_cert="$directory/gateway.crt"
   openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout "$gateway_key" \
     -out "$gateway_cert" -subj "/CN=$gateway_name" \
-    -addext "subjectAltName=DNS:$gateway_name" 2>/dev/null
-  chmod 600 "$gateway_key" "$gateway_cert"
+    -addext "subjectAltName=DNS:$gateway_name" 2>/dev/null || return 1
+  chmod 600 "$gateway_key" "$gateway_cert" || return 1
   p12="$directory/partner-gateway-tls.p12"
   openssl pkcs12 -export -noenc -out "$p12" -inkey "$gateway_key" -in "$gateway_cert" \
-    -passout pass: 2>/dev/null
-  CP_PARTNER_CLIENT_CA="$(openssl x509 -in "$ca_cert" -outform DER | base64 -w0)"
+    -passout pass: 2>/dev/null || return 1
+  CP_PARTNER_CLIENT_CA="$(openssl x509 -in "$ca_cert" -outform DER | base64 -w0)" || return 1
   body="$directory/secret-body.json"
   encoded_file="$directory/gateway-p12.b64"
-  base64 -w0 "$p12" >"$encoded_file"
+  base64 -w0 "$p12" >"$encoded_file" || return 1
   cp_partner_write_secret partner-gateway-tls "$encoded_file" \
-    application/x-pkcs12 "$body"
+    application/x-pkcs12 "$body" || {
+    local status=$?
+    echo "Could not write secret partner-gateway-tls." >&2
+    return "$status"
+  }
 
   CP_PARTNER_CLIENT_THUMBPRINTS='{}'
   cp_partner_directory || { echo "Partner directory is invalid."; return 1; }
@@ -109,28 +121,36 @@ cp_partner_generate() {
     client_cert="$directory/client-${index}.crt"
     client_csr="$directory/client-${index}.csr"
     openssl req -new -newkey rsa:2048 -nodes -keyout "$client_key" -out "$client_csr" \
-      -subj "/CN=$partition" 2>/dev/null
+      -subj "/CN=$partition" 2>/dev/null || return 1
     openssl x509 -req -in "$client_csr" -CA "$ca_cert" -CAkey "$ca_key" \
       -CAcreateserial -days 30 -out "$client_cert" \
-      -extfile <(printf 'extendedKeyUsage=clientAuth\n') 2>/dev/null
-    chmod 600 "$client_key" "$client_cert"
+      -extfile <(printf 'extendedKeyUsage=clientAuth\n') 2>/dev/null || return 1
+    chmod 600 "$client_key" "$client_cert" || return 1
     client_p12="$directory/client-${index}.p12"
     openssl pkcs12 -export -noenc -out "$client_p12" -inkey "$client_key" -in "$client_cert" \
-      -certfile "$ca_cert" -passout pass: 2>/dev/null
-    thumbprint="$(openssl x509 -in "$client_cert" -noout -fingerprint -sha1)"
+      -certfile "$ca_cert" -passout pass: 2>/dev/null || return 1
+    thumbprint="$(openssl x509 -in "$client_cert" -noout -fingerprint -sha1)" || return 1
     thumbprint="${thumbprint#*=}"
     thumbprint="${thumbprint//:/}"
     CP_PARTNER_CLIENT_THUMBPRINTS="$(jq -c --arg app "$application" --arg thumb "$thumbprint" \
-      '. + {($app):$thumb}' <<<"$CP_PARTNER_CLIENT_THUMBPRINTS")"
+      '. + {($app):$thumb}' <<<"$CP_PARTNER_CLIENT_THUMBPRINTS")" || return 1
     encoded_file="$directory/client-${index}-p12.b64"
-    base64 -w0 "$client_p12" >"$encoded_file"
+    base64 -w0 "$client_p12" >"$encoded_file" || return 1
     cp_partner_write_secret "partner-test-client-$partition" "$encoded_file" \
-      application/x-pkcs12 "$body"
+      application/x-pkcs12 "$body" || {
+      local status=$?
+      echo "Could not write secret partner-test-client-$partition." >&2
+      return "$status"
+    }
   done
-  rm -f "$ca_key" "$directory/ca.srl"
+  rm -f "$ca_key" "$directory/ca.srl" || return 1
   cp_partner_write_secret partner-test-issuer "$CP_PARTNER_KEY_FILE" \
-    application/x-pem-file "$body"
-  rm -f "$public_file" "$body" "$encoded_file"
+    application/x-pem-file "$body" || {
+    local status=$?
+    echo "Could not write secret partner-test-issuer." >&2
+    return "$status"
+  }
+  rm -f "$public_file" "$body" "$encoded_file" || return 1
   export CP_PARTNER_GATEWAY_DNS_LABEL CP_PARTNER_GATEWAY_CERTIFICATE CP_PARTNER_CLIENT_CA
   export CP_PARTNER_CLIENT_THUMBPRINTS CP_PARTNER_ISSUER_KEY
 }
