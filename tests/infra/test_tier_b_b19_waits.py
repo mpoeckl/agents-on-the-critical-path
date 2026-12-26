@@ -167,3 +167,34 @@ echo "$UPGRADE_READ_TRANSIENT"
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[-1] == transient
     assert "private-detail" not in result.stdout + result.stderr
+
+
+def test_upgrade_progress_tracks_nodes_and_preserves_signal_on_read_failure(tmp_path: Path) -> None:
+    (tmp_path / "kubeconfig").touch()
+    result = _bash(
+        _source("tier-b-k8s-upgrade.sh")
+        + f"""
+UPGRADE_TEMP_DIR='{tmp_path}'
+upgrade_read_cluster() {{
+  UPGRADE_CLUSTER='{{"kubernetesVersion":"1.33.5","provisioningState":"Updating"}}'
+  UPGRADE_POOLS='[{{"name":"system","provisioningState":"Updating"}}]'
+}}
+version=1.33.5
+kubectl() {{
+  [ "$version" != unavailable ] || return 1
+  printf '%s\\n' '{{"items":[{{"metadata":{{"name":"node1"}},"status":{{"nodeInfo":{{"kubeletVersion":"v'$version'"}},"conditions":[{{"type":"Ready","status":"True"}}]}}}}]}}'
+}}
+set +e
+upgrade_progress
+version=1.34.2
+upgrade_progress
+version=unavailable
+upgrade_progress
+"""
+    )
+    assert result.returncode == 1, result.stderr
+    tokens = result.stdout.splitlines()
+    assert len(tokens) == 3
+    assert tokens[0] != tokens[1]
+    assert tokens[1] == tokens[2]
+    assert "v1.34.2" in tokens[1]

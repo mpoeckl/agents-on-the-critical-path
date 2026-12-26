@@ -253,6 +253,7 @@ def test_azure_calls_stay_in_site_resource_group(tmp_path: Path) -> None:
         assert call[:2] in (
             ["stack", "group"],
             ["connectedk8s", "show"],
+            ["connectedk8s", "proxy"],
             ["aksarc", "show"],
             ["aksarc", "nodepool"],
             ["aksarc", "get-upgrades"],

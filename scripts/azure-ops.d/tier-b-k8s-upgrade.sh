@@ -110,8 +110,40 @@ upgrade_report_final() {
   fi
 }
 
+upgrade_refresh_proxy() {
+  local kubeconfig="${UPGRADE_TEMP_DIR:-}/kubeconfig"
+  if [ -n "${UPGRADE_TEMP_DIR:-}" ] && [ -n "${TIER_B_SITE_PROXY_PID:-}" ] &&
+    { ! kill -0 "$TIER_B_SITE_PROXY_PID" 2>/dev/null ||
+      (( SECONDS - ${UPGRADE_PROXY_STARTED:-0} >= 2100 )); }; then
+    tier_b_site_stop_proxy
+    rm -f -- "$kubeconfig"
+    tier_b_site_start_proxy "$kubeconfig" "$UPGRADE_TEMP_DIR/proxy.log" >/dev/null 2>&1 || true
+    UPGRADE_PROXY_STARTED=$SECONDS
+  fi
+}
+
+upgrade_node_signal() {
+  local kubeconfig="${UPGRADE_TEMP_DIR:-}/kubeconfig" nodes
+  [ -n "${UPGRADE_TEMP_DIR:-}" ] && [ -f "$kubeconfig" ] || return 1
+  nodes="$(KUBECONFIG="$kubeconfig" kubectl --request-timeout=5s get nodes -o json 2>/dev/null)" || return 1
+  jq -ce '
+    if (.items | type) != "array" then error("invalid nodes") else
+      [.items[] | [
+        (.metadata.name // ""),
+        (.status.nodeInfo.kubeletVersion // ""),
+        ([.status.conditions[]? | select(.type == "Ready") | .status] | first // "Unknown")
+      ]] | sort_by(.[0])
+    end
+  ' <<<"$nodes" 2>/dev/null
+}
+
+upgrade_cleanup() {
+  tier_b_site_stop_proxy || true
+  [ -z "${UPGRADE_TEMP_DIR:-}" ] || rm -rf -- "$UPGRADE_TEMP_DIR"
+}
+
 upgrade_progress() {
-  local state token
+  local state token nodes
   if ! upgrade_read_cluster >/dev/null; then
     if [ "${UPGRADE_READ_TRANSIENT:-false}" = true ]; then
       printf '%s\n' "${UPGRADE_PROGRESS_TOKEN:-}"
@@ -120,10 +152,15 @@ upgrade_progress() {
     return 2
   fi
   state="$(jq -r '.properties.provisioningState // .provisioningState // "unknown"' <<<"$UPGRADE_CLUSTER")"
-  token="$(jq -cn --arg state "$state" --argjson cluster "$UPGRADE_CLUSTER" --argjson pools "$UPGRADE_POOLS" '
+  upgrade_refresh_proxy
+  if nodes="$(upgrade_node_signal)"; then
+    UPGRADE_NODE_SIGNAL="$nodes"
+  fi
+  token="$(jq -cn --arg state "$state" --argjson cluster "$UPGRADE_CLUSTER" --argjson pools "$UPGRADE_POOLS" \
+    --argjson nodes "${UPGRADE_NODE_SIGNAL:-null}" '
     [$state, ($cluster.properties.kubernetesVersion // $cluster.kubernetesVersion),
-     [$pools[] | [(.name // ""), (.properties.kubernetesVersion // .kubernetesVersion // ""),
-       (.properties.provisioningState // .provisioningState // "")]] | sort_by(.[0])]'
+     ([$pools[] | [(.name // ""), (.properties.kubernetesVersion // .kubernetesVersion // ""),
+       (.properties.provisioningState // .provisioningState // "")]] | sort_by(.[0])), $nodes]'
   )"
   UPGRADE_PROGRESS_TOKEN="$token"
   printf '%s\n' "$token"
@@ -215,8 +252,12 @@ main() {
     return 1
   fi
   fi
+  UPGRADE_TEMP_DIR="$(mktemp -d)" || return 1
+  trap upgrade_cleanup EXIT
+  tier_b_site_start_proxy "$UPGRADE_TEMP_DIR/kubeconfig" "$UPGRADE_TEMP_DIR/proxy.log" >/dev/null 2>&1 || true
+  UPGRADE_PROXY_STARTED=$SECONDS
   wait_status=0
-  cp_wait_progress "Kubernetes upgrade" "${CP_UPGRADE_STALL_SECONDS:-1200}" upgrade_progress || wait_status=$?
+  cp_wait_progress "Kubernetes upgrade" "${CP_UPGRADE_STALL_SECONDS:-3600}" upgrade_progress || wait_status=$?
   if [ "$wait_status" -ne 0 ]; then
     echo "The Kubernetes upgrade did not finish."
     upgrade_report_final failure
