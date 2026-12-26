@@ -3476,6 +3476,31 @@ def test_site_down_waits_for_deleting_stack(tmp_path: Path) -> None:
     assert not any(call[:3] == ["stack", "group", "delete"] for call in calls)
 
 
+@pytest.mark.parametrize("state", ["deleting", "succeeded"])
+def test_site_down_stack_wait_is_resumable(state: str) -> None:
+    command = f"""
+source scripts/azure-ops.d/_tier_b_site.sh
+source <(sed '/^source .*_tier_b_site.sh/d; $d' scripts/azure-ops.d/tier-b-site-down.sh)
+cp_init() {{ RG_SITE=rg; }}
+cp_deadline() {{ :; }}
+tier_b_load_platform() {{ :; }}
+cp_stack_state() {{ echo {state}; }}
+cp_stack_settle() {{ echo settling; return 75; }}
+tier_b_site_cleanup_import_disk() {{ :; }}
+az() {{ return 1; }}
+cp_stack_down() {{ echo "no-wait=$CP_STACK_NO_WAIT"; return 75; }}
+status=0
+main {RUN} || status=$?
+printf 'status=%s\\n' "$status"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "status=75" in result.stdout
+    assert ("settling" if state == "deleting" else "no-wait=true") in result.stdout
+
+
 @pytest.mark.parametrize(
     ("stdout", "stderr", "exit_code", "expected", "status"),
     [
@@ -3938,7 +3963,7 @@ def test_tier_b_site_down_fails_when_a_tagged_site_resource_remains(tmp_path: Pa
         ),
         "tags": {"layer": "tier-b-site", "run": RUN},
     }
-    env = _site_down_environment(tmp_path, [resource])
+    env = _site_down_environment(tmp_path, [resource]) | {"SQL_DELETE_FAIL": "1"}
     result = subprocess.run(
         ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-down.sh"), RUN],
         env=env,

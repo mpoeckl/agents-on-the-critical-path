@@ -81,9 +81,15 @@ tier_b_site_remove_leftovers() {
     esac
     if [ "${type,,}" = "microsoft.azurestackhci/virtualmachineinstances" ]; then
       # VM instances require the Azure Local VM delete command even when their parents exist.
-      TIER_B_ORPHAN=true tier_b_remove_resource "$type" "$name" "$id" || return 1
+      TIER_B_ORPHAN=true tier_b_remove_resource "$type" "$name" "$id" || {
+        printf 'Remaining Tier B site resource: %s %s\n' "$type" "$name"
+        return 1
+      }
     else
-      TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id" || return 1
+      TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id" || {
+        printf 'Remaining Tier B site resource: %s %s\n' "$type" "$name"
+        return 1
+      }
     fi
   done <<<"$targets"
 }
@@ -103,13 +109,12 @@ main() {
   TIER_B_SITE_STACK="$(tier_b_site_stack_name "$CP_RUN_ID")"
   TIER_B_SITE_CLUSTER="$(tier_b_site_cluster_name "$CP_RUN_ID")"
   tier_b_load_platform || return 1
-  local removed=0 state registry disk_name remaining resources leftovers extension_status
+  local removed=0 state registry disk_name remaining resources leftovers extension_status status=0
   local sql_instances sql_leftovers type name
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   if ! tier_b_site_stack_state_final "$state"; then
-    remaining="$(cp_remaining)"
-    (( remaining > 0 )) || return 1
-    cp_wait "Tier B site stack operation ($state)" "$remaining" tier_b_site_stack_finished || return 1
+    cp_stack_settle "$TIER_B_SITE_STACK" "$RG_SITE" || return $?
+    state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   fi
   disk_name="sqlimg${CP_RUN_ID#r}"
   if ! tier_b_site_cleanup_import_disk "$disk_name"; then
@@ -132,14 +137,16 @@ main() {
     fi
   fi
   if [ "$state" != not-found ]; then
-    cp_stack_down "$TIER_B_SITE_STACK" "$RG_SITE" || {
+    CP_STACK_NO_WAIT=true cp_stack_down "$TIER_B_SITE_STACK" "$RG_SITE" || status=$?
+    if (( status != 0 )); then
+      case "$status" in 4|75) return "$status" ;; esac
       if az aksarc show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
         --only-show-errors --output none >/dev/null 2>&1; then
         az aksarc delete --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
           --yes --only-show-errors --output none >/dev/null || return 1
       fi
-      cp_stack_down "$TIER_B_SITE_STACK" "$RG_SITE" || return 1
-    }
+      CP_STACK_NO_WAIT=true cp_stack_down "$TIER_B_SITE_STACK" "$RG_SITE" || return $?
+    fi
     removed=1
   fi
 
@@ -159,7 +166,7 @@ main() {
   fi
 
   tier_b_site_remove_leftovers "$CP_RUN_ID" || {
-    echo "Tier B site leftover cleanup is incomplete."
+    echo "Tier B site cleanup is incomplete."
     return 1
   }
   resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1

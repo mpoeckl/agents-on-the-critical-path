@@ -2100,6 +2100,26 @@ printf 'status=%s\\n' "$status"
     assert "status=4" in result.stdout
 
 
+def test_tier_b_down_propagates_site_removal_continuation() -> None:
+    command = f"""
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-down.sh)
+cp_init() {{ RG_SITE=rg; }}
+cp_deadline() {{ :; }}
+az() {{ printf '[{{"name":"cp-tierb-site-{RUN}"}}]\\n'; }}
+bash() {{ return 75; }}
+status=0
+main {RUN} || status=$?
+printf 'status=%s\\n' "$status"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "status=75" in result.stdout
+    assert "Tier B cleanup reached the maximum run time" in result.stdout
+
+
 def test_tier_b_down_removes_site_leftovers_without_site_stack(tmp_path: Path) -> None:
     nic = _resource(
         "Microsoft.AzureStackHCI/networkInterfaces",
