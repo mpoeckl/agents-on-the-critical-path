@@ -263,7 +263,7 @@ main() {
   CP_RELEASE_JSON="$release_json"
   export CP_RELEASE_JSON
   TIER_B_SITE_FAILED_STEP="pinned versions"
-  tier_b_site_check_versions "$region" "$custom_location_id" || return 1
+  tier_b_site_check_versions "$region" "$custom_location_id" || return $?
   CP_AZURE_LOCAL_KUBERNETES_VERSION="$(tier_b_site_bom_version \
     'AKS on Azure Local Kubernetes')" || return 1
   CP_ARC_NETWORKING_EXTENSION_VERSION="$(tier_b_site_bom_version \

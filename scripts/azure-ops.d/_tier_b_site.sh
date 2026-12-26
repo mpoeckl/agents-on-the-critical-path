@@ -181,6 +181,10 @@ tier_b_site_json_read() {
   error_file="$(mktemp)"
   response="$("$@" 2>"$error_file")" || status=$?
   if (( status != 0 )); then
+    if (( status == 75 )); then
+      rm -f -- "$error_file"
+      return 75
+    fi
     if [ "$quiet_unavailable" = true ] && [ -s "$error_file" ]; then
       TIER_B_SITE_ERROR="$(head -n 1 "$error_file" | cut -c1-300)"
       if tier_b_site_listing_unavailable "$(<"$error_file")"; then
@@ -274,6 +278,7 @@ tier_b_site_read_kubernetes_versions() {
     2)
       TIER_B_SITE_KUBERNETES_VERSIONS="$(tier_b_site_kubernetes_text_versions <<<"$TIER_B_SITE_TEXT")"
       ;;
+    75) return 75 ;;
     *)
       return 1
       ;;
@@ -285,6 +290,23 @@ tier_b_site_kubernetes_version_ready() {
   tier_b_site_read_kubernetes_versions "$custom_location" >/dev/null 2>&1 || return 1
   [ "$(tier_b_site_kubernetes_version_state "$expected" \
     "$TIER_B_SITE_KUBERNETES_VERSIONS")" = ready ]
+}
+
+tier_b_site_kubernetes_image_probe() {
+  local custom_location="$1" expected="$2"
+  tier_b_site_read_kubernetes_versions "$custom_location" >/dev/null 2>&1 || return 1
+  if [ "$(tier_b_site_kubernetes_version_state "$expected" \
+    "$TIER_B_SITE_KUBERNETES_VERSIONS")" = ready ]; then
+    return 0
+  fi
+  jq -c '
+    [.. | objects | (.patchVersions // .patch_versions // empty)
+      | to_entries[] | .key as $version
+      | .value.readiness[]? | [$version, (.osType // .os_type // ""),
+        (.osSku // .os_sku // ""), (.ready // false)]]
+    | sort
+  ' <<<"$TIER_B_SITE_JSON"
+  return 1
 }
 
 tier_b_site_require_version() {
@@ -371,10 +393,9 @@ tier_b_site_require_kubernetes_version() {
       # The Azure Local instance provisions the node images of the offered versions after its
       # deployment, so a new instance can offer the pinned version before its image is ready.
       printf 'Pinned Kubernetes version %s is offered, but its Linux image is not ready.\n' "$expected"
-      CP_WAIT_INTERVAL="${CP_KUBERNETES_IMAGE_WAIT_INTERVAL:-60}" \
-        cp_wait "the Linux image of Kubernetes version $expected" \
-        "${CP_KUBERNETES_IMAGE_WAIT_SECONDS:-1800}" \
-        tier_b_site_kubernetes_version_ready "$custom_location" "$expected"
+      cp_wait_progress "the Linux image of Kubernetes version $expected" \
+        "${CP_STALL_SECONDS:-1200}" \
+        tier_b_site_kubernetes_image_probe "$custom_location" "$expected"
       return
       ;;
   esac
@@ -389,16 +410,18 @@ tier_b_site_require_kubernetes_version() {
 
 tier_b_site_check_versions() {
   local region="$1" custom_location="$2"
-  local kubernetes arc_networking sql_extension
+  local kubernetes arc_networking sql_extension status=0
   kubernetes="$(tier_b_site_bom_version 'AKS on Azure Local Kubernetes')" || return 1
   arc_networking="$(tier_b_site_bom_version 'Azure Arc networking extension')" || return 1
   sql_extension="$(tier_b_site_bom_version 'WindowsAgent.SqlServer extension')" || return 1
 
-  tier_b_site_read_kubernetes_versions "$custom_location" || {
+  tier_b_site_read_kubernetes_versions "$custom_location" || status=$?
+  if (( status != 0 )); then
+    (( status != 75 )) || return 75
     echo "Available Kubernetes versions: none reported"
     return 1
-  }
-  tier_b_site_require_kubernetes_version "$kubernetes" "$custom_location" || return 1
+  fi
+  tier_b_site_require_kubernetes_version "$kubernetes" "$custom_location" || return $?
 
   tier_b_site_require_listed_version "microsoft.arcnetworking" "$arc_networking" \
     "the published Azure Arc networking extension versions" \

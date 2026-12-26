@@ -3188,8 +3188,9 @@ def test_kubernetes_image_waits_for_linux_readiness(tmp_path: Path, eventually_r
             [_kubernetes_versions({"1.33.5": False}), _kubernetes_versions({"1.33.5": True})]
         )
     env = _version_check_environment(tmp_path, responses)
-    env["CP_KUBERNETES_IMAGE_WAIT_INTERVAL"] = "1"
-    env["CP_KUBERNETES_IMAGE_WAIT_SECONDS"] = "3"
+    env["CP_WAIT_INTERVAL"] = "1"
+    env["CP_STALL_SECONDS"] = "2"
+    env["BASH_ENV"] = str(_wait_clock_hook(tmp_path))
     result = _run_version_check(env)
     assert "Pinned Kubernetes version 1.33.5 is offered, but its Linux image is not ready." in (
         result.stdout
@@ -3205,11 +3206,49 @@ def test_kubernetes_image_waits_for_linux_readiness(tmp_path: Path, eventually_r
         ]
     else:
         assert result.returncode != 0
-        assert re.search(
-            r"Timed out waiting for the Linux image of Kubernetes version 1\.33\.5 after \d+s\.",
-            result.stdout,
-        )
+        assert "the Linux image of Kubernetes version 1.33.5: stalled" in result.stderr
         assert len(calls) == len(kubernetes_calls)
+
+
+def test_kubernetes_image_wait_tracks_readiness_for_40_minutes(tmp_path: Path) -> None:
+    responses = []
+    for index in range(6):
+        response = _kubernetes_versions({"1.33.5": False, f"1.32.{index}": True})
+        responses.append(response)
+    responses.append(_kubernetes_versions({"1.33.5": True}))
+    env = _version_check_environment(tmp_path, responses)
+    hook = tmp_path / "clock.sh"
+    hook.write_text("cp_sleep() { SECONDS=$((SECONDS + 600)); }\n", encoding="utf-8")
+    env.update(BASH_ENV=str(hook), CP_WAIT_INTERVAL="0", CP_STALL_SECONDS="1200")
+    result = _run_version_check(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert sum(call[:2] == ["aksarc", "get-versions"] for call in calls) == 7
+
+
+def test_kubernetes_image_wait_returns_75_at_maximum_runtime(tmp_path: Path) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": False})])
+    env["CP_MAX_MINUTES"] = "0"
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+RG_SITE=rg-test
+tier_b_site_read_kubernetes_versions() {
+  TIER_B_SITE_KUBERNETES_VERSIONS=$'1.33.5\\tnot-ready'
+}
+tier_b_site_check_versions westeurope location
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 75, result.stdout + result.stderr
+
+
+def test_kubernetes_version_read_returns_75_at_maximum_runtime(tmp_path: Path) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": False})])
+    env["CP_MAX_MINUTES"] = "0"
+    result = _run_version_check(env)
+    assert result.returncode == 75, result.stdout + result.stderr
+    assert "none reported" not in result.stdout
 
 
 def test_site_installs_versioned_and_auto_installed_cli_extensions(tmp_path: Path) -> None:
