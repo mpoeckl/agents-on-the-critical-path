@@ -31,6 +31,9 @@ tier_configuration_terminal() {
     <<<"$resource")" || return 1
   [[ "$state" =~ ^[a-z-]{1,20}$ ]] || state=unknown
   TIER_CONFIGURATION_STATE="$state"
+  jq -r '[((.statuses // .properties.statuses // [])[]?) |
+    select(.complianceState == "Compliant")] | "compliant objects: \(length)"' <<<"$resource" ||
+    return 1
   case "$state" in
     compliant)
       TIER_JOB_STATE="passed"

@@ -804,6 +804,48 @@ def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
     assert "LogMessage" not in query
 
 
+@pytest.mark.parametrize("progress", [True, False])
+def test_tier_a_test_wait_tracks_individual_object_compliance(progress: bool) -> None:
+    script = """
+source "$1"
+eval "$(sed -n '/^tier_configuration_terminal() {/,/^}/p' "$2")"
+CP_WAIT_INTERVAL=0
+CP_PROGRESS_SECONDS=1
+RG_SITE=rg-site
+polls=0
+site_cluster_name() { echo arc-cp-r111111; }
+site_nodes_running() { polls=$((polls + 1)); SECONDS=$((SECONDS + 2)); }
+tier_query_logs() { return 1; }
+az() {
+  local count=0 state=Non-Compliant
+  if [ "$PROGRESS" = true ]; then
+    count=$((polls - 1))
+    [ "$count" -lt 3 ] || state=Compliant
+  fi
+  jq -cn --arg state "$state" --argjson count "$count" '{
+    complianceState:$state,
+    statuses:[range(0;3) | {
+      complianceState:(if . < $count then "Compliant" else "Non-Compliant" end)
+    }]
+  }'
+}
+cp_wait_progress "Tier A test Job" 3 tier_configuration_terminal
+"""
+    result = subprocess.run(  # noqa: S603
+        ["bash", "-c", script, "bash", str(ROOT / "scripts/azure-ops.d/_site.sh"), str(COMMAND)],  # noqa: S607
+        env=os.environ | {"PROGRESS": str(progress).lower()},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    if progress:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode == 4
+        assert "Tier A test Job: stalled" in result.stderr
+
+
 def test_tier_a_test_waits_through_non_compliant_configuration_state(
     tier_command_environment: dict[str, str],
 ) -> None:
