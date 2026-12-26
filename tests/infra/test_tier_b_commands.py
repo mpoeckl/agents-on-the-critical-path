@@ -827,6 +827,45 @@ def test_tier_b_up_does_not_continue_without_progress(tmp_path: Path) -> None:
     assert not _has_mutation(_calls(env))
 
 
+@pytest.mark.parametrize("mode", ["operation", "substatuses"])
+def test_tier_b_bootstrap_active_operation_does_not_stall(tmp_path: Path, mode: str) -> None:
+    count = tmp_path / "count"
+    command = f"""
+source scripts/azure-ops.d/_tier_b_site.sh
+source <(sed '/^source .*_tier_b_site.sh/d; $d' scripts/azure-ops.d/tier-b-up.sh)
+RG_SITE=rg; TIER_B_STACK=host; CP_STALL_SECONDS=2; CP_WAIT_INTERVAL=0
+unset SECONDS; SECONDS=0
+cp_remaining() {{ echo 60; }}
+cp_sleep() {{ SECONDS=$((SECONDS + 1)); }}
+tier_b_host_stack_state() {{
+  local n=0
+  [ ! -f {shlex.quote(str(count))} ] || n="$(cat {shlex.quote(str(count))})"
+  printf '%s' "$((n + 1))" > {shlex.quote(str(count))}
+  if (( n < 7 )); then echo deploying; else echo succeeded; fi
+}}
+tier_b_site_stack_progress() {{ printf 'deploying\\n[]\\n'; }}
+tier_b_site_stack_observe() {{ echo '{{"active":{str(mode == "operation").lower()},"snapshot":[]}}'; }}
+tier_b_extension_present() {{ return 1; }}
+az() {{
+  if [ "{mode}" = substatuses ]; then
+    printf '{{"instanceView":{{"substatuses":[{{"code":"Progress/%s"}}]}}}}\\n' "$SECONDS"
+  else
+    echo '{{}}'
+  fi
+}}
+status=0
+tier_b_wait_bootstrap {RUN} || status=$?
+printf 'status=%s\\n' "$status"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "status=0" in result.stdout
+    assert int(count.read_text()) == 8
+    assert "stalled" not in result.stdout
+
+
 def _host_wait(
     tmp_path: Path, snapshots: list[str], **settings: str
 ) -> subprocess.CompletedProcess[str]:

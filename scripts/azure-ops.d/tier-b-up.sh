@@ -2,7 +2,7 @@
 # Usage: ./deploy.sh tier-b-up <run> [<instance region>] [--force]
 # Creates or resumes the nested Azure Local host and follows its deployment.
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
 
 TIER_B_PARAMETERS_FILE=""
 TIER_B_SECRET_NAME=""
@@ -44,15 +44,13 @@ tier_b_up_continuation() {
 
 tier_b_wait_bootstrap() {
   local run="$1" stall="${CP_STALL_SECONDS:-1200}" interval="${CP_WAIT_INTERVAL:-15}"
-  local state previous="" changed=$SECONDS elapsed remaining delay present
+  local state previous="" changed=$SECONDS elapsed remaining delay present snapshot observed active
+  local extension_view fingerprint last_snapshot="" last_extension_view=""
   [[ "$stall" =~ ^[0-9]+$ && "$interval" =~ ^[0-9]+$ ]] || return 1
   while true; do
     remaining="$(cp_remaining)"
     if (( remaining <= 0 )); then
-      [ "${TIER_B_BOOTSTRAP_PROGRESS:-false}" = true ] && return 2
-      echo "Tier B bootstrap deadline reached without observed progress."
-      tier_b_report_stack_failure "$run"
-      return 1
+      return 2
     fi
     state="$(CP_AZ_RETRY_NOT_FOUND="${TIER_B_NEW_STACK:-false}" \
       tier_b_host_stack_state 2>/dev/null)" || state=unknown
@@ -82,14 +80,33 @@ tier_b_wait_bootstrap() {
         fi
         ;;
     esac
-    if [ "$state" != "$previous" ] && [ "$state" != unknown ]; then
+    active=false
+    snapshot="$(TIER_B_SITE_STACK="$TIER_B_STACK" tier_b_site_stack_progress 2>/dev/null)" || snapshot=""
+    if [ -n "$snapshot" ]; then
+      observed="$(tier_b_site_stack_observe "$snapshot" "$(date +%s)" 2147483647)" || return 1
+      active="$(jq -r '.active' <<<"$observed")"
+      snapshot="$(jq -c '.snapshot' <<<"$observed")"
+      last_snapshot="$snapshot"
+    fi
+    extension_view="$(az vm extension show --resource-group "$RG_SITE" \
+      --vm-name "$(tier_b_vm_name "$run")" --name Bootstrap --instance-view \
+      -o json --only-show-errors 2>/dev/null |
+      jq -c '[.instanceView.substatuses[]?.code // empty, .substatuses[]?.code // empty]' \
+        2>/dev/null)" || extension_view=""
+    [ -z "$extension_view" ] || last_extension_view="$extension_view"
+    fingerprint="$state|$last_snapshot|$last_extension_view"
+    if [ "$fingerprint" != "$previous" ] && [ "$state" != unknown ]; then
       [ -z "$previous" ] || TIER_B_BOOTSTRAP_PROGRESS=true
-      previous="$state"
+      previous="$fingerprint"
       changed=$SECONDS
+    fi
+    if [ "$active" = true ]; then
+      changed=$SECONDS
+      TIER_B_BOOTSTRAP_PROGRESS=true
     fi
     elapsed=$((SECONDS - changed))
     if (( elapsed >= stall )); then
-      printf 'Tier B bootstrap stalled: last progress %s; no change for %ss.\n' "${previous:-none}" "$elapsed"
+      printf 'Tier B bootstrap stalled: last state %s; no change for %ss.\n' "$state" "$elapsed"
       tier_b_report_stack_failure "$run"
       return 1
     fi
