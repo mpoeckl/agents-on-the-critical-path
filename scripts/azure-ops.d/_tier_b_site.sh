@@ -1700,7 +1700,7 @@ tier_b_site_continue() {
 }
 
 tier_b_site_sql_extension_state() {
-  local state error_file error
+  local state error_file error status
   error_file="$(mktemp)" || return 1
   if state="$(CP_AZ_EXPECT_NOT_FOUND=true \
     az connectedmachine extension show \
@@ -1712,8 +1712,10 @@ tier_b_site_sql_extension_state() {
     [[ "$state" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] || state=unknown
     printf '%s\n' "$state"
   else
+    status=$?
     error="$(<"$error_file")"
     rm -f -- "$error_file"
+    [ "$status" -ne 75 ] || return 75
     if cp_is_not_found "$error"; then
       echo not-found
     else
@@ -1724,23 +1726,42 @@ tier_b_site_sql_extension_state() {
 }
 
 tier_b_site_wait_sql_extension() {
-  local state previous="" started="$SECONDS" elapsed stop=$((SECONDS + 1200)) remaining delay
+  local state previous="" started="$SECONDS" changed="$SECONDS" elapsed remaining delay active status
+  local stall="${CP_STALL_SECONDS:-1200}"
+  [[ "$stall" =~ ^[1-9][0-9]*$ ]] || return 1
   while true; do
-    state="$(tier_b_site_sql_extension_state)" || return 1
+    status=0
+    state="$(tier_b_site_sql_extension_state)" || status=$?
+    (( status == 0 )) || return "$status"
     if [ "$state" != "$previous" ]; then
       elapsed=$((SECONDS - started))
       printf 'SQL Server extension provisioning state: %s (elapsed %ss)\n' "$state" "$elapsed"
       previous="$state"
+      changed=$SECONDS
     fi
-    case "$state" in
-      not-found|Succeeded|Failed|Canceled) return 0 ;;
+    active=false
+    case "${state,,}" in
+      not-found|succeeded|failed|canceled|cancelled) return 0 ;;
+      creating|updating|installing|running|accepted|inprogress|provisioning|pending|notstarted)
+        changed=$SECONDS; active=true ;;
     esac
     remaining="$(cp_remaining)"
-    (( remaining > 1 && SECONDS < stop )) || return 0
-    delay=$((stop - SECONDS))
+    (( remaining > 1 )) || return 2
+    if (( SECONDS - changed >= stall )); then
+      printf 'SQL Server extension stalled in state %s.\n' "$state" >&2
+      return 4
+    fi
+    delay=60
+    if [ "$active" = false ] && (( delay > stall - (SECONDS - changed) )); then
+      delay=$((stall - (SECONDS - changed)))
+    fi
     (( delay <= remaining )) || delay="$remaining"
-    (( delay <= 60 )) || delay=60
-    cp_sleep "$delay"
+    status=0
+    cp_sleep "$delay" || status=$?
+    if (( status != 0 )); then
+      [ "$status" -eq 75 ] && return 75
+      return 1
+    fi
   done
 }
 
@@ -1803,16 +1824,26 @@ tier_b_site_has_transient_failures() {
 }
 
 tier_b_site_apply_stack() {
-  local version="$1" root="$2" parameters="$3" remaining attempt status
+  local version="$1" root="$2" parameters="$3" remaining attempt retry_attempt status extension_state
   TIER_B_SITE_FAILED_STEP="apply the Tier B site stack"
-  # Submission failures and accepted asynchronous conflicts share one retry budget.
-  for attempt in 1 2 3 4; do
+  # SQL extension conflicts may outlast the shared retry budget while provisioning is active.
+  attempt=0
+  while true; do
+    attempt=$((attempt + 1))
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$version"
       return 0
     fi
-    tier_b_site_wait_sql_extension || return 1
+    status=0
+    tier_b_site_wait_sql_extension || status=$?
+    if (( status != 0 )); then
+      if (( status == 2 || status == 75 )); then
+        tier_b_site_continue "$CP_RUN_ID" "$version"
+        return 0
+      fi
+      return "$status"
+    fi
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$version"
@@ -1845,11 +1876,29 @@ tier_b_site_apply_stack() {
       if tier_b_site_stack_succeeded; then
         return 0
       fi
-      if [ "$attempt" -lt 4 ] && tier_b_site_has_transient_failures; then
+      if tier_b_site_has_transient_failures; then
+        retry_attempt="$attempt"
+        if [ "$attempt" -ge 4 ]; then
+          extension_state=""
+          if [[ ", ${TIER_B_SITE_TRANSIENT_CODES,,}, " == *", hcrp409, "* ]]; then
+            status=0
+            extension_state="$(tier_b_site_sql_extension_state)" || status=$?
+            if (( status == 75 )); then
+              tier_b_site_continue "$CP_RUN_ID" "$version"
+              return 0
+            fi
+            (( status == 0 )) || return "$status"
+          fi
+          case "${extension_state,,}" in
+            creating|updating|installing|running|accepted|inprogress|provisioning|pending|notstarted)
+              retry_attempt=3 ;;
+            *) echo "Tier B site stack deployment did not succeed."; return 1 ;;
+          esac
+        fi
         printf 'Transient deployment failure (%s), attempt %s.\n' \
           "${TIER_B_SITE_TRANSIENT_CODES:-unknown}" "$attempt" >&2
         status=0
-        cp_az_retry_delay "$attempt" || status=$?
+        cp_az_retry_delay "$retry_attempt" || status=$?
         if (( status != 0 )); then
           (( status == 124 )) || return 1
           tier_b_site_continue "$CP_RUN_ID" "$version"

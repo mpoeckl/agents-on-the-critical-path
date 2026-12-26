@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -4849,7 +4850,7 @@ else:
     assert "settings" not in result.stdout + result.stderr
 
 
-def test_site_sql_extension_wait_is_bounded_and_renews_sign_in(tmp_path: Path) -> None:
+def test_site_sql_extension_wait_continues_to_deadline_and_renews_sign_in(tmp_path: Path) -> None:
     env = _environment(
         tmp_path,
         """#!/usr/bin/env python3
@@ -4870,7 +4871,8 @@ print("Creating")
         'last_renewal=$(<"$RENEWAL_STATE"); '
         "if (( SECONDS - last_renewal >= 60 )); then "
         'echo renewed >>"$RENEWALS"; echo "$SECONDS" >"$RENEWAL_STATE"; fi; }; '
-        'started=$SECONDS; tier_b_site_wait_sql_extension; echo "Elapsed: $((SECONDS - started))"'
+        "started=$SECONDS; status=0; tier_b_site_wait_sql_extension || status=$?; "
+        'echo "Elapsed: $((SECONDS - started)) status=$status"'
     )
     env["RENEWALS"] = str(tmp_path / "renewals")
     env["RENEWAL_STATE"] = str(tmp_path / "renewal-state")
@@ -4878,14 +4880,118 @@ print("Creating")
         ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Elapsed: 1200" in result.stdout
+    assert "Elapsed: 1800 status=2" in result.stdout
     assert (
         result.stdout.splitlines().count(
             "SQL Server extension provisioning state: Creating (elapsed 0s)"
         )
         == 1
     )
-    assert len(Path(env["RENEWALS"]).read_text().splitlines()) == 20
+    assert len(Path(env["RENEWALS"]).read_text().splitlines()) == 30
+
+
+def test_site_sql_extension_active_for_over_thirty_minutes() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+unset SECONDS; SECONDS=0
+CP_DEADLINE=2400; CP_STALL_SECONDS=1200
+cp_sleep() { SECONDS=$((SECONDS + $1)); }
+tier_b_site_sql_extension_state() {
+  if (( SECONDS < 1860 )); then echo Creating; else echo Succeeded; fi
+}
+tier_b_site_wait_sql_extension
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Succeeded (elapsed 1860s)" in result.stdout
+
+
+def test_site_stack_waits_for_active_sql_extension_before_applying() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+unset SECONDS; SECONDS=0
+CP_RUN_ID=r1a2b3c; CP_DEADLINE=2400; CP_STALL_SECONDS=1200
+TIER_B_SITE_STACK=site; RG_SITE=rg
+cp_sleep() { SECONDS=$((SECONDS + $1)); }
+tier_b_site_sql_extension_state() {
+  if (( SECONDS < 1860 )); then echo Creating; else echo Succeeded; fi
+}
+cp_stack_up() { echo "apply at $SECONDS"; }
+tier_b_site_wait_progress() { return 0; }
+tier_b_site_stack_succeeded() { return 0; }
+tier_b_site_apply_stack abcdef0-1 . params
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "apply at 1860" in result.stdout
+
+
+def test_site_sql_extension_stalls_without_an_active_operation() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+unset SECONDS; SECONDS=0
+CP_DEADLINE=60; CP_STALL_SECONDS=2
+cp_sleep() { SECONDS=$((SECONDS + $1)); }
+tier_b_site_sql_extension_state() { echo unknown; }
+tier_b_site_wait_sql_extension
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert "SQL Server extension stalled" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("extension_state", "codes", "expected_status", "expected_applies"),
+    [
+        ("Creating", "HCRP409", 0, 5),
+        ("Creating", "HCRP409, Conflict", 0, 5),
+        ("Succeeded", "HCRP409", 1, 4),
+    ],
+)
+def test_site_stack_retries_hcrp409_beyond_budget_while_sql_extension_is_active(
+    extension_state: str, codes: str, expected_status: int, expected_applies: int
+) -> None:
+    command = f"""
+source scripts/azure-ops.d/_tier_b_site.sh
+CP_RUN_ID=r1a2b3c; CP_DEADLINE=$((SECONDS + 60)); TIER_B_SITE_STACK=site; RG_SITE=rg
+attempts=0
+tier_b_site_wait_sql_extension() {{ return 0; }}
+tier_b_site_sql_extension_state() {{ echo {shlex.quote(extension_state)}; }}
+cp_stack_up() {{ attempts=$((attempts + 1)); }}
+tier_b_site_wait_progress() {{ return 0; }}
+tier_b_site_stack_succeeded() {{ (( attempts >= 5 )); }}
+tier_b_site_has_transient_failures() {{ TIER_B_SITE_TRANSIENT_CODES={shlex.quote(codes)}; }}
+cp_az_retry_delay() {{ return 0; }}
+status=0
+tier_b_site_apply_stack abcdef0-1 . params || status=$?
+echo "applies=$attempts"
+exit "$status"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == expected_status, result.stdout + result.stderr
+    assert f"applies={expected_applies}" in result.stdout
+
+
+def test_site_sql_extension_wait_preserves_interruption() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+CP_DEADLINE=$((SECONDS + 60))
+cp_sleep() { return 75; }
+tier_b_site_sql_extension_state() { echo Creating; }
+tier_b_site_wait_sql_extension
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 75, result.stdout + result.stderr
 
 
 def test_site_sql_extension_read_failure_does_not_print_response(tmp_path: Path) -> None:
