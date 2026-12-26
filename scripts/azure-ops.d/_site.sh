@@ -1593,6 +1593,9 @@ site_on_exit() {
     return 0
   fi
   if [ "${SITE_CREATED:-false}" = true ]; then
+    CP_DEADLINE=$((SECONDS + 1800))
+    CP_MAX_END_EPOCH=$(($(date +%s) + 1800))
+    export CP_DEADLINE CP_MAX_END_EPOCH
     if [ "${SITE_PHASE:-}" = "wait for Azure Arc connection" ]; then
       site_node_boot_diagnostics || true
     fi
