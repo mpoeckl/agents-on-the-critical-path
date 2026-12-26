@@ -1078,7 +1078,7 @@ site_tagged_resources() {
     return 1
   }
   scope_id="/subscriptions/${scope_id}/resourceGroups/${RG_SITE}"
-  assignments="$(az role assignment list --all --scope "$scope_id" \
+  assignments="$(az role assignment list --all --fill-role-definition-name false \
     --fill-principal-name false -o json --only-show-errors 2>&1)" || {
     printf 'Could not verify run role assignments (code %s).\n' \
       "$(cp_az_error_code "$assignments")" >&2
@@ -1166,7 +1166,7 @@ site_remove_run() {
     scope_id=""
   }
   scope_id="/subscriptions/${scope_id}/resourceGroups/${RG_SITE}"
-  if assignments="$(az role assignment list --all --scope "$scope_id" \
+  if assignments="$(az role assignment list --all --fill-role-definition-name false \
     --fill-principal-name false -o json --only-show-errors 2>&1)"; then
     while IFS= read -r id; do
       [ -n "$id" ] || continue
