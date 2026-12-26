@@ -20,7 +20,7 @@ DEPLOY = ROOT / "deploy.sh"
 RUN = "r1a2b3c"
 PROVIDER_ID = "11111111-2222-4333-8444-555555555555"
 RUNTIME_ID = "66666666-7777-4888-9999-aaaaaaaaaaaa"
-SECRET_VERSION = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+FIXTURE_VERSION = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 CUSTOM_LOCATION_ID = (
     "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.ExtendedLocation/"
     "customLocations/jumpstart"
@@ -695,10 +695,12 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
     assert stack_create_call[stack_create_call.index("--deny-settings-mode") + 1] == "none"
     assert "--deny-settings-excluded-actions" not in stack_create_call
     assert any(value.startswith("createdAt=2026-") for value in stack_create_call)
-    assert f"cp-admin-secret-version={SECRET_VERSION}" in stack_create_call
+    assert f"cp-admin-secret-version={FIXTURE_VERSION}" in stack_create_call
     parameters = json.loads(Path(env["AZ_PARAMETERS_AT_STACK"]).read_text(encoding="utf-8"))
     assert "governanceTags" not in parameters["parameters"]
-    assert parameters["parameters"]["adminPassword"]["reference"]["secretVersion"] == SECRET_VERSION
+    assert (
+        parameters["parameters"]["adminPassword"]["reference"]["secretVersion"] == FIXTURE_VERSION
+    )
     assert not any(
         value.startswith("CostControl=") or value.startswith("SecurityControl=")
         for value in stack_create_call
@@ -874,7 +876,7 @@ def test_tier_b_up_force_reapplies_with_the_tagged_secret_version(tmp_path: Path
         stack_state="Failed",
         bootstrap_extension_state="Failed",
         stack_tags={
-            "cp-admin-secret-version": SECRET_VERSION,
+            "cp-admin-secret-version": FIXTURE_VERSION,
             "cp-localbox-principals": PROVIDER_ID,
             "customTag": "keep-me",
         },
@@ -888,9 +890,11 @@ def test_tier_b_up_force_reapplies_with_the_tagged_secret_version(tmp_path: Path
     assert any(call[:3] == ["stack", "group", "create"] for call in calls)
     assert not any(call[:2] == ["rest", "--method"] and "put" in call for call in calls)
     parameters = json.loads(Path(env["AZ_PARAMETERS_AT_STACK"]).read_text(encoding="utf-8"))
-    assert parameters["parameters"]["adminPassword"]["reference"]["secretVersion"] == SECRET_VERSION
+    assert (
+        parameters["parameters"]["adminPassword"]["reference"]["secretVersion"] == FIXTURE_VERSION
+    )
     tags = json.loads(Path(env["AZ_STACK_TAGS"]).read_text(encoding="utf-8"))
-    assert tags["cp-admin-secret-version"] == SECRET_VERSION
+    assert tags["cp-admin-secret-version"] == FIXTURE_VERSION
     assert tags["cp-localbox-principals"] == PROVIDER_ID
     assert tags["customTag"] == "keep-me"
 
@@ -946,7 +950,7 @@ def test_tier_b_up_force_requires_safe_reapply_evidence(
     tmp_path: Path, options: dict[str, Any], expected: str
 ) -> None:
     options = {
-        "stack_tags": {"cp-admin-secret-version": SECRET_VERSION},
+        "stack_tags": {"cp-admin-secret-version": FIXTURE_VERSION},
         "bootstrap_extension_state": "Failed",
         **options,
     }
@@ -1202,7 +1206,8 @@ source scripts/azure-ops.d/_tier_b.sh
 RG_SITE=rg
 az() {
   case "$1 $2" in
-    "resource list") echo '[{"type":"Microsoft.HybridCompute/machines","name":"AzLHOST1","id":"/machine"}]' ;;
+    "resource list")
+      echo '[{"type":"Microsoft.HybridCompute/machines","name":"AzLHOST1","id":"/machine"}]' ;;
     "resource show") echo aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee ;;
     *) return 8 ;;
   esac

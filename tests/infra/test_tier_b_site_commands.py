@@ -4415,8 +4415,8 @@ def test_site_up_resumes_when_image_deletion_reaches_deadline(tmp_path: Path) ->
     )
     assert result.returncode == 75, result.stdout + result.stderr
     assert (
-        f'RESULT command=tier-b-site-up status=incomplete exit=75 resume="tier-b-site-up {RUN} abcdef0-1"'
-        in result.stdout
+        f"RESULT command=tier-b-site-up status=incomplete exit=75 "
+        f'resume="tier-b-site-up {RUN} abcdef0-1"' in result.stdout
     )
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert any(call[:2] == ["resource", "list"] for call in calls)
