@@ -1044,21 +1044,20 @@ tier_b_site_stack_progress() {
 
 # Tracks operation age separately from the stable progress snapshot.
 tier_b_site_stack_observe() {
-  python3 - "$1" "${TIER_B_SITE_STACK_DETAILS:-}" "$SECONDS" "$2" "$3" <<'PY'
+  python3 - "$1" "${TIER_B_SITE_STACK_DETAILS:-}" "$SECONDS" "$2" <<'PY'
 import datetime
 import json
 import re
 import sys
 
-snapshot, previous, clock, now, limit = sys.argv[1:]
+snapshot, previous, clock, now = sys.argv[1:]
 previous = json.loads(previous) if previous else {}
 seen = previous.get("seen", {})
-clock, now, limit = int(clock), int(now), int(limit)
+clock, now = int(clock), int(now)
 operations = [op for line in snapshot.splitlines()[1:] if line
               for op in json.loads(line)]
 final = {"succeeded", "failed", "canceled", "cancelled", "deleted", "completed", "skipped"}
 running, rows, stable = [], [], []
-limited = False
 duration_pattern = re.compile(
     r"^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?"
     r"(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$"
@@ -1109,12 +1108,11 @@ for op in operations:
     fields = [clean(op["type"]), clean(op["name"]), clean(state), duration, clean(op["code"])]
     if active:
         running.append(" ".join(fields[:4]))
-        limited = limited or age >= limit
     if active or state.lower() in {"failed", "canceled", "cancelled"}:
         rows.append("\t".join(fields))
 
 print(json.dumps({"seen": seen, "snapshot": stable, "active": bool(running),
-                  "limited": limited, "running": "; ".join(running[:5]),
+                  "running": "; ".join(running[:5]),
                   "rows": "\n".join(rows)}))
 PY
 }
@@ -1211,12 +1209,11 @@ tier_b_site_wait_progress() {
   local description="$1" ready="$2" snapshot="$3" scope="${4:-}"
   local started="$SECONDS" last_at="$SECONDS" last="" current remaining delay summary="unavailable"
   local stall="${CP_STALL_SECONDS:-1200}"
-  local operation_limit="${CP_STACK_OPERATION_MAX_SECONDS:-10800}" epoch=0 running=""
-  local finished=false active=false limited=false observed
+  local epoch=0 running=""
+  local finished=false active=false observed
   local CP_AZ_WAIT_DEADLINE
   local interval="${CP_WAIT_INTERVAL:-15}" next_notice=$((SECONDS + 60))
   [[ "$stall" =~ ^[0-9]+$ ]] && (( stall > 0 )) || stall=1200
-  [[ "$operation_limit" =~ ^[0-9]+$ ]] && (( operation_limit > 0 )) || operation_limit=10800
   if [ "$snapshot" = tier_b_site_stack_progress ]; then
     TIER_B_SITE_STACK_DETAILS=""
     epoch="$(date +%s)"
@@ -1239,13 +1236,11 @@ tier_b_site_wait_progress() {
     if current="$("$snapshot" "$scope" 2>/dev/null)" && [ -n "$current" ]; then
       summary="$(tier_b_site_progress_summary "$snapshot" "$current")"
       active=false
-      limited=false
       if [ "$snapshot" = tier_b_site_stack_progress ]; then
         observed="$(tier_b_site_stack_observe "$current" \
-          "$((epoch + SECONDS - started))" "$operation_limit")" || return 1
+          "$((epoch + SECONDS - started))")" || return 1
         TIER_B_SITE_STACK_DETAILS="$observed"
         active="$(jq -r '.active' <<<"$observed")"
-        limited="$(jq -r '.limited' <<<"$observed")"
         running="$(jq -r '.running' <<<"$observed")"
         current="${current%%$'\n'*}"$'\n'"$(jq -c '.snapshot' <<<"$observed")"
       fi
@@ -1269,17 +1264,15 @@ tier_b_site_wait_progress() {
         TIER_B_SITE_PROGRESS_OBSERVED=true
       fi
     fi
-    if [ "$finished" = true ] || [ "$limited" = true ]; then
-      if [ "$finished" = true ]; then TIER_B_SITE_WAIT_STOP=terminal
-      else TIER_B_SITE_WAIT_STOP="operation limit"; fi
+    if [ "$finished" = true ]; then
+      TIER_B_SITE_WAIT_STOP=terminal
       TIER_B_SITE_WAIT_SUMMARY="$summary"
       TIER_B_SITE_WAIT_LAST_AT="$last_at"
       TIER_B_SITE_WAIT_ELAPSED="$((SECONDS - started))"
       printf '%s stopped: %s; %s.\n' "$description" "$TIER_B_SITE_WAIT_STOP" "$summary"
       tier_b_site_report_stack_operations
       # A completed failed stack still goes through the existing conflict retry classifier.
-      if [ "$finished" = true ]; then return 0; fi
-      return 1
+      return 0
     fi
     remaining="$(cp_remaining)"
     if (( SECONDS - last_at >= stall )); then

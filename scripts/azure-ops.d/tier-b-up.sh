@@ -83,7 +83,7 @@ tier_b_wait_bootstrap() {
     active=false
     snapshot="$(TIER_B_SITE_STACK="$TIER_B_STACK" tier_b_site_stack_progress 2>/dev/null)" || snapshot=""
     if [ -n "$snapshot" ]; then
-      observed="$(tier_b_site_stack_observe "$snapshot" "$(date +%s)" 2147483647)" || return 1
+      observed="$(tier_b_site_stack_observe "$snapshot" "$(date +%s)")" || return 1
       active="$(jq -r '.active' <<<"$observed")"
       snapshot="$(jq -c '.snapshot' <<<"$observed")"
       last_snapshot="$snapshot"

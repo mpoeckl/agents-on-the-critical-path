@@ -5418,13 +5418,13 @@ tier_b_site_wait_image image
     [
         ("success", "", False, 1800),
         ("final", "stalled", False, 600),
-        ("limit", "operation limit", False, 900),
-        ("timestamp", "operation limit", False, 0),
-        ("start-time", "operation limit", False, 0),
-        ("short-duration", "operation limit", False, 0),
-        ("recent-long-duration", "operation limit", False, 0),
-        ("continuation-duration", "operation limit", False, 0),
-        ("bad-duration", "operation limit", False, 900),
+        ("limit", "deadline", True, 900),
+        ("timestamp", "deadline", True, 900),
+        ("start-time", "deadline", True, 900),
+        ("short-duration", "deadline", True, 900),
+        ("recent-long-duration", "deadline", True, 900),
+        ("continuation-duration", "deadline", True, 900),
+        ("bad-duration", "deadline", True, 900),
         ("deadline", "deadline", True, 900),
         ("terminal", "terminal", False, 0),
     ],
@@ -5433,7 +5433,7 @@ tier_b_site_wait_image image
 def test_site_stack_active_operations(
     tmp_path: Path, mode: str, stop: str, resumable: bool, elapsed: int, wait: str
 ) -> None:
-    """Stack operations are activity, bounded by their own age, without message output."""
+    """Active stack operations remain progress regardless of age, without message output."""
     resource_id = (
         "/subscriptions/private-subscription/resourceGroups/private-group/"
         "providers/Microsoft.Resources/deployments/nested"
@@ -5467,7 +5467,7 @@ def test_site_stack_active_operations(
         "bad-duration": "1970-01-01T05:33:19.0000000+00:00",
         "short-duration": "1970-01-01T05:33:19.0000000+00:00",
     }
-    start_times = {"start-time": "1970-01-01T05:17:59.0000000+00:00"}
+    start_times = {"start-time": "1970-01-01T01:33:20.0000000+00:00"}
     active_operations = [
         {
             "operationId": f"private-operation-{index}",
@@ -5505,7 +5505,9 @@ CP_DEADLINE=6000; TIER_B_SITE_STACK=site; RG_SITE=rg-test
 mode="$1"; wait="$2"
 CP_STACK_OPERATION_MAX_SECONDS=900
 if [ "$mode" = short-duration ]; then CP_STACK_OPERATION_MAX_SECONDS=40; fi
-if [ "$mode" = deadline ]; then CP_DEADLINE=900; CP_STACK_OPERATION_MAX_SECONDS=10800; fi
+if [ "$mode" != success ] && [ "$mode" != final ] && [ "$mode" != terminal ]; then
+  CP_DEADLINE=900
+fi
 date() { echo 20000; }
 sleep() { SECONDS=$((SECONDS + $1)); }
 cp_stack_up() { return 0; }
@@ -5543,7 +5545,7 @@ if [ "$TIER_B_SITE_CONTINUATION" = true ]; then exit 75; fi
         check=False,
     )
     assert result.returncode == (75 if resumable else 0), result.stdout + result.stderr
-    status = 0 if mode in {"success", "deadline"} else 1
+    status = 0 if mode == "success" or resumable else 1
     assert f"stop={stop} elapsed={elapsed} status={status}" in result.stdout
     result_lines = [line for line in result.stdout.splitlines() if line.startswith("RESULT ")]
     if resumable:
