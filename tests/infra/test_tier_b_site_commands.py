@@ -1276,6 +1276,8 @@ if args[:2] == ["extension", "show"]:
 elif args[:3] == ["stack", "group", "show"]:
     print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
     raise SystemExit(3)
+elif args[:3] == ["vm", "image", "show"]:
+    print("{}")
 else:
     raise SystemExit(90)
 """,
