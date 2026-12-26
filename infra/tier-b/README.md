@@ -101,7 +101,9 @@ an existing release, and a platform vault that allows template deployment. It
 checks the release and the pinned Kubernetes and extension versions before
 making Azure changes. A new instance provisions the node images of the offered
 Kubernetes versions after its deployment, so when the pinned version is offered
-but its Linux image is not ready, the command waits up to 30 minutes for it.
+but its Linux image is not ready, the command waits until it is ready or its
+readiness has not changed for 3600 seconds. `CP_KUBERNETES_IMAGE_STALL_SECONDS`
+overrides that stall window.
 The regional listing of extension versions is not available everywhere; when an
 earlier attempt left a connected cluster, the command checks the pinned
 networking extension version against the versions that Azure offers for that

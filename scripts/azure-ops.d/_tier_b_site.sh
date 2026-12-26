@@ -394,7 +394,7 @@ tier_b_site_require_kubernetes_version() {
       # deployment, so a new instance can offer the pinned version before its image is ready.
       printf 'Pinned Kubernetes version %s is offered, but its Linux image is not ready.\n' "$expected"
       cp_wait_progress "the Linux image of Kubernetes version $expected" \
-        "${CP_STALL_SECONDS:-1200}" \
+        "${CP_KUBERNETES_IMAGE_STALL_SECONDS:-3600}" \
         tier_b_site_kubernetes_image_probe "$custom_location" "$expected"
       return
       ;;

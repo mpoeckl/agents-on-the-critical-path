@@ -3218,7 +3218,7 @@ def test_kubernetes_image_waits_for_linux_readiness(tmp_path: Path, eventually_r
         )
     env = _version_check_environment(tmp_path, responses)
     env["CP_WAIT_INTERVAL"] = "1"
-    env["CP_STALL_SECONDS"] = "2"
+    env["CP_KUBERNETES_IMAGE_STALL_SECONDS"] = "2"
     env["BASH_ENV"] = str(_wait_clock_hook(tmp_path))
     result = _run_version_check(env)
     assert "Pinned Kubernetes version 1.33.5 is offered, but its Linux image is not ready." in (
@@ -3239,20 +3239,21 @@ def test_kubernetes_image_waits_for_linux_readiness(tmp_path: Path, eventually_r
         assert len(calls) == len(kubernetes_calls)
 
 
-def test_kubernetes_image_wait_tracks_readiness_for_40_minutes(tmp_path: Path) -> None:
-    responses = []
-    for index in range(6):
-        response = _kubernetes_versions({"1.33.5": False, f"1.32.{index}": True})
-        responses.append(response)
-    responses.append(_kubernetes_versions({"1.33.5": True}))
+@pytest.mark.parametrize(("eventually_ready", "expected"), [(True, 0), (False, 4)])
+def test_kubernetes_image_wait_with_unchanged_readiness(
+    tmp_path: Path, eventually_ready: bool, expected: int
+) -> None:
+    responses = [_kubernetes_versions({"1.33.5": False})] * 6
+    if eventually_ready:
+        responses.append(_kubernetes_versions({"1.33.5": True}))
     env = _version_check_environment(tmp_path, responses)
     hook = tmp_path / "clock.sh"
-    hook.write_text("cp_sleep() { SECONDS=$((SECONDS + 600)); }\n", encoding="utf-8")
-    env.update(BASH_ENV=str(hook), CP_WAIT_INTERVAL="0", CP_STALL_SECONDS="1200")
+    hook.write_text("sleep() { SECONDS=$((SECONDS + 600)); }\n", encoding="utf-8")
+    env.update(BASH_ENV=str(hook), CP_WAIT_INTERVAL="1")
     result = _run_version_check(env)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == expected, result.stdout + result.stderr
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
-    assert sum(call[:2] == ["aksarc", "get-versions"] for call in calls) == 7
+    assert sum(call[:2] == ["aksarc", "get-versions"] for call in calls) >= 7
 
 
 def test_kubernetes_image_wait_returns_75_at_maximum_runtime(tmp_path: Path) -> None:

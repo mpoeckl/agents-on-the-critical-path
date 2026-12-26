@@ -61,7 +61,9 @@ bootstrap wait treats no change for 1200 seconds as stalled; `CP_STALL_SECONDS`
 overrides that limit. The site stack, connected cluster, SQL VM and Flux waits use
 the same 1200-second default and override. The SQL gallery image import wait tracks
 increasing progress percentage or downloaded size and treats 1800 seconds without
-progress as stalled; `CP_IMAGE_STALL_SECONDS` overrides that limit. An optional
+progress as stalled; `CP_IMAGE_STALL_SECONDS` overrides that limit. The Kubernetes
+node image readiness wait treats 3600 seconds without change as stalled;
+`CP_KUBERNETES_IMAGE_STALL_SECONDS` overrides that limit. An optional
 maximum run time can end a wait before its stall limit. At that limit, a resumable
 command exits 75 and prints its continuation in the `RESULT` line.
 `./deploy.sh --max-minutes` accepts a positive number of minutes; zero is invalid
