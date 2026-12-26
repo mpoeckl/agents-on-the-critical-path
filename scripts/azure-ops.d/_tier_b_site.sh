@@ -1810,6 +1810,45 @@ tier_b_site_wait_stack() {
   }
 }
 
+tier_b_site_secret_version() {
+  local key_vault_id="$1" secret_name="$2" response
+  response="$(az rest --method get \
+    --url "https://management.azure.com${key_vault_id}/secrets/${secret_name}?api-version=2023-07-01" \
+    --output json --only-show-errors 2>/dev/null)" || return 1
+  jq -er --arg secret "$secret_name" '
+    .properties.secretUriWithVersion
+    | strings
+    | capture("^https://[^/]+/secrets/(?<name>[A-Za-z0-9-]+)/(?<version>[A-Fa-f0-9]{32})$")
+    | select(.name == $secret)
+    | .version
+  ' <<<"$response"
+}
+
+tier_b_site_extend_sql_secret_expiry() {
+  local key_vault_id="$1" secret_name="$2" url expiry body before after
+  url="https://management.azure.com${key_vault_id}/secrets/${secret_name}?api-version=2023-07-01"
+  before="$(tier_b_site_secret_version "$key_vault_id" "$secret_name")" || {
+    echo "Could not verify the SQL administrator secret version; remove the run with ./deploy.sh tier-b-down $CP_RUN_ID."
+    return 1
+  }
+  expiry="$(date -u -d '+2 days' +%s)" || return 1
+  body="$(jq -cn --argjson expiry "$expiry" \
+    '{properties:{attributes:{exp:$expiry}}}')" || return 1
+  if ! az rest --method patch --url "$url" --headers Content-Type=application/json \
+    --body "$body" --output none --only-show-errors >/dev/null 2>&1; then
+    echo "Could not extend the SQL administrator secret expiry; remove the run with ./deploy.sh tier-b-down $CP_RUN_ID."
+    return 1
+  fi
+  after="$(tier_b_site_secret_version "$key_vault_id" "$secret_name")" || {
+    echo "Could not verify the SQL administrator secret version after extending its expiry; remove the run with ./deploy.sh tier-b-down $CP_RUN_ID."
+    return 1
+  }
+  [ "$before" = "$after" ] || {
+    echo "The SQL administrator secret version changed while extending its expiry; remove the run with ./deploy.sh tier-b-down $CP_RUN_ID."
+    return 1
+  }
+}
+
 tier_b_site_has_transient_failures() {
   local deployment_id codes
   TIER_B_SITE_TRANSIENT_CODES=""
@@ -2420,6 +2459,7 @@ tier_b_site_set_extra_namespace_variables() {
     | {parameters: .}
   ' <<<"$current" >"$parameters" || return 1
   chmod 600 "$parameters"
+  tier_b_site_extend_sql_secret_expiry "$key_vault_id" "tierb-${CP_RUN_ID}-sql" || return 1
   CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
     "$root/infra/tier-b/site.bicep" "$parameters" none || return 1
   remaining="$(cp_remaining)"

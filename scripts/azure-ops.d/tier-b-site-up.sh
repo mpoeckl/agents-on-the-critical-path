@@ -429,6 +429,8 @@ main() {
         "$CP_ARC_NETWORKING_EXTENSION_VERSION" || return 1
     fi
     tier_b_site_compile_parameters false true "" "$parameters" "$root" || return 1
+    tier_b_site_extend_sql_secret_expiry "$TIER_B_KEY_VAULT_ID" \
+      "tierb-${CP_RUN_ID}-sql" || return 1
     tier_b_site_apply_stack "$2" "$root" "$parameters" || return $?
     [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
     tier_b_site_record_step "Azure Local infrastructure" Succeeded "$started"
@@ -491,6 +493,8 @@ main() {
     TIER_B_SITE_FAILED_STEP="apply the platform configuration"
     started="$SECONDS"
     tier_b_site_compile_parameters true true "$issuer" "$parameters" "$root" || return 1
+    tier_b_site_extend_sql_secret_expiry "$TIER_B_KEY_VAULT_ID" \
+      "tierb-${CP_RUN_ID}-sql" || return 1
     tier_b_site_apply_stack "$2" "$root" "$parameters" || return $?
     [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
     tier_b_site_record_step "Platform configuration" Succeeded "$started"
@@ -514,6 +518,8 @@ main() {
       TIER_B_SITE_FAILED_STEP="apply the platform configuration of the requested release"
       started="$SECONDS"
       tier_b_site_compile_parameters true true "$issuer" "$parameters" "$root" || return 1
+      tier_b_site_extend_sql_secret_expiry "$TIER_B_KEY_VAULT_ID" \
+        "tierb-${CP_RUN_ID}-sql" || return 1
       tier_b_site_apply_stack "$2" "$root" "$parameters" || return $?
       [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
       tier_b_site_record_step "Platform configuration" Updated "$started"
@@ -555,6 +561,8 @@ main() {
   TIER_B_SITE_FAILED_STEP="resume workload releases"
   started="$SECONDS"
   tier_b_site_compile_parameters true false "$issuer" "$parameters" "$root" || return 1
+  tier_b_site_extend_sql_secret_expiry "$TIER_B_KEY_VAULT_ID" \
+    "tierb-${CP_RUN_ID}-sql" || return 1
   tier_b_site_apply_stack "$2" "$root" "$parameters" || return $?
   [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
   tier_b_site_record_step "Workload releases" Resumed "$started"

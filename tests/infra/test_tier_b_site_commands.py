@@ -140,6 +140,9 @@ def _full_site_environment(
                 "run_command_deleted": False,
                 "stages": [],
                 "key_vault_values": [],
+                "secret_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "secret_version_reads": 0,
+                "secret_expiries": [],
                 "extra_namespace_variables": extra_namespace_variables or {},
             }
         ),
@@ -414,12 +417,38 @@ elif args[:2] == ["rest", "--method"]:
         else:
             raise SystemExit(92)
     elif "/secrets/" in url:
-        if os.environ.get("SITE_FAIL") == "password":
-            raise SystemExit(7)
-        body_file = Path(option("--body").removeprefix("@"))
-        body = json.loads(body_file.read_text())
-        state["key_vault_values"].append(body["properties"]["value"])
-        Path(os.environ["SECRET_VALUES"]).write_text(json.dumps(state["key_vault_values"]))
+        if method == "get":
+            state["secret_version_reads"] += 1
+            failure = os.environ.get("SITE_SECRET_READ_FAILURE", "")
+            if failure == "before" and not state["secret_expiries"]:
+                save()
+                raise SystemExit(7)
+            if failure == "after" and state["secret_expiries"]:
+                save()
+                raise SystemExit(7)
+            save()
+            output({"properties": {
+                "secretUriWithVersion": (
+                    "https://platform-vault.vault.azure.net/secrets/"
+                    "tierb-r1a2b3c-sql/" + state["secret_version"]
+                )
+            }})
+        elif method == "patch":
+            body = json.loads(option("--body"))
+            state["secret_expiries"].append(body["properties"]["attributes"]["exp"])
+            if os.environ.get("SITE_SECRET_VERSION_CHANGES") == "true":
+                state["secret_version"] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            save()
+        elif method == "put":
+            if os.environ.get("SITE_FAIL") == "password":
+                raise SystemExit(7)
+            body_file = Path(option("--body").removeprefix("@"))
+            body = json.loads(body_file.read_text())
+            state["key_vault_values"].append(body["properties"]["value"])
+            Path(os.environ["SECRET_VALUES"]).write_text(json.dumps(state["key_vault_values"]))
+            save()
+        else:
+            raise SystemExit(93)
     elif "/galleryImages/" in url:
         state["image"] = True
     save()
@@ -1453,6 +1482,29 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
         and "/secrets/tierb-r1a2b3c-sql?" in call[call.index("--url") + 1]
     ]
     assert len(secret_writes) == 1
+    secret_version_methods = [
+        call[call.index("--method") + 1]
+        for call in calls_before
+        if call[:2] == ["rest", "--method"]
+        and "--url" in call
+        and "/secrets/tierb-r1a2b3c-sql?" in call[call.index("--url") + 1]
+        and call[call.index("--method") + 1] in {"get", "patch"}
+    ]
+    assert secret_version_methods == ["get", "patch", "get"] * len(state["stages"])
+    secret_expiry_indices = [
+        index
+        for index, call in enumerate(calls_before)
+        if call[:3] == ["rest", "--method", "patch"]
+        and "/secrets/tierb-r1a2b3c-sql?" in call[call.index("--url") + 1]
+    ]
+    stack_apply_indices = [
+        index for index, call in enumerate(calls_before) if call[:3] == ["stack", "group", "create"]
+    ]
+    assert len(secret_expiry_indices) == len(stack_apply_indices) == len(state["stages"])
+    assert all(
+        expiry < apply
+        for expiry, apply in zip(secret_expiry_indices, stack_apply_indices, strict=True)
+    )
     assert any(
         call[:2] == ["resource", "show"]
         and call[call.index("--resource-type") + 1] == "Microsoft.ExtendedLocation/customLocations"
@@ -1567,6 +1619,71 @@ def test_tier_b_site_up_missing_sql_image_stops_before_password_write(tmp_path: 
     assert not any(
         call[:2] == ["rest", "--method"] and "secret" in " ".join(call) for call in calls
     )
+
+
+def test_site_sql_secret_expiry_extension_preserves_version(tmp_path: Path) -> None:
+    env = _full_site_environment(tmp_path, site_state="Succeeded")
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        f"CP_RUN_ID={RUN}; "
+        "tier_b_site_extend_sql_secret_expiry "
+        "'/subscriptions/sub/resourceGroups/rg-platform/providers/Microsoft.KeyVault/"
+        "vaults/platform' "
+        f"'tierb-{RUN}-sql'"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert state["secret_version"] == "a" * 32
+    assert len(state["secret_expiries"]) == 1
+    assert state["secret_expiries"][0] > int(time.time())
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert [
+        call[call.index("--method") + 1] for call in calls if call[:2] == ["rest", "--method"]
+    ] == [
+        "get",
+        "patch",
+        "get",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("environment", "message"),
+    [
+        ("SITE_SECRET_VERSION_CHANGES", "version changed"),
+        ("SITE_SECRET_READ_FAILURE", "Could not verify the SQL administrator secret version"),
+    ],
+)
+def test_site_sql_secret_expiry_extension_requires_unchanged_version_reads(
+    tmp_path: Path, environment: str, message: str
+) -> None:
+    env = _full_site_environment(tmp_path, site_state="Succeeded")
+    env[environment] = "true" if environment == "SITE_SECRET_VERSION_CHANGES" else "after"
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        f"CP_RUN_ID={RUN}; "
+        "tier_b_site_extend_sql_secret_expiry "
+        "'/subscriptions/sub/resourceGroups/rg-platform/providers/Microsoft.KeyVault/"
+        "vaults/platform' "
+        f"'tierb-{RUN}-sql'"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert message in result.stdout
 
 
 @pytest.mark.parametrize(

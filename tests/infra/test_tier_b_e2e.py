@@ -449,6 +449,21 @@ def emit(value):
 
 if args[:2] == ["account", "show"]:
     emit("subscription")
+elif args[:2] == ["rest", "--method"]:
+    method, url = option("--method"), option("--url")
+    if "/secrets/" not in url:
+        emit({})
+    elif method == "get":
+        emit({"properties": {
+            "secretUriWithVersion":
+                "https://test.vault.azure.net/secrets/tierb-r1a2b3c-sql/"
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }})
+    elif method == "patch":
+        state["secret_expiry_updates"] = state.get("secret_expiry_updates", 0) + 1
+        save()
+    else:
+        raise SystemExit(90)
 elif args[:3] == ["role", "assignment", "list"]:
     emit(json.loads(os.environ.get("STALE_ROLE_ASSIGNMENTS", "[]")))
 elif args[:3] == ["stack", "group", "show"]:
@@ -865,6 +880,7 @@ def test_e2e_reconciles_previous_test_run_before_flux_gate(
     state = json.loads(state_file.read_text(encoding="utf-8"))
     assert state["updates"][0]["variables"] == {}
     assert state["updates"][1]["variables"]["tier-a-tests"]["SITE_TEST_RUN"] == state["test_run"]
+    assert state["secret_expiry_updates"] == len(state["updates"])
     assert state["previous_test_run"] == state["test_run"]
     assert "Unlabelled Key Vault role assignment unlabelled: review manually." in result.stdout
     assert "elsewhere: review manually." not in result.stdout
