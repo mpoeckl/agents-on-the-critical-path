@@ -692,6 +692,7 @@ site_flux_settled() {
   configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors)" || return 1
   site_flux_summary <<<"$configurations"
+  site_flux_compliance_progress <<<"$configurations"
   if jq -e 'length > 0 and all(.[]; .complianceState == "Compliant")' <<<"$configurations" >/dev/null; then
     return 0
   fi
@@ -716,6 +717,7 @@ site_flux_platform_settled() {
   configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors)" || return 1
   site_flux_summary <<<"$configurations"
+  site_flux_compliance_progress platform <<<"$configurations"
   if jq -e '[.[] | select(.name == "platform")] |
     length == 1 and .[0].complianceState == "Compliant"' <<<"$configurations" >/dev/null; then
     return 0
@@ -733,6 +735,12 @@ site_flux_platform_settled() {
     SITE_VERIFICATION_SINCE=""
   fi
   return 1
+}
+
+site_flux_compliance_progress() {
+  jq -r --arg target "${1:-}" 'sort_by(.name)[] | select($target == "" or .name == $target) |
+    [.name, ([(.statuses // [])[] | select(.complianceState == "Compliant")] | length)] | @tsv' |
+    cp_mask_text
 }
 
 # Prints one line per Flux configuration as Azure reports it: the compliance state, the number of

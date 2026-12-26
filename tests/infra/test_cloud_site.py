@@ -1475,6 +1475,55 @@ cp_stack_settle cp-site-r111111 rg-site
         assert "stalled" in result.stderr
 
 
+@pytest.mark.parametrize("progress", [True, False])
+@pytest.mark.parametrize("probe", ["site_flux_settled", "site_flux_platform_settled"])
+def test_site_flux_wait_tracks_individual_object_compliance(progress: bool, probe: str) -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+source "$1"
+CP_WAIT_INTERVAL=0
+CP_PROGRESS_SECONDS=1
+polls=0
+site_nodes_running() {
+  polls=$((polls + 1))
+  SECONDS=$((SECONDS + 2))
+}
+site_cluster_name() { echo arc-cp-r111111; }
+az() {
+  local compliant=0 state=Non-Compliant
+  if [ "$PROGRESS" = true ]; then
+    compliant=$((polls - 1))
+    [ "$compliant" -lt 3 ] || state=Compliant
+  fi
+  jq -cn --arg state "$state" --argjson count "$compliant" '
+    [{name:"platform",complianceState:$state,
+      statuses:[range(0;3) | {
+        kind:"Deployment",
+        complianceState:(if . < $count then "Compliant" else "Non-Compliant" end),
+        statusConditions:[{type:"Ready",reason:"Reconciling"}]
+      }]}]'
+}
+cp_wait_progress "Flux" 3 "$PROBE"
+""",
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/_site.sh"),
+        ],
+        env=os.environ | {"PROGRESS": str(progress).lower(), "PROBE": probe, "RG_SITE": "rg-site"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    if progress:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode == 4
+        assert "Flux: stalled" in result.stderr
+
+
 def test_site_up_rejects_bad_run_and_release_without_azure_calls(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
