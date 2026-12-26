@@ -891,7 +891,11 @@ case "$1 $2 $3" in
     ;;
   "rest --method put") ;;
   "resource show "*) echo 4102444800 ;;
-  "network vnet peering") printf '%s\\n' "${AZ_PEERINGS:-[]}" ;;
+  "network vnet peering")
+    if [ -f "$AZ_LOG.deleted.cp-site-r111111" ] && [ -n "${AZ_PEERINGS_AFTER_SWEEP:-}" ]; then
+      printf '%s\\n' "$AZ_PEERINGS_AFTER_SWEEP"
+    else printf '%s\\n' "${AZ_PEERINGS:-[]}"; fi
+    ;;
   "provider show "*) echo Registered ;;
   "vm image show")
     if [ "${AZ_IMAGE_MISSING:-0}" = 1 ]; then
@@ -928,7 +932,9 @@ case "$1 $2 $3" in
     esac
     ;;
   "resource delete "*)
-    touch "$AZ_STATE_FILE"
+    if [[ "$*" == *"Microsoft.Kubernetes/connectedClusters/"* ]]; then
+      touch "$AZ_STATE_FILE"
+    fi
     ;;
   "k8s-configuration flux list")
     printf '%s\\n' "$AZ_FLUX_CONFIGURATIONS"
@@ -1168,7 +1174,14 @@ def test_site_up_continues_after_stale_removal_failure(
         ]
     )
     env["AZ_REMAINING_RESOURCES"] = json.dumps(
-        [{"name": "leftover", "type": "Example/resource", "tags": {"run": "r111111"}}]
+        [
+            {
+                "id": "/leftover",
+                "name": "leftover",
+                "type": "Example/resource",
+                "tags": {"run": "r111111"},
+            }
+        ]
     )
     result = run_command(UP, env, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1195,6 +1208,72 @@ def test_site_up_rejects_an_address_space_conflict_before_changes(
     assert result.returncode == 1
     assert "address space 10.44.0.0/22 in use by run r111111" in result.stdout
     commands = log.read_text()
+    assert "rest --method put" not in commands
+    assert "stack group create" not in commands
+    assert " delete " not in commands
+
+
+def test_site_up_preflights_stale_peering_before_sweeping(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "name": "cp-site-r111111",
+                "tags": {
+                    "run": "r111111",
+                    "createdAt": utc_iso(datetime.now(UTC) - timedelta(days=2)),
+                },
+                "provisioningState": "succeeded",
+            }
+        ]
+    )
+    env["AZ_PEERINGS"] = json.dumps(
+        [
+            {
+                "name": "peer-platform-to-site-r111111",
+                "remoteAddressSpace": {"addressPrefixes": ["10.44.0.0/22"]},
+            }
+        ]
+    )
+    env["AZ_PEERINGS_AFTER_SWEEP"] = "[]"
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text()
+    assert commands.index("vm image show") < commands.index("stack group delete")
+    assert commands.index("stack group delete") < commands.index("stack group create")
+
+
+def test_site_up_refuses_a_stale_peering_that_remains_after_sweep(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "name": "cp-site-r111111",
+                "tags": {
+                    "run": "r111111",
+                    "createdAt": utc_iso(datetime.now(UTC) - timedelta(days=2)),
+                },
+                "provisioningState": "succeeded",
+            }
+        ]
+    )
+    env["AZ_PEERINGS"] = json.dumps(
+        [
+            {
+                "name": "peer-platform-to-site-r111111",
+                "remoteAddressSpace": {"addressPrefixes": ["10.44.0.0/22"]},
+            }
+        ]
+    )
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 1
+    assert "address space 10.44.0.0/22 in use by run r111111" in result.stdout
+    commands = log.read_text()
+    assert "stack group delete --name cp-site-r111111" in commands
     assert "rest --method put" not in commands
     assert "stack group create" not in commands
 

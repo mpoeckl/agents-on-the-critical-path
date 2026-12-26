@@ -29,6 +29,12 @@ site_address_space_available() {
     while IFS=$'\t' read -r peering remote prefixes; do
       [ -n "$peering" ] || continue
       [[ "$peering" != *"-site-$CP_RUN_ID" ]] || continue
+      run="${peering##*-site-}"
+      if [[ "$peering" =~ ^peer-(platform|cloud)-to-site-r[0-9a-f]{6}$ ]] &&
+        jq -e --arg run "$run" 'index($run) != null' \
+          <<<"${SITE_PREFLIGHT_SWEEP_RUNS:-[]}" >/dev/null; then
+        continue
+      fi
       if [ "$prefixes" = "[]" ] && [ "$remote" != "-" ]; then
         if response="$(az network vnet show --ids "$remote" --query addressSpace.addressPrefixes \
           -o json --only-show-errors 2>&1)"; then
@@ -1343,14 +1349,10 @@ site_remove_run() {
   [ -z "$leftovers" ] && (( cleanup_failed == 0 ))
 }
 
-site_sweep() {
-  local SITE_STACK="${SITE_STACK:-}" CP_RUN_ID="${CP_RUN_ID:-}" CP_CREATED_AT="${CP_CREATED_AT:-}"
-  local all="$1" only_run="${2:-}" own="${3:-${CP_SITE_SWEEP_EXCLUDE_RUN:-}}" stacks selected clusters active_runs run reason state
-  local CP_SITE_CLUSTER_NAME="${CP_SITE_CLUSTER_NAME:-}" CP_SITE_NODE_NAME="${CP_SITE_NODE_NAME:-}"
-  local rows="" result failures=0 status
+site_sweep_selection() {
+  local all="$1" only_run="$2" own="$3"
   [ -z "$only_run" ] || cp_run_id_ok "$only_run" || return 1
-  stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  selected="$(jq -r --arg all "$all" --arg only "$only_run" --arg own "$own" \
+  jq -r --arg all "$all" --arg only "$only_run" --arg own "$own" \
     --arg tier_a "${CP_SITE_SWEEP_TIER_A:-false}" "$CP_JQ_TIME"'
     .[] | select(.name | startswith("cp-site-")) |
     . as $stack |
@@ -1366,7 +1368,20 @@ site_sweep() {
     [$run, (if $only != "" then "selected run" elif $all == "true" then "all"
       elif $tier_a == "true" and $stack.tags.origin == "tier-a-run" then "abandoned Tier A run"
       elif $age >= 86400 then "older than 24 hours" else "deploying over 130 minutes" end),
-      ($stack.provisioningState // "unknown")] | @tsv' <<<"$stacks")" || return 1
+      ($stack.provisioningState // "unknown")] | @tsv'
+}
+
+site_sweep() {
+  local SITE_STACK="${SITE_STACK:-}" CP_RUN_ID="${CP_RUN_ID:-}" CP_CREATED_AT="${CP_CREATED_AT:-}"
+  local all="$1" only_run="${2:-}" own="${3:-${CP_SITE_SWEEP_EXCLUDE_RUN:-}}" stacks selected clusters active_runs run reason state
+  local CP_SITE_CLUSTER_NAME="${CP_SITE_CLUSTER_NAME:-}" CP_SITE_NODE_NAME="${CP_SITE_NODE_NAME:-}"
+  local rows="" result failures=0 status
+  if [ "$#" -ge 4 ]; then
+    selected="$4"
+  else
+    stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+    selected="$(site_sweep_selection "$all" "$only_run" "$own" <<<"$stacks")" || return 1
+  fi
   while IFS=$'\t' read -r run reason state; do
     [ -n "$run" ] || continue
     CP_RUN_ID="$run"

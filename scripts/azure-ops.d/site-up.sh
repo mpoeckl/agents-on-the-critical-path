@@ -97,7 +97,7 @@ main() {
     echo "Invalid run ID; expected r followed by six lower-case hexadecimal characters."
     return 1
   }
-  local run="$1" version="${2:-}" profile="${3:-${CP_SITE_PROFILE:-lean}}" release_json="" stacks deploying other_stack issuer started duration rows="" existing phase_one_configure phase_one_issuer phase_one_release
+  local run="$1" version="${2:-}" profile="${3:-${CP_SITE_PROFILE:-lean}}" release_json="" stacks deploying other_stack issuer started duration rows="" existing phase_one_configure phase_one_issuer phase_one_release selected
   if [ "$version" = lean ] || [ "$version" = gpu ] || [ "$version" = fidelity ]; then
     [ "$#" -eq 2 ] || { echo "A release version cannot follow a profile."; return 1; }
     profile="$version"
@@ -125,18 +125,37 @@ main() {
   # shellcheck disable=SC2034
   SITE_PARAMETERS="$(mktemp)"
   SITE_CREATED=false
-  trap site_up_exit EXIT
+  trap site_remove_temp_files EXIT
 
-  SITE_PHASE="sweep stale runs"
-  local sweep_status=0
-  ( site_sweep false "" "$run" ) || sweep_status=$?
-  [ "$sweep_status" -ne 75 ] || return 75
-  [ "$sweep_status" -eq 0 ] ||
-    echo "Some stale runs could not be removed; deployment continues after conflict checks."
   CP_IDENTITY_MODE="$requested_mode"
   CP_CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   CP_OIDC_ISSUER_URL=""
   export CP_IDENTITY_MODE CP_CREATED_AT CP_OIDC_ISSUER_URL
+
+  site_prepare "$run" || return 1
+  SITE_PHASE="site preflight"
+  stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  selected="$(site_sweep_selection false "" "$run" <<<"$stacks")" || return 1
+  # shellcheck disable=SC2034
+  SITE_PREFLIGHT_SWEEP_RUNS="$(jq -Rsc \
+    'split("\n") | map(select(length > 0) | split("\t")[0])' <<<"$selected")" || return 1
+  local preflight_status=0
+  site_preflight || preflight_status=$?
+  if [ "$preflight_status" -ne 0 ]; then
+    echo "Failed phase: $SITE_PHASE"
+    return "$preflight_status"
+  fi
+  unset SITE_PREFLIGHT_SWEEP_RUNS
+  trap site_up_exit EXIT
+
+  SITE_PHASE="sweep stale runs"
+  local sweep_status=0
+  ( site_sweep false "" "$run" "$selected" ) || sweep_status=$?
+  [ "$sweep_status" -ne 75 ] || return 75
+  [ "$sweep_status" -eq 0 ] ||
+    echo "Some stale runs could not be removed; deployment continues after conflict checks."
+  SITE_PHASE="site preflight"
+  site_preflight || return $?
 
   if [ -n "$version" ]; then
     if ! declare -F cp_release_summary >/dev/null; then
@@ -154,9 +173,6 @@ main() {
     }
   fi
 
-  site_prepare "$run" || return 1
-  SITE_PHASE="site preflight"
-  site_preflight || return $?
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   deploying="$(jq -r --arg own "$SITE_STACK" '
     [.[] | select(.name | startswith("cp-site-")) | select(.name != $own) |

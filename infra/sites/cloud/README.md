@@ -36,9 +36,10 @@ name or scope is tied to the run-specific identity or run ID.
 
 `./deploy.sh site-up <run> [<release version>] [<profile>]` first installs the pinned
 `connectedk8s`, `k8s-configuration` and `k8s-extension` Azure CLI extensions,
-removes stale runs, verifies
-that `cp-platform` and `cp-cloud` succeeded, and refuses to start while another
-site stack is deploying. It requires the first-boot renderer at
+verifies that `cp-platform` and `cp-cloud` succeeded, selects stale runs and
+checks the site before removing them. After the sweep, it checks again for
+conflicting peerings before creating resources. It waits for any other site
+stack operation to finish. It requires the first-boot renderer at
 `infra/sites/cloud/first-boot/render.sh`; tests can set
 `CP_FIRST_BOOT_RENDERER` to a fake executable.
 The extension versions default to `1.11.6`, `2.3.0` and `1.9.5` respectively.
