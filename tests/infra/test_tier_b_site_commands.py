@@ -4742,15 +4742,14 @@ exit 1
     ("code", "resource", "deadline", "conflicts", "applies", "success", "resumable"),
     [
         ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 1, 2, True, False),
-        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 2, 3, True, False),
-        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 3, 4, True, False),
-        ("Other", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 1, 1, False, False),
-        ("HCRP409", "sql-tb1a2b3c/Other", False, 1, 1, False, False),
+        ("Conflict", "flux", False, 1, 2, True, False),
+        ("OperationInProgress", "fluxConfiguration", False, 1, 2, True, False),
+        ("InvalidTemplate", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 1, 1, False, False),
         ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", True, 1, 1, True, True),
         ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 4, 4, False, False),
     ],
 )
-def test_site_stack_retries_only_sql_extension_conflict(
+def test_site_stack_retries_transient_operation_failures(
     tmp_path: Path,
     code: str,
     resource: str,
@@ -4881,7 +4880,7 @@ cp_stack_up() {
 }
 tier_b_site_wait_progress() { return 0; }
 tier_b_site_stack_succeeded() { (( submissions > $1_FAILURES )); }
-tier_b_site_sql_extension_conflict() { return 0; }
+tier_b_site_has_transient_failures() { return 0; }
 sleep() { echo "delay $1" >> "$1_TRACE"; SECONDS=$((SECONDS + $1)); }
 tier_b_site_apply_stack abcdef0-1 . params
 """.replace("$1_TRACE", str(trace)).replace("$1_FAILURES", str(failures))
@@ -4922,7 +4921,7 @@ cp_stack_up() {
 }
 tier_b_site_wait_progress() { TIER_B_SITE_PROGRESS_OBSERVED=true; return 0; }
 tier_b_site_stack_succeeded() { return 1; }
-tier_b_site_sql_extension_conflict() {
+tier_b_site_has_transient_failures() {
   if (( submissions == $3 )); then CP_DEADLINE=$((SECONDS + $4)); fi
   return 0
 }
@@ -4960,8 +4959,10 @@ tier_b_site_apply_stack abcdef0-1 . params
     assert "Continue with" not in result.stdout
 
 
-@pytest.mark.parametrize("extra_code", ["", "InvalidTemplate", "QuotaExceeded"])
-def test_site_async_conflict_allows_nested_parent_but_not_other_failures(extra_code: str) -> None:
+@pytest.mark.parametrize("extra_code", ["", "InvalidTemplate", "InvalidTemplate500"])
+def test_site_transient_classifier_requires_every_failure_to_be_transient(
+    extra_code: str,
+) -> None:
     command = """
 source scripts/azure-ops.d/_tier_b_site.sh
 TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; TIER_B_SITE_STACK=site; RG_SITE=rg-test
@@ -4969,20 +4970,96 @@ az() {
   echo /subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Resources/deployments/site
 }
 cp_failed_operations() {
-  printf 'Microsoft.Resources/deployments\\tchild\\tConflict\\tDeploymentFailed\\tparent\\n'
-  printf '%s\\tsql-tb1a2b3c/WindowsAgent.SqlServer\\tConflict\\tHCRP409\\tuntrusted\\n' \\
-    Microsoft.HybridCompute/machines/extensions
+  printf 'Microsoft.KubernetesConfiguration/extensions\\tflux\\tConflict\\tConflict\\n'
+  printf '%s\\t%s\\t%s\\t%s\\n' \\
+    Microsoft.KubernetesConfiguration/fluxConfigurations platform Conflict OperationInProgress
   if [ -n "$1_EXTRA" ]; then
-    printf 'Microsoft.Resources/deployments\\tother\\tBadRequest\\t%s\\tuntrusted\\n' "$1_EXTRA"
+    status=BadRequest
+    code="$1_EXTRA"
+    if [ "$code" = InvalidTemplate500 ]; then status=500; code=InvalidTemplate; fi
+    printf '%s\\t%s\\t%s\\t%s\\n' \\
+      Microsoft.KubernetesConfiguration/fluxConfigurations platform "$status" "$code"
   fi
 }
-tier_b_site_sql_extension_conflict
+tier_b_site_has_transient_failures
 """.replace("$1_EXTRA", extra_code)
     result = subprocess.run(
         ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
     )
     assert result.returncode == (1 if extra_code else 0)
-    assert "untrusted" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("inner_code", "expected_status"), [("Conflict", 0), ("InvalidTemplate", 1)]
+)
+def test_site_transient_classifier_reads_deployment_failure_inner_code(
+    inner_code: str, expected_status: int
+) -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+TIER_B_SITE_STACK=site; RG_SITE=rg-test
+az() {
+  if [[ "$*" == *"stack group show"* ]]; then
+    echo /subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Resources/deployments/site
+  else
+    cat <<'JSON'
+[{"properties":{
+  "provisioningState":"Failed",
+  "targetResource":{"resourceType":"Microsoft.KubernetesConfiguration/extensions","resourceName":"flux"},
+  "statusCode":"BadRequest",
+  "statusMessage":{"error":{"code":"ResourceDeploymentFailure","details":[{"code":"INNER"}]}}
+}}]
+JSON
+  fi
+}
+tier_b_site_has_transient_failures
+"""
+    result = subprocess.run(
+        ["bash", "-c", command.replace("INNER", inner_code)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == expected_status, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("extra_code", "expected_applies"),
+    [("", 2), ("InvalidTemplate", 1), ("InternalServerError", 2)],
+)
+def test_site_apply_retries_flux_conflicts_once(extra_code: str, expected_applies: int) -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+CP_RUN_ID=r1a2b3c; CP_DEADLINE=10000; RG_SITE=rg-test; TIER_B_SITE_STACK=site
+submissions=0
+sleep() { :; }
+tier_b_site_wait_sql_extension() { return 0; }
+cp_stack_up() { submissions=$((submissions + 1)); return 0; }
+tier_b_site_wait_progress() { TIER_B_SITE_PROGRESS_OBSERVED=true; return 0; }
+tier_b_site_stack_succeeded() { (( submissions > 1 )); }
+az() {
+  echo /subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Resources/deployments/site
+}
+cp_failed_operations() {
+  printf 'Microsoft.KubernetesConfiguration/extensions\\tflux\\tConflict\\tConflict\\n'
+  printf '%s\\t%s\\t%s\\t%s\\n' \\
+    Microsoft.KubernetesConfiguration/fluxConfigurations platform Conflict OperationInProgress
+  if [ -n "$1_EXTRA" ]; then
+    printf '%s\\t%s\\t%s\\t%s\\n' \\
+      Microsoft.KubernetesConfiguration/fluxConfigurations platform BadRequest "$1_EXTRA"
+  fi
+}
+status=0
+tier_b_site_apply_stack abcdef0-1 . params || status=$?
+printf 'submissions=%s status=%s\\n' "$submissions" "$status"
+""".replace("$1_EXTRA", extra_code)
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert f"submissions={expected_applies}" in result.stdout + result.stderr
+    expected_status = 1 if extra_code == "InvalidTemplate" else 0
+    assert f"status={expected_status}" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -5341,7 +5418,7 @@ date() { echo 20000; }
 sleep() { SECONDS=$((SECONDS + $1)); }
 cp_stack_up() { return 0; }
 tier_b_site_wait_sql_extension() { return 0; }
-tier_b_site_sql_extension_conflict() { return 1; }
+tier_b_site_has_transient_failures() { return 1; }
 az() {
   case "$*" in
     *provisioningState*)

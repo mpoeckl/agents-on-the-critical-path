@@ -1751,19 +1751,25 @@ tier_b_site_wait_stack() {
   }
 }
 
-tier_b_site_sql_extension_conflict() {
+tier_b_site_has_transient_failures() {
   local deployment_id
   deployment_id="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
     --query deploymentId -o tsv --only-show-errors 2>/dev/null)" || return 1
   [[ "$deployment_id" =~ ^/subscriptions/[^/]+/resourceGroups/([^/]+)/providers/Microsoft\.Resources/deployments/([^/]+)$ ]] ||
     return 1
-  cp_failed_operations "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" |
-    awk -F '\t' -v name="${TIER_B_SITE_SQL_VM_NAME}/WindowsAgent.SqlServer" '
-      tolower($1) == "microsoft.hybridcompute/machines/extensions" &&
-      tolower($2) == tolower(name) && $4 == "HCRP409" { found = 1; next }
-      tolower($1) == "microsoft.resources/deployments" && $4 == "DeploymentFailed" { next }
-      NF { other = 1 }
-      END { exit (!found || other) }
+  cp_failed_operations "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" 0 false |
+    awk -F '\t' '
+      NF {
+        total++
+        code = tolower($4)
+        status = tolower($3)
+        permanent = code ~ /(invalid|validation|authoriz|forbidden|badrequest|quota|notfound|unsupported)/
+        if (!permanent && code != "resourcedeploymentfailure" &&
+            (code ~ /^(conflict|operationinprogress|anotheroperationinprogress|hcrp409|toomanyrequests|throttled|throttling|internalservererror|serviceunavailable|badgateway|gatewaytimeout)$/ ||
+             status == "409" || status == "429" || status ~ /^5[0-9][0-9]$/ ||
+             code == "429" || code ~ /^5[0-9][0-9]$/)) transient++
+      }
+      END { exit (!total || total != transient) }
     '
 }
 
@@ -1810,8 +1816,8 @@ tier_b_site_apply_stack() {
       if tier_b_site_stack_succeeded; then
         return 0
       fi
-      if [ "$attempt" -lt 4 ] && tier_b_site_sql_extension_conflict; then
-        printf 'ERROR: (HCRP409) attempt %s\n' "$attempt" >&2
+      if [ "$attempt" -lt 4 ] && tier_b_site_has_transient_failures; then
+        printf 'ERROR: (Conflict) attempt %s\n' "$attempt" >&2
         status=0
         cp_az_retry_delay "$attempt" || status=$?
         if (( status != 0 )); then

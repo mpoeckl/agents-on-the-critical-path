@@ -1680,12 +1680,19 @@ cp_failed_operations() {
   (( depth < 4 )) || return 0
   operations="$(az deployment operation group list --resource-group "$resource_group" \
     --name "$deployment" -o json --only-show-errors 2>/dev/null)" || return 0
-  jq -r --arg messages "$messages" '.[]? | select(.properties.provisioningState == "Failed")
+  jq -r --arg messages "$messages" '
+    def inner_failure_code:
+      . as $error
+      | if ($error.code // "") == "ResourceDeploymentFailure" then
+          ([$error.details[]? | inner_failure_code | select(. != "-")][0] // $error.code)
+        else $error.code // "-"
+        end;
+    .[]? | select(.properties.provisioningState == "Failed")
     | select(.properties.targetResource.resourceType != "Microsoft.Resources/deployments")
     | [(.properties.targetResource.resourceType // "-"),
       (.properties.targetResource.resourceName // "-"),
       (.properties.statusCode // "-" | tostring),
-      (.properties.statusMessage.error.code // "-" | tostring)] +
+      (.properties.statusMessage.error | inner_failure_code | tostring)] +
       (if $messages == "true" then
         [((.properties.statusMessage.error.message // "") | tostring
           | gsub("[\t\r\n|`]"; " "))]
