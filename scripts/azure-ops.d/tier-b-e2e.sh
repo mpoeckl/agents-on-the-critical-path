@@ -133,14 +133,30 @@ tier_b_e2e_remove_stale_secret_assignments() {
         printf 'Unlabelled Key Vault role assignment %s: review manually.\n' \
           "$(jq -r '.name // "unknown"' <<<"$item" | sed -E 's/[^A-Za-z0-9._-]/?/g')"
       fi
-    done < <(jq -c --arg id "${BUILD_IDENTITY,,}" '
+    done < <(jq -c --arg id "${BUILD_IDENTITY,,}" --arg scope "${scope,,}" '
       .[] | select((.principalId // .properties.principalId // "" | ascii_downcase) == $id)
+      | select((.scope // .properties.scope // "" | ascii_downcase) == $scope)
     ' <<<"$assignments")
   done
 }
 
+tier_b_e2e_build_machine_power() {
+  az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$BUILD_MACHINE_NAME" \
+    --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
+    -o tsv --only-show-errors 2>/dev/null
+}
+
+tier_b_e2e_build_machine_stable() {
+  local power
+  power="$(tier_b_e2e_build_machine_power)" || return 1
+  case "$power" in
+    PowerState/running|PowerState/stopped|PowerState/deallocated) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 tier_b_e2e_reconcile_previous_attempt() {
-  local parameters previous_run power
+  local parameters previous_run power status
   parameters="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
     --query parameters -o json --only-show-errors 2>/dev/null)" || {
     echo "Could not inspect the Tier B site test run."
@@ -163,7 +179,17 @@ tier_b_e2e_reconcile_previous_attempt() {
     local parameters_file="$TEMP_DIR/reconcile-site-parameters.json"
     tier_b_site_set_extra_namespace_variables '{}' "$parameters_file" "$SCRIPT_ROOT" \
       "$KEY_VAULT_ID" || return 1
-    cp_wait "Tier B Flux configurations to settle" 600 tier_b_site_flux_settled || return 1
+    if tier_b_site_wait_progress "Tier B Flux configurations to settle" \
+      tier_b_site_flux_settled tier_b_site_flux_progress all; then
+      :
+    else
+      status=$?
+      case "$TIER_B_SITE_WAIT_STOP" in
+        stalled) return 4 ;;
+        deadline) return 75 ;;
+        *) return "$status" ;;
+      esac
+    fi
     run_tool tier_a_e2e.sh remove "$previous_run" >/dev/null || {
       echo "Could not remove the previous Tier B end-to-end jobs."
       return 1
@@ -175,16 +201,36 @@ tier_b_e2e_reconcile_previous_attempt() {
   fi
   tier_b_e2e_remove_stale_run_commands || return 1
   tier_b_e2e_remove_stale_secret_assignments || return 1
-  power="$(az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$BUILD_MACHINE_NAME" \
-    --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
-    -o tsv --only-show-errors 2>/dev/null)" || return 1
-  if [ "$power" = PowerState/running ]; then
-    az vm deallocate --resource-group "$RG_PLATFORM" --name "$BUILD_MACHINE_NAME" \
-      --only-show-errors >/dev/null 2>&1 || return 1
-  elif [ "$power" != PowerState/deallocated ]; then
-    echo "The platform build machine has an unexpected power state."
-    return 1
-  fi
+  power="$(tier_b_e2e_build_machine_power)" || return 1
+  case "$power" in
+    PowerState/running|PowerState/stopped|PowerState/deallocated|\
+      PowerState/deallocating|PowerState/stopping|PowerState/starting) ;;
+    *) echo "The platform build machine has an unexpected power state."; return 1 ;;
+  esac
+  case "$power" in
+    PowerState/deallocating|PowerState/stopping|PowerState/starting)
+      tier_b_site_wait_progress "platform build machine power state" \
+        tier_b_e2e_build_machine_stable tier_b_e2e_build_machine_power || {
+        status=$?
+        case "$TIER_B_SITE_WAIT_STOP" in
+          stalled) return 4 ;;
+          deadline) return 75 ;;
+          *) return "$status" ;;
+        esac
+      }
+      power="$(tier_b_e2e_build_machine_power)" || return 1
+      ;;
+  esac
+  case "$power" in
+    PowerState/running|PowerState/stopped)
+      az vm deallocate --resource-group "$RG_PLATFORM" --name "$BUILD_MACHINE_NAME" \
+        --only-show-errors >/dev/null 2>&1 || {
+        echo "Could not deallocate the platform build machine."
+        return 1
+      } ;;
+    PowerState/deallocated) ;;
+    *) echo "The platform build machine has an unexpected power state."; return 1 ;;
+  esac
 }
 
 build_machine_running() {
@@ -593,7 +639,7 @@ main() {
   PARTITION="${CP_PARTNER_PARTITIONS[0]}"
   APPLICATION="${CP_PARTNER_APPLICATIONS[0]}"
   [[ -n "$PARTITION" && "$APPLICATION" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
-  tier_b_e2e_reconcile_previous_attempt || return 1
+  tier_b_e2e_reconcile_previous_attempt || return $?
   tier_b_site_flux_settled || {
     echo "Every Tier B Flux configuration must be Compliant."
     return 1

@@ -2394,7 +2394,6 @@ tier_b_site_set_extra_namespace_variables() {
     | .sqlAdminPassword = {
         reference: {keyVault: {id: $vault}, secretName: $secret}
       }
-
     | {parameters: .}
   ' <<<"$current" >"$parameters" || return 1
   chmod 600 "$parameters"
@@ -2408,7 +2407,7 @@ tier_b_site_set_extra_namespace_variables() {
 }
 
 tier_b_site_reset_test_namespace_variables() {
-  local parameters current parameters_file root
+  local parameters current parameters_file root status
   parameters="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
     --query parameters -o json --only-show-errors 2>/dev/null)" || return 1
   current="$(jq -cer '
@@ -2424,6 +2423,15 @@ tier_b_site_reset_test_namespace_variables() {
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 1
   tier_b_site_set_extra_namespace_variables '{}' "$parameters_file" "$root" \
     "$TIER_B_KEY_VAULT_ID" || return 1
-  tier_b_site_wait_progress "Tier B Flux configurations to settle" \
-    tier_b_site_flux_settled tier_b_site_flux_progress all
+  if tier_b_site_wait_progress "Tier B Flux configurations to settle" \
+    tier_b_site_flux_settled tier_b_site_flux_progress all; then
+    return 0
+  else
+    status=$?
+  fi
+  case "$TIER_B_SITE_WAIT_STOP" in
+    stalled) return 4 ;;
+    deadline) return 75 ;;
+    *) return "$status" ;;
+  esac
 }

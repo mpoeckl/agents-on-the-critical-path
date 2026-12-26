@@ -96,6 +96,8 @@ elif args[:2] == ["group", "show"]:
           "cpKubernetesRuntimeObjectId": "66666666-7777-4888-8999-aaaaaaaaaaaa"})
 elif args[:2] == ["connectedk8s", "show"]:
     emit("Connected")
+elif args[:2] == ["vm", "get-instance-view"]:
+    emit("PowerState/deallocated")
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
     compliance = "NonCompliant" if fail == "flux" else "Compliant"
     emit([{"name": "platform", "complianceState": compliance}])
@@ -157,6 +159,7 @@ def _full_environment(
     fail_test_configuration: str = "",
     previous_test_run: str = "",
     build_running: bool = False,
+    build_power_states: list[str] | None = None,
     submission_failures: int = 0,
     sleep_advance: int = 600,
 ) -> tuple[dict[str, str], Path]:
@@ -165,6 +168,8 @@ def _full_environment(
     state_file.write_text(
         '{"updates":[],"assignments":[],"build_running":'
         + json.dumps(build_running)
+        + ',"build_power_states":'
+        + json.dumps(build_power_states or [])
         + ',"previous_test_run":"'
         + previous_test_run
         + '","proxy_stopped":false,'
@@ -290,6 +295,13 @@ elif "delete" in args and "job" in args:
     if previous_jobs:
         state["events"].append("removed:" + previous_jobs[0])
         save()
+    for job in args:
+        if job.startswith("tier-a-committer-provisioning-") or job.startswith("sample-commit-"):
+            state["events"].append("removed-committer:" + job)
+            save()
+elif "delete secret tier-a-sample-committer" in " ".join(args):
+    state["events"].append("removed-committer-secret:" + args[args.index("secret") + 1])
+    save()
 elif "get job tier-a-e2e-" in " ".join(args) and "-close" in " ".join(args):
     if not state["cleanup_created"]:
         raise SystemExit(1)
@@ -495,10 +507,11 @@ elif args[:3] == ["stack", "group", "create"]:
     filename = option("--parameters").removeprefix("@")
     parameters = json.loads(Path(filename).read_text())["parameters"]
     if not parameters["extraNamespaceVariables"]["value"]:
+        state["reconcile_started"] = True
         state["events"].append("release-removal")
-    state["previous_test_run"] = parameters["extraNamespaceVariables"]["value"].get(
-        "tier-a-tests", {}
-    ).get("SITE_TEST_RUN", "")
+    test_variables = parameters["extraNamespaceVariables"]["value"].get("tier-a-tests", {})
+    if test_variables:
+        state["previous_test_run"] = test_variables.get("SITE_TEST_RUN", "")
     state["updates"].append({
         "variables":parameters["extraNamespaceVariables"]["value"],
         "password":parameters["sqlAdminPassword"]
@@ -510,7 +523,9 @@ elif args[:2] == ["group", "show"]:
 elif args[:2] == ["connectedk8s", "show"]:
     emit("Connected")
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
-    if state.get("configuration_terminal_checked"):
+    if state.get("reconcile_started") and os.environ.get("RECONCILE_FLUX_STATE"):
+        emit([{"name":"test","complianceState":os.environ["RECONCILE_FLUX_STATE"]}])
+    elif state.get("configuration_terminal_checked"):
         state["events"].append("flux-diagnostics")
         save()
         compliance = os.environ["FAIL_TEST_CONFIGURATION"]
@@ -548,7 +563,12 @@ elif args[:2] == ["connectedk8s", "proxy"]:
     Path(os.environ["FAKE_PROXY_READY"]).touch()
     while True: time.sleep(1)
 elif args[:2] == ["vm", "get-instance-view"]:
-    emit("PowerState/running" if state["build_running"] else "PowerState/deallocated")
+    states = state.get("build_power_states", [])
+    power = states.pop(0) if states else (
+        "PowerState/running" if state["build_running"] else "PowerState/deallocated"
+    )
+    save()
+    emit(power)
 elif args[:2] == ["vm", "start"]:
     state["build_running"] = True
     save()
@@ -597,7 +617,18 @@ elif args[:2] == ["resource", "list"]:
 elif args[:1] == ["rest"]:
     method = option("--method")
     url = option("--url")
-    if "extensions/arcnetworking" in url:
+    if method == "delete" and "/runCommands/" in url:
+        name = url.split("/runCommands/", 1)[1].split("?", 1)[0]
+        if os.environ.get("STALE_RUN_COMMAND_DELETE_FAILURE") == name.removesuffix("-r1a2b3c"):
+            print("private response marker", file=sys.stderr)
+            raise SystemExit(1)
+        if (
+            os.environ.get("STALE_RUN_COMMAND_NOT_FOUND") == "1"
+            and name == "sql-config-r1a2b3c"
+        ):
+            print("ERROR: (ResourceNotFound) not found", file=sys.stderr)
+            raise SystemExit(1)
+    elif "extensions/arcnetworking" in url:
         emit({"properties":{"provisioningState":"Succeeded"}})
     elif "loadBalancers/site" in url:
         emit({"name":"site","properties":{"provisioningState":"Succeeded",
@@ -797,12 +828,26 @@ def test_e2e_reconciles_previous_test_run_before_flux_gate(
             {
                 "id": "/roleAssignments/owned",
                 "name": "owned",
+                "scope": (
+                    "/subscriptions/sub/resourceGroups/rg-test/vaults/test/"
+                    "secrets/partner-test-issuer"
+                ),
                 "principalId": "11111111-2222-4333-8444-555555555555",
                 "description": "Tier B e2e run r1a2b3c",
             },
             {
                 "id": "/roleAssignments/unlabelled",
                 "name": "unlabelled",
+                "scope": (
+                    "/subscriptions/sub/resourceGroups/rg-test/vaults/test/"
+                    "secrets/partner-test-issuer"
+                ),
+                "principalId": "11111111-2222-4333-8444-555555555555",
+            },
+            {
+                "id": "/roleAssignments/elsewhere",
+                "name": "elsewhere",
+                "scope": "/subscriptions/sub/resourceGroups/rg-test/vaults/test",
                 "principalId": "11111111-2222-4333-8444-555555555555",
             },
         ]
@@ -822,14 +867,14 @@ def test_e2e_reconciles_previous_test_run_before_flux_gate(
     assert state["updates"][1]["variables"]["tier-a-tests"]["SITE_TEST_RUN"] == state["test_run"]
     assert state["previous_test_run"] == state["test_run"]
     assert "Unlabelled Key Vault role assignment unlabelled: review manually." in result.stdout
+    assert "elsewhere: review manually." not in result.stdout
     assert "removed:tier-a-e2e-t123abc" in state["events"]
     calls = [json.loads(line) for line in Path(configured["AZ_LOG"]).read_text().splitlines()]
     creates = [i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]]
-    flux = [
-        i for i, call in enumerate(calls) if call[:3] == ["k8s-configuration", "flux", "list"]
-    ]
+    flux = [i for i, call in enumerate(calls) if call[:3] == ["k8s-configuration", "flux", "list"]]
     removed_previous_jobs = next(
-        i for i, call in enumerate(calls)
+        i
+        for i, call in enumerate(calls)
         if "delete" in call and "tier-a-e2e-t123abc" in " ".join(call)
     )
     assert creates[0] < flux[0] < removed_previous_jobs < creates[1]
@@ -838,8 +883,121 @@ def test_e2e_reconciles_previous_test_run_before_flux_gate(
         and "ingress-probe-r1a2b3c" in call[call.index("--url") + 1]
         for call in calls
     )
-    assert any(call[:3] == ["role", "assignment", "delete"] and "/owned" in call for call in calls)
+    assert any(
+        call[:3] == ["rest", "--method", "delete"]
+        and "sql-config-r1a2b3c" in call[call.index("--url") + 1]
+        for call in calls
+    )
+    assert {
+        "removed-committer:tier-a-committer-provisioning-t123abc",
+        "removed-committer:sample-commit-t123abc-prepare",
+        "removed-committer:sample-commit-t123abc-commit",
+        "removed-committer-secret:tier-a-sample-committer",
+    }.issubset(state["events"])
+    assert any(
+        call[:3] == ["role", "assignment", "delete"]
+        and any(value.endswith("/owned") for value in call)
+        for call in calls
+    )
     assert any(call[:2] == ["vm", "deallocate"] for call in calls)
+
+
+@pytest.mark.parametrize(
+    "power_states",
+    [
+        ["PowerState/deallocating", "PowerState/deallocated"],
+        ["PowerState/stopped"],
+    ],
+)
+def test_e2e_reconciles_build_machine_transitional_power_states(
+    environment: dict[str, str], tmp_path: Path, power_states: list[str]
+) -> None:
+    configured, state_file = _full_environment(
+        environment, tmp_path, build_power_states=power_states
+    )
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["build_running"] is False
+    calls = [json.loads(line) for line in Path(configured["AZ_LOG"]).read_text().splitlines()]
+    assert any(call[:2] == ["vm", "deallocate"] for call in calls)
+
+
+@pytest.mark.parametrize(
+    ("stop", "expected_status"),
+    [("stalled", 4), ("deadline", 75)],
+)
+def test_e2e_reconciliation_preserves_flux_wait_status(
+    environment: dict[str, str], tmp_path: Path, stop: str, expected_status: int
+) -> None:
+    configured, _ = _full_environment(environment, tmp_path, previous_test_run="t123abc")
+    configured["RECONCILE_FLUX_STATE"] = "NonCompliant"
+    configured["CP_WAIT_INTERVAL"] = "1"
+    if stop == "stalled":
+        configured["CP_STALL_SECONDS"] = "1"
+        command = ["bash", str(SCRIPT), RUN]
+    else:
+        import time
+
+        configured["AZURE_SUBSCRIPTION_ID"] = "subscription"
+        configured["CP_LOG_DIR"] = str(tmp_path / "command-log")
+        configured["CP_MAX_END_EPOCH"] = str(int(time.time()) + 8)
+        command = [str(ROOT / "deploy.sh"), "--max-minutes", "1", "tier-b-e2e", RUN]
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=60,
+    )
+    assert result.returncode == expected_status, result.stdout + result.stderr
+    if stop == "deadline":
+        assert f'RESULT command=tier-b-e2e status=incomplete exit=75 resume="tier-b-e2e {RUN}"' in (
+            result.stdout + result.stderr
+        )
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_status", "expected_text"),
+    [
+        ("not-found", 0, ""),
+        ("sql-config", 1, "Could not remove stale run command sql-config-r1a2b3c."),
+    ],
+)
+def test_e2e_reconciles_stale_run_command_removal(
+    environment: dict[str, str],
+    tmp_path: Path,
+    mode: str,
+    expected_status: int,
+    expected_text: str,
+) -> None:
+    configured, _ = _full_environment(environment, tmp_path)
+    if mode == "not-found":
+        configured["STALE_RUN_COMMAND_NOT_FOUND"] = "1"
+    else:
+        configured["STALE_RUN_COMMAND_DELETE_FAILURE"] = mode
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=180,
+    )
+    assert result.returncode == expected_status, result.stdout + result.stderr
+    assert expected_text in result.stdout
+    assert "private response marker" not in result.stdout + result.stderr
 
 
 def test_ingress_failure_is_reported_before_flow(

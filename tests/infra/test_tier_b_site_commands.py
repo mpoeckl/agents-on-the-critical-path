@@ -219,6 +219,10 @@ elif args[:3] == ["stack", "group", "show"]:
         output({
             "extraNamespaceVariables": {"value": state["extra_namespace_variables"]},
             "sqlAdminPassword": {"value": None},
+            "configureCluster": {"value": state["configured"]},
+            "releasesSuspended": {"value": state["suspended"]},
+            "release": {"value": state["release"]},
+            "oidcIssuerUrl": {"value": "https://issuer.invalid"},
         })
     elif query == "tags.generation":
         output("generation-1")
@@ -350,7 +354,11 @@ elif args[:3] == ["stack", "group", "create"]:
     state["configured"] = parameters["parameters"]["configureCluster"]["value"]
     state["suspended"] = parameters["parameters"]["releasesSuspended"]["value"]
     state["release"] = parameters["parameters"]["release"]["value"]
-    state["extra_namespace_variables"] = parameters["parameters"]["extraNamespaceVariables"]["value"]
+    state["extra_namespace_variables"] = (
+        parameters["parameters"]["extraNamespaceVariables"]["value"]
+    )
+    if not state["extra_namespace_variables"]:
+        state["test_namespace_reset"] = True
     state["stages"].append({
         "configureCluster": state["configured"],
         "releasesSuspended": state["suspended"],
@@ -483,6 +491,9 @@ elif args[:2] == ["connectedk8s", "show"]:
 elif args[:2] == ["connectedmachine", "show"]:
     output("Connected")
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    if state.get("test_namespace_reset") and os.environ.get("SITE_RESET_FLUX_STATE"):
+        output([{"name": "test", "complianceState": os.environ["SITE_RESET_FLUX_STATE"]}])
+        raise SystemExit(0)
     state["flux_calls"] = state.get("flux_calls", 0) + 1
     configurations = [{"name": "platform", "complianceState": "Compliant"}]
     if not state["suspended"]:
@@ -1504,11 +1515,66 @@ def test_tier_b_site_up_fast_path_resets_test_namespace_variables(tmp_path: Path
     state = json.loads(Path(env["SITE_STATE"]).read_text())
     assert state["extra_namespace_variables"] == {}
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
-    create_index = next(i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "create"])
+    create_index = next(
+        i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]
+    )
     flux_index = next(
         i for i, call in enumerate(calls) if call[:3] == ["k8s-configuration", "flux", "list"]
     )
     assert create_index < flux_index
+
+
+@pytest.mark.parametrize(
+    ("stop", "expected_status"),
+    [("stalled", 4), ("deadline", 75)],
+)
+def test_tier_b_site_up_fast_path_preserves_reset_wait_status(
+    tmp_path: Path, stop: str, expected_status: int
+) -> None:
+    env = _full_site_environment(
+        tmp_path,
+        site_state="Succeeded",
+        configured=True,
+        suspended=False,
+        extra_namespace_variables={"tier-a-tests": {"SITE_TEST_RUN": "t123abc"}},
+    )
+    env["SITE_RESET_FLUX_STATE"] = "NonCompliant"
+    env["CP_WAIT_INTERVAL"] = "1"
+    hook = tmp_path / "clock.sh"
+    hook.write_text("sleep() { SECONDS=$((SECONDS + ${1:-0})); }\n", encoding="utf-8")
+    env["BASH_ENV"] = str(hook)
+    if stop == "stalled":
+        env["CP_STALL_SECONDS"] = "1"
+        command = ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"]
+    else:
+        import time
+
+        env["CP_STALL_SECONDS"] = "1200"
+        env["AZURE_SUBSCRIPTION_ID"] = "sub"
+        env["CP_LOG_DIR"] = str(tmp_path / "command-log")
+        env["CP_MAX_END_EPOCH"] = str(int(time.time()) + 20)
+        command = [
+            str(ROOT / "deploy.sh"),
+            "--max-minutes",
+            "1",
+            "tier-b-site-up",
+            RUN,
+            "abcdef0-1",
+        ]
+    result = subprocess.run(
+        command,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == expected_status, result.stdout + result.stderr
+    if stop == "deadline":
+        assert (
+            f"RESULT command=tier-b-site-up status=incomplete exit=75 "
+            f'resume="tier-b-site-up {RUN} abcdef0-1"' in result.stdout + result.stderr
+        )
 
 
 def test_resumed_releases_only_wait_for_flux_compliance(tmp_path: Path) -> None:
