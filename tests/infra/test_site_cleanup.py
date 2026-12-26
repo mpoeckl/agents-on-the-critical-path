@@ -174,7 +174,7 @@ site_tagged_resources
     assert not any(line.startswith("rest --method delete") for line in lines)
 
 
-@pytest.mark.parametrize("vault_group", ["rg-site", "rg-other"])
+@pytest.mark.parametrize("vault_group", ["rg-site", "rg-other", "discovery-failed"])
 def test_site_run_cleanup_removes_assignments_before_stack_and_secrets_after(
     tmp_path: Path,
     vault_group: str,
@@ -192,6 +192,7 @@ RG_CLOUD=rg-site
 cp_stack_state() { echo succeeded; }
 cp_stack_settle() { :; }
 site_stack_setting() {
+  [ "$VAULT_GROUP" != discovery-failed ] || return 1
   echo "\"/subscriptions/sub/resourceGroups/$VAULT_GROUP/providers/"\
 "Microsoft.KeyVault/vaults/kv-test\""
 }
@@ -205,6 +206,10 @@ az() {
   case "$1 $2 $3" in
     "account show --query") echo sub ;;
     "resource list --resource-group")
+      if [ "$VAULT_GROUP" = discovery-failed ] && [ ! -f "$STATE_DIR/stack-deleted" ]; then
+        echo 'ERROR: (AuthorizationFailed) vault discovery denied' >&2
+        return 1
+      fi
       if [ -f "$STATE_DIR/stack-deleted" ] && [ ! -f "$STATE_DIR/disk-deleted" ]; then
         disk='{"id":"/disk","type":"Microsoft.Compute/disks","name":"disk-r1a2b3c","tags":{"run":"r1a2b3c"}},'
       else disk=''; fi
@@ -288,9 +293,13 @@ site_remove_run
     )
     if vault_group == "rg-site":
         assert len(secret_deletes) == 3 and all(i > stack for i in secret_deletes)
-    else:
+    elif vault_group == "rg-other":
         assert not secret_deletes
         assert "vault is outside the resource group" in result.stderr + result.stdout
+    else:
+        assert not secret_deletes
+        assert "Could not discover the site run vault" in result.stderr + result.stdout
+        assert "vault discovery denied" in result.stderr + result.stdout
     assert (
         next(
             i

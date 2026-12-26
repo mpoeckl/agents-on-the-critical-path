@@ -1230,10 +1230,23 @@ site_remove_run() {
   vault_id="$(site_stack_setting keyVaultId 2>/dev/null || true)"
   vault_id="$(site_json_value "$vault_id" 2>/dev/null || true)"
   if [ -z "$vault_id" ]; then
+    local vault_status=0
     resources="$(az resource list --resource-group "$RG_SITE" -o json \
-      --only-show-errors 2>/dev/null || echo '[]')"
-    vault_id="$(jq -r '.[] | select((.type // "" | ascii_downcase) == "microsoft.keyvault/vaults") | .id' \
-      <<<"$resources" | head -n 1)"
+      --only-show-errors 2>&1)" || vault_status=$?
+    if [ "$vault_status" -eq 75 ]; then
+      return 75
+    elif [ "$vault_status" -ne 0 ]; then
+      error_message="$(cp_wait_error_message "$resources")"
+      printf 'Could not discover the site run vault (code %s)%s.\n' \
+        "$(cp_az_error_code "$resources")" "${error_message:+: $error_message}" >&2
+      cleanup_failed=1
+    elif ! jq -e 'type == "array"' <<<"$resources" >/dev/null 2>&1; then
+      echo "Could not verify the site run vault list." >&2
+      cleanup_failed=1
+    else
+      vault_id="$(jq -r '.[] | select((.type // "" | ascii_downcase) == "microsoft.keyvault/vaults") | .id' \
+        <<<"$resources" | head -n 1)"
+    fi
   fi
 
   SITE_PHASE="delete connected cluster"
