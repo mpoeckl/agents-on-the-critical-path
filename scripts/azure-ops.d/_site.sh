@@ -617,6 +617,10 @@ site_stack_up() {
     none
 }
 
+site_first_boot_markers() {
+  grep -E '^first-boot: ([a-z-]+( (started|ok|failed))?|arc retry [0-9]{1,6}|gpu-driver gpus=[0-9]{1,6}|resolve-(servicebus|registry) (private|public))$'
+}
+
 site_cluster_connected() {
   local state serial vm
   site_nodes_running || return $?
@@ -630,7 +634,7 @@ site_cluster_connected() {
         "$(grep -Eo '^first-boot: [a-z-]+ failed' <<<"$serial" | tail -1)" >&2
       return 2
     fi
-    SITE_FIRST_BOOT_PROGRESS="$(grep -Eo '^first-boot: [a-z-]+($| failed)' <<<"$serial" | tail -1 || true)"
+    SITE_FIRST_BOOT_PROGRESS="$(site_first_boot_markers <<<"$serial" | tail -1 || true)"
   fi
   printf '%s\n' "${SITE_FIRST_BOOT_PROGRESS:-first-boot: unknown}"
   if state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
@@ -754,7 +758,7 @@ site_flux_summary() {
       else
         printf 'Flux %s: %s (%s objects)\n' "$name" "$state" "$objects"
       fi
-    done
+    done | cp_mask_text
 }
 
 site_report_failure() {
@@ -815,7 +819,7 @@ site_report_state() {
   vm_name="$(site_node_name)"
   serial="$(az vm boot-diagnostics get-boot-log --resource-group "$RG_SITE" --name "$vm_name" \
     --only-show-errors 2>/dev/null || true)"
-  grep '^first-boot:' <<<"$serial" | tail -n 20 || true
+  site_first_boot_markers <<<"$serial" | tail -n 20 || true
   [ "$cluster_state" != Connected ] || {
     site_nodes_running && site_node_diagnostics "$vm_name"
   }
@@ -902,7 +906,8 @@ site_node_diagnostics() {
     echo "Node diagnostics: unavailable"
     return 1
   }
-  jq -er '.value[0].message | capture("\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out' <<<"$output"
+  jq -er '.value[0].message | capture("\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out' <<<"$output" |
+    cp_mask_text
 }
 
 site_remove_cluster() {

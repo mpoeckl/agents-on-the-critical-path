@@ -213,6 +213,30 @@ def test_failure_summary_names_kinds_and_reasons_without_messages(tmp_path: Path
     assert "registry.example.test" not in result.stdout
 
 
+def test_failure_summary_masks_untrusted_fields() -> None:
+    configurations = [
+        _configuration("Pending", "host-10.42.0.9", kind="user@example.test"),
+    ]
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; site_flux_summary <<<"$FAKE_FLUX"',
+            "bash",
+            str(COMMANDS / "_site.sh"),
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"FAKE_FLUX": json.dumps(configurations)},
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "<email> host-<ip>" in result.stdout
+    assert "user@example.test" not in result.stdout
+    assert "10.42.0.9" not in result.stdout
+
+
 @pytest.mark.parametrize("remove_on_failure", [None, "true", "false"])
 def test_failure_report_and_cleanup_get_a_fresh_30_minute_deadline(
     remove_on_failure: str | None,

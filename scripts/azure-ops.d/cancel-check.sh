@@ -7,6 +7,10 @@ source "$command_dir/_site.sh"
 
 az() {
   local remaining
+  if [ -z "${CP_MAX_MINUTES:-}" ]; then
+    command az "$@"
+    return $?
+  fi
   remaining="$(cp_remaining)"
   (( remaining > 0 )) || return 124
   timeout --kill-after=1 "$remaining" az "$@"
@@ -21,9 +25,11 @@ deployment_started_probe() {
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return $?
   resources="$(site_tagged_resources)" || return $?
   count="$(grep -c . <<<"$resources" || true)"
-  if [ "$state" = deploying ] && [ -n "$resources" ] && [ "$cancel_mode" = after-arc ]; then
+  if cp_stack_active_state "$state"; then
     cp_stack_settle_probe "$SITE_STACK" "$RG_SITE" || status=$?
     [ "$status" -le 1 ] || return "$status"
+  fi
+  if [ "$state" = deploying ] && [ -n "$resources" ] && [ "$cancel_mode" = after-arc ]; then
     if ! deployment_id="$(az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
       --query deploymentId -o tsv --only-show-errors 2>&1)"; then
       cp_is_not_found "$deployment_id" && return 1
@@ -69,12 +75,16 @@ kill_child() {
 
 sweep_run() {
   local remaining result=0
-  remaining="$(cp_remaining)"
-  (( remaining > 0 )) || return 1
+  remaining=0
+  if [ -n "${CP_MAX_MINUTES:-}" ]; then
+    remaining="$(cp_remaining)"
+    (( remaining > 0 )) || return 1
+  fi
   timeout --kill-after=1 "$remaining" bash -c '
     source "$1"
     cp_init || exit 1
-    CP_DEADLINE=$((SECONDS + $3))
+    CP_DEADLINE=0
+    if (( $3 > 0 )); then CP_DEADLINE=$((SECONDS + $3)); fi
     site_install_extensions && site_sweep false "$2"
   ' bash "$command_dir/_site.sh" "$CP_RUN_ID" "$remaining" &
   worker=$!

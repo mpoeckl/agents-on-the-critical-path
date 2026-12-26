@@ -204,6 +204,83 @@ def test_cancel_check_after_arc_deletes_cluster_before_stack(
     assert_private(result)
 
 
+@pytest.mark.parametrize(("operation", "expected"), [("Running", 0), ("Succeeded", 4)])
+@pytest.mark.parametrize("mode", ["before-arc", "after-arc"])
+def test_cancel_check_counts_running_deployment_as_progress(
+    operation: str, expected: int, mode: str
+) -> None:
+    script = r"""
+source "$1"
+source <(sed -n '/^deployment_started_probe() {/,/^}/p' "$2")
+child=$$
+SITE_STACK=stack
+RG_SITE=group
+cancel_mode="$MODE"
+calls=0
+CP_WAIT_INTERVAL=0
+cp_stack_state() { echo deploying; }
+site_tagged_resources() { (( calls < 3 )) || echo resource; }
+cp_stack_settle_probe() {
+  calls=$((calls + 1))
+  SECONDS=$((SECONDS + 2))
+  [ "$OPERATION" != Running ] || CP_WAIT_ACTIVE=true
+  echo unchanged
+  return 1
+}
+site_cluster_name() { echo cluster; }
+az() {
+  case "$1 $2 $3" in
+    "stack group show") echo /deployments/deployment ;;
+    "deployment group show") echo true ;;
+    "connectedk8s show "*) echo Connected ;;
+  esac
+}
+cp_wait_progress "site deployment start" 1 deployment_started_probe
+"""
+    result = subprocess.run(  # noqa: S603
+        [
+            "/bin/bash",
+            "-c",
+            script,
+            "bash",
+            str(COMMANDS / "_site.sh"),
+            str(COMMANDS / "cancel-check.sh"),
+        ],
+        env=os.environ | {"MODE": mode, "OPERATION": operation},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert ("stalled" in result.stderr) == (expected == 4)
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_cancel_check_only_bounds_azure_calls_with_caller_deadline(
+    commands: tuple[dict[str, str], Path], bounded: bool
+) -> None:
+    env, state = commands
+    timeout = Path(env["PATH"].split(":")[0]) / "timeout"
+    timeout.write_text(
+        '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$STATE/timeouts"\n'
+        'exec /usr/bin/timeout "$@"\n'
+    )
+    timeout.chmod(0o755)
+    if bounded:
+        env["CP_MAX_MINUTES"] = "1"
+    else:
+        env.pop("CP_MAX_MINUTES", None)
+        env.pop("CP_MAX_END_EPOCH", None)
+    result = run("cancel-check", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = (state / "timeouts").read_text().splitlines()
+    assert any(" az " in f" {call} " for call in calls) == bounded
+    assert any(re.match(r"--kill-after=1 [1-9][0-9]* bash ", call) for call in calls) == bounded
+    if not bounded:
+        assert any(call.startswith("--kill-after=1 0 bash ") for call in calls)
+
+
 def test_cancel_check_cleans_up_after_failed_child(
     commands: tuple[dict[str, str], Path],
 ) -> None:
