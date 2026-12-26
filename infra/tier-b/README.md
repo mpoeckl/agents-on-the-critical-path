@@ -146,10 +146,8 @@ replayed.
 For the site stack apply and resume waits, non-final operations in the deployment
 and its nested deployments count as activity even without a state change. Only
 an unchanged wait with no active operation can stall. An active operation
-reaching `CP_STACK_OPERATION_MAX_SECONDS`, default 10800 seconds, stops the wait
-with reason `operation limit`. Age comes from Azure's operation start time, or
-timestamp minus duration where available, including on continuation. Otherwise
-it uses the operation's first observation in the current job. A command deadline
+continues until it reaches a terminal state or the command reaches its maximum
+run time. A command deadline
 while an operation is active remains eligible for automatic continuation within
 `CP_MAX_CONTINUATIONS`. Progress names at most five active operations; stop
 reports list active and failed operations with resource type, short name, state,

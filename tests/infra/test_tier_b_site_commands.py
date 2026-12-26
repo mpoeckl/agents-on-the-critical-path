@@ -5572,8 +5572,6 @@ unset SECONDS; SECONDS=0
 CP_RUN_ID=r1a2b3c; CP_WAIT_INTERVAL=300; CP_STALL_SECONDS=600
 CP_DEADLINE=6000; TIER_B_SITE_STACK=site; RG_SITE=rg-test
 mode="$1"; wait="$2"
-CP_STACK_OPERATION_MAX_SECONDS=900
-if [ "$mode" = short-duration ]; then CP_STACK_OPERATION_MAX_SECONDS=40; fi
 if [ "$mode" != success ] && [ "$mode" != final ] && [ "$mode" != terminal ]; then
   CP_DEADLINE=900
 fi
@@ -5594,7 +5592,6 @@ az() {
     *) return 99 ;;
   esac
 }
-if [ "$mode" = success ]; then CP_STACK_OPERATION_MAX_SECONDS=10800; fi
 status=0
 if [ "$wait" = resume ]; then tier_b_site_wait_stack abcdef0-1 || status=$?
 else tier_b_site_apply_stack abcdef0-1 . params || status=$?; fi

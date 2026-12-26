@@ -72,11 +72,9 @@ and exits with a usage error rather than disabling the limit.
 In the site stack apply and resume waits, a non-final resource operation in the
 deployment or its nested deployments counts as activity even if its state does
 not change. The stall window applies only when no operation is active and nothing
-changes. An active operation reaching `CP_STACK_OPERATION_MAX_SECONDS` (default
-10800 seconds) stops the wait with reason `operation limit`. Its age uses Azure's
-operation start time, or timestamp minus duration where available, including
-after a continuation. Otherwise it uses the first observation in the current job.
-At a maximum run time, rerun the command to resume from Azure state.
+changes. An active operation continues until it reaches a terminal state or the
+command reaches its maximum run time. At a maximum run time, rerun the command
+to resume from Azure state.
 Progress lines name at most five active operations. Stack wait stop reports list
 active and failed operations with resource type, short name, state, duration and
 status code. These details are masked and contain no status messages.
