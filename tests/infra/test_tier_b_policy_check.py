@@ -272,6 +272,7 @@ else:
         "lease-delete-fails",
         "lease-changed",
         "lease-invalid",
+        "lease-regex-run",
         "lease-pagination-invalid",
         "lease-foreign",
     ):
@@ -305,7 +306,13 @@ else:
                 }
             ]
         else:
-            lease_run = RUN if mode == "lease-same-run" else "r9a8b7c"
+            lease_run = (
+                RUN
+                if mode == "lease-same-run"
+                else "r9a8b7."
+                if mode == "lease-regex-run"
+                else "r9a8b7c"
+            )
             name = f"cp-policy-{lease_run}-a1b2c3"
             stale = [
                 {
@@ -520,6 +527,7 @@ def test_policy_check_accepts_separate_resource_groups(tmp_path: Path) -> None:
         ("lease-same-run", 0, "validation.gatekeeper.sh", True),
         ("lease-live", 1, "has a live lease; skipping.", False),
         ("lease-invalid", 1, "has an invalid lease; skipping.", False),
+        ("lease-regex-run", 1, "has an invalid lease; skipping.", False),
         ("lease-pagination-invalid", 1, "Policy assignment pagination was invalid", False),
         ("lease-delete-fails", 1, "Policy assignment removal failed: AuthorizationFailed.", False),
         ("lease-changed", 1, "Policy assignment ownership changed", False),
