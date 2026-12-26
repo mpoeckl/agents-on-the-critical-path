@@ -268,11 +268,14 @@ def test_azure_calls_stay_in_site_resource_group(tmp_path: Path) -> None:
     assert sum(call[:2] == ["aksarc", "upgrade"] for call in calls) == 1
 
 
-def test_wrong_site_resource_group_is_refused(tmp_path: Path) -> None:
+def test_upgrade_accepts_separate_site_resource_group(tmp_path: Path) -> None:
     env = _environment(tmp_path)
-    env["SITE_RESOURCE_GROUP"] = "other"
-    assert _run(env).returncode != 0
-    assert not _calls(env)
+    env.update(SITE_RESOURCE_GROUP="site-rg", PLATFORM_RESOURCE_GROUP="platform-rg")
+    result = _run(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for call in _calls(env):
+        if "--resource-group" in call:
+            assert call[call.index("--resource-group") + 1] == "site-rg"
 
 
 def test_waits_until_provisioning_finishes(tmp_path: Path) -> None:

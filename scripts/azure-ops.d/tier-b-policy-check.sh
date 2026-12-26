@@ -151,11 +151,6 @@ main() {
   fi
   cp_init || return 1
   cp_deadline 60 || return 1
-  if [ -z "${AZURE_RESOURCE_GROUP:-}" ] || [ "$RG_SITE" != "$AZURE_RESOURCE_GROUP" ] ||
-    [ "$RG_PLATFORM" != "$AZURE_RESOURCE_GROUP" ]; then
-    echo "The Tier B check requires the test resource group."
-    return 1
-  fi
   CP_RUN_ID="$1"
   TIER_B_SITE_STACK="$(tier_b_site_stack_name "$1")"
   TIER_B_SITE_CLUSTER="$(tier_b_site_cluster_name "$1")"

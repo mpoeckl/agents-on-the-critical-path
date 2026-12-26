@@ -119,11 +119,6 @@ main() {
   fi
   cp_init || return 1
   cp_deadline 110 || return 1
-  if [ -z "${AZURE_RESOURCE_GROUP:-}" ] || [ "$RG_SITE" != "$AZURE_RESOURCE_GROUP" ] ||
-    [ "$RG_PLATFORM" != "$AZURE_RESOURCE_GROUP" ]; then
-    echo "The Tier B upgrade requires the test resource group."
-    return 1
-  fi
   TIER_B_SITE_STACK="$(tier_b_site_stack_name "$1")"
   TIER_B_SITE_CLUSTER="$(tier_b_site_cluster_name "$1")"
   tier_b_site_install_extensions >/dev/null 2>&1 || { echo "Azure extensions are unavailable."; return 1; }

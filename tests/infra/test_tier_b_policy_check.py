@@ -374,6 +374,30 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
         assert not puts
 
 
+def test_policy_check_accepts_separate_resource_groups(tmp_path: Path) -> None:
+    env = _environment(tmp_path, "success")
+    env.update(SITE_RESOURCE_GROUP="site-rg", PLATFORM_RESOURCE_GROUP="platform-rg")
+    result = subprocess.run(
+        ["bash", str(COMMAND), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    cluster = next(call for call in calls if call[:2] == ["connectedk8s", "show"])
+    assert cluster[cluster.index("--resource-group") + 1] == "site-rg"
+    platform = next(
+        call
+        for call in calls
+        if call[:3] == ["stack", "group", "show"]
+        and call[call.index("--name") + 1] == "cp-platform"
+    )
+    assert platform[platform.index("--resource-group") + 1] == "platform-rg"
+
+
 def test_policy_check_reuses_a_succeeded_extension(tmp_path: Path) -> None:
     env = _environment(tmp_path, "success")
     Path(env["EXTENSION"]).touch()
