@@ -132,7 +132,7 @@ site_remove_cluster
         ("race", 0, True, True),
         ("race-75", 75, True, False),
         ("transient", 0, True, True),
-        ("race-missing", 1, True, True),
+        ("race-missing", 0, True, True),
         ("missing", 0, True, True),
         ("list-missing", 0, False, True),
         ("list-error", 1, False, True),
@@ -243,8 +243,6 @@ site_remove_cluster
         assert "ResourceGroupNotFound" in result.stderr
     if scenario == "delete-invalid":
         assert "InvalidInput" in result.stderr
-    if scenario == "race-missing":
-        assert "Conflict" in result.stderr
     if scenario == "stalled":
         assert "stalled" in result.stderr
 

@@ -1012,8 +1012,9 @@ site_remove_cluster() {
         status=0
         site_flux_deletion_probe "$name" >/dev/null 2>&1 || status=$?
         [ "$status" -ne 75 ] || return 75
-        if (( status == 1 )) && [[ "$CP_SITE_FLUX_STATE" == deleting ||
-          "$CP_SITE_FLUX_STATE" == deletingresources || "$CP_SITE_FLUX_STATE" == running ]]; then
+        if (( status == 0 )) || { (( status == 1 )) &&
+          [[ "$CP_SITE_FLUX_STATE" == deleting || "$CP_SITE_FLUX_STATE" == deletingresources ||
+            "$CP_SITE_FLUX_STATE" == running ]]; }; then
           status=0
         else
           status=1
