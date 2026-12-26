@@ -174,6 +174,10 @@ Two operators must not run mutating commands against the same resource group.
 `soft-deleted purge` requires subscription-scope purge rights. If the pipeline
 identity does not have them, the subscription owner can run it. The resource
 prefixes and required rights are described in the [infrastructure guide](../infra/README.md).
+Soft-deleted `localbox-kv-` vaults are listed for manual review and are not
+purged by this command because the name alone does not establish ownership.
+Tier B removal disables, but retains, its per-run administrator secrets in the
+platform vault; operators may delete them under their retention policy.
 
 When the operator probe of `./deploy.sh tier-b-e2e <run>` does not return `yes tls-ok`,
 the masked ingress diagnosis also prints:

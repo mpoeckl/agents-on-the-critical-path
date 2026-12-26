@@ -90,7 +90,10 @@ uses fixed Azure Local resource names.
    Resource Manager delete. It does not remove locks. If both deletes are refused,
    remove the resource in the Azure portal and open a support request if the
    provider refuses. Role assignment removal or secret disable failures still
-   fail the command.
+   fail the command. The per-run administrator secrets remain disabled in the
+   platform vault until an operator deletes them under the retention policy.
+   `./deploy.sh soft-deleted` lists deleted LocalBox vaults for manual review;
+   the purge command does not remove them based on their names alone.
    If the update of the secret is refused, it
    replaces the secret with a disabled random value. It lists role
    assignments without principal names, so it needs no directory access.
