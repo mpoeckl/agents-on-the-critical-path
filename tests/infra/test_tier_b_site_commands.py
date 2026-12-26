@@ -492,7 +492,25 @@ elif args[:2] == ["connectedmachine", "show"]:
     output("Connected")
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
     if state.get("test_namespace_reset") and os.environ.get("SITE_RESET_FLUX_STATE"):
-        output([{"name": "test", "complianceState": os.environ["SITE_RESET_FLUX_STATE"]}])
+        if (
+            os.environ.get("SITE_FLUX_STATE")
+            and state.get("reset_flux_checked")
+        ):
+            compliance = os.environ["SITE_FLUX_STATE"]
+        else:
+            state["reset_flux_checked"] = True
+            save()
+            compliance = os.environ["SITE_RESET_FLUX_STATE"]
+        output([{"name": "test", "complianceState": compliance}])
+        raise SystemExit(0)
+    if (
+        state.get("test_namespace_reset")
+        and state.get("reset_flux_checked")
+        and os.environ.get("SITE_FLUX_STATE")
+    ):
+        state["flux_calls"] = state.get("flux_calls", 0) + 1
+        save()
+        output([{"name": "test", "complianceState": os.environ["SITE_FLUX_STATE"]}])
         raise SystemExit(0)
     state["flux_calls"] = state.get("flux_calls", 0) + 1
     configurations = [{"name": "platform", "complianceState": "Compliant"}]
@@ -1575,6 +1593,32 @@ def test_tier_b_site_up_fast_path_preserves_reset_wait_status(
             f"RESULT command=tier-b-site-up status=incomplete exit=75 "
             f'resume="tier-b-site-up {RUN} abcdef0-1"' in result.stdout + result.stderr
         )
+
+
+def test_tier_b_site_up_preserves_stall_status_for_flux_wait(tmp_path: Path) -> None:
+    env = _full_site_environment(
+        tmp_path,
+        site_state="Succeeded",
+        configured=True,
+        suspended=False,
+        extra_namespace_variables={"tier-a-tests": {"SITE_TEST_RUN": "t123abc"}},
+    )
+    env["SITE_RESET_FLUX_STATE"] = "Compliant"
+    env["SITE_FLUX_STATE"] = "NonCompliant"
+    env["CP_WAIT_INTERVAL"] = "1"
+    env["CP_STALL_SECONDS"] = "1"
+    hook = tmp_path / "clock.sh"
+    hook.write_text("sleep() { SECONDS=$((SECONDS + ${1:-0})); }\n", encoding="utf-8")
+    env["BASH_ENV"] = str(hook)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 4, result.stdout + result.stderr
 
 
 def test_resumed_releases_only_wait_for_flux_compliance(tmp_path: Path) -> None:

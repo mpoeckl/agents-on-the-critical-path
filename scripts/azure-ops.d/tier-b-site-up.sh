@@ -296,7 +296,7 @@ main() {
   fi
   if ! tier_b_site_stack_state_final "$site_state"; then
     TIER_B_SITE_FAILED_STEP="resume site stack deployment"
-    tier_b_site_wait_stack "$2" || return 1
+    tier_b_site_wait_stack "$2" || return $?
     [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
     site_state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   fi
@@ -336,7 +336,8 @@ main() {
         "Tier B Flux configurations to become Compliant" \
         tier_b_site_flux_settled tier_b_site_flux_progress all; then
         tier_b_site_report_flux_progress || true
-        [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
+        [ "$TIER_B_SITE_WAIT_STOP" != stalled ] || return 4
+        [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
         remaining="$(cp_remaining)"
         if (( remaining <= 1 )); then
           tier_b_site_continue "$CP_RUN_ID" "$2"
@@ -442,7 +443,8 @@ main() {
   if ! CP_AZ_RETRY_NOT_FOUND="$TIER_B_SITE_STACK_APPLIED" tier_b_site_wait_progress \
     "Azure Local connected cluster" \
     tier_b_site_cluster_connected tier_b_site_cluster_progress; then
-    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
+    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] || return 4
+    [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$2"
@@ -462,7 +464,8 @@ main() {
   if ! CP_AZ_RETRY_NOT_FOUND="$TIER_B_SITE_STACK_APPLIED" tier_b_site_wait_progress \
     "SQL VM running and SQL Arc machine Connected" \
     tier_b_site_sql_ready tier_b_site_sql_progress; then
-    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
+    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] || return 4
+    [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$2"
@@ -529,7 +532,8 @@ main() {
     "Tier B platform Flux configuration to become Compliant" \
     tier_b_site_flux_platform_settled tier_b_site_flux_progress platform; then
     tier_b_site_report_flux_progress || true
-    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
+    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] || return 4
+    [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$2"
@@ -566,7 +570,8 @@ main() {
     "Tier B Flux configurations to become Compliant" \
     tier_b_site_flux_settled tier_b_site_flux_progress all; then
     tier_b_site_report_flux_progress || true
-    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
+    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] || return 4
+    [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$2"

@@ -1771,13 +1771,18 @@ tier_b_site_wait_stack() {
   fi
   if ! tier_b_site_wait_progress "Tier B site stack deployment" \
     tier_b_site_stack_finished tier_b_site_stack_progress; then
-    [ "$TIER_B_SITE_WAIT_STOP" = deadline ] || return 1
-    remaining="$(cp_remaining)"
-    if (( remaining <= 1 )); then
-      tier_b_site_continue "$CP_RUN_ID" "$version"
-      return 0
-    fi
-    return 1
+    case "$TIER_B_SITE_WAIT_STOP" in
+      stalled) return 4 ;;
+      terminal) return 1 ;;
+      deadline)
+        remaining="$(cp_remaining)"
+        if (( remaining <= 1 )); then
+          tier_b_site_continue "$CP_RUN_ID" "$version"
+          return 0
+        fi
+        return 75 ;;
+      *) return 1 ;;
+    esac
   fi
   tier_b_site_stack_succeeded || {
     if tier_b_site_has_transient_failures; then
