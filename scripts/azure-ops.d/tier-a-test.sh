@@ -238,7 +238,7 @@ tier_on_exit() {
 main() {
   [ "$#" -eq 1 ] || {
     echo "Usage: ./deploy.sh tier-a-test <run>"
-    echo "Configuration cleanup uses a separate 1800-second budget and can extend beyond --max-minutes."
+    echo "Tier A test configuration cleanup and site-up failure reporting and cleanup use separate 1800-second budgets that can extend beyond --max-minutes."
     return 1
   }
   cp_run_id_ok "$1" || {
