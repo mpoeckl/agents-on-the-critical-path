@@ -179,7 +179,8 @@ policy_cleanup_assignment() {
       return 0
     fi
     POLICY_ASSIGNMENT_REMOVED=No
-    echo "The policy assignment changed during cleanup or could not be removed."
+    printf 'Policy assignment removal failed: %s.\n' \
+      "$(policy_error_code "$TIER_B_SITE_TEMP_DIR/assignment-delete.out")"
     return 1
   fi
   if cp_is_not_found "$(<"$error")"; then

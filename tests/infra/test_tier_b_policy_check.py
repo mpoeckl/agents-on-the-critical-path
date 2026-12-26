@@ -445,6 +445,7 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
             assert "| assignment removed | Yes |" in result.stdout
         if mode == "delete-fails":
             assert "| assignment removed | No |" in result.stdout
+            assert "Policy assignment removal failed: AuthorizationFailed." in result.stdout
         if mode == "definition-invalid":
             assert "| Yes | Unknown | Unknown |" in result.stdout
         else:
