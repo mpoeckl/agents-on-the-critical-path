@@ -114,7 +114,7 @@ site_remove_cluster
     ]
 
 
-def test_run_cleanup_removes_run_scoped_residuals_and_orphan_hub_peering() -> None:
+def test_run_cleanup_verifies_run_scoped_residuals_without_deleting() -> None:
     # Verification is read-only and reports only run-owned resources in the shared group.
     result = run_shell(
         r"""
