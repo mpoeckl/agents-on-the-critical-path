@@ -2162,6 +2162,38 @@ def test_sweep_selects_stale_stacks_and_orphan_clusters(
     assert "resource delete --ids" in log.read_text(encoding="utf-8")
 
 
+def test_sweep_selects_abandoned_tier_a_runs_without_removing_other_runs(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    fresh = utc_iso(datetime.now(UTC) - timedelta(minutes=10))
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "name": f"cp-site-{run}",
+                "tags": {"run": run, "createdAt": fresh, "origin": origin},
+                "provisioningState": "failed",
+            }
+            for run, origin in (
+                ("r111111", "tier-a-run"),
+                ("r222222", "tier-a-run"),
+                ("r333333", "site-up"),
+            )
+        ]
+    )
+    env["CP_SITE_SWEEP_TIER_A"] = "true"
+    env["CP_SITE_SWEEP_EXCLUDE_RUN"] = "r222222"
+    result = run_command(SWEEP, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "r111111" in result.stdout
+    assert "r222222" not in result.stdout
+    assert "r333333" not in result.stdout
+    commands = log.read_text()
+    assert "stack group delete --name cp-site-r111111" in commands
+    assert "stack group delete --name cp-site-r222222" not in commands
+    assert "stack group delete --name cp-site-r333333" not in commands
+
+
 def test_sweep_all_selects_fresh_stacks(fake_az: tuple[dict[str, str], Path]) -> None:
     env, _ = fake_az
     env["AZ_SITE_STACKS"] = json.dumps(
