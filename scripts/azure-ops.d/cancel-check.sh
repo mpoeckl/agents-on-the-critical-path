@@ -121,7 +121,7 @@ main() {
   cancel_mode="${2:-before-arc}"
   cp_release_version_check "$1" || return $?
   cp_init || return 1
-  cp_deadline 75
+  cp_deadline 0 || return $?
   CP_RUN_ID="$(cp_new_run_id)"
   export CP_RUN_ID
   CP_SITE_ORIGIN=tier-a-run
