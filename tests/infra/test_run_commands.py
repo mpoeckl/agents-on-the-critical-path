@@ -7,7 +7,7 @@ import signal
 import subprocess  # noqa: S404
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import pytest
@@ -27,10 +27,8 @@ def process_group(
         yield process
     finally:
         if process.poll() is None:
-            try:
+            with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
             process.communicate()
 
 
@@ -47,7 +45,8 @@ echo "$1" > "$STATE/run"
 echo $$ > "$STATE/child"
 trap 'touch "$STATE/trapped"' EXIT
 if [ "${UP_FAIL:-0}" = 1 ]; then exit 1; fi
-sleep 300 &
+mkfifo "$STATE/child-wait"
+read -r _ < "$STATE/child-wait" &
 echo $! > "$STATE/descendant"
 touch "$STATE/ready"
 wait
@@ -75,6 +74,9 @@ if a[:3] == ["stack", "group", "list"]:
         {"name": "cp-site-" + run, "tags": {"run": run},
          "provisioningState": "succeeded"}])
 elif a[:3] == ["stack", "group", "show"]:
+    if (s / "removed").exists():
+        print("ResourceNotFound", file=sys.stderr)
+        sys.exit(1)
     if "--query" not in a:
         output({"properties": {"provisioningState": "succeeded" if
                (s / "sweeping").exists() else "deploying" if (s / "ready").exists()
@@ -82,9 +84,6 @@ elif a[:3] == ["stack", "group", "show"]:
         raise SystemExit(0)
     q = a[a.index("--query") + 1]
     if q == "provisioningState":
-        if (s / "removed").exists():
-            print("ResourceNotFound", file=sys.stderr)
-            sys.exit(1)
         print("succeeded" if (s / "sweeping").exists() else
               "deploying" if (s / "ready").exists() else "not-found")
     elif q == "outputs.identityMode.value":
@@ -94,7 +93,7 @@ elif a[:3] == ["stack", "group", "show"]:
     elif q == "tags.createdAt":
         print("None")
     else:
-        output(False)
+        output(None)
 elif a[:3] == ["stack", "group", "delete"]:
     (s / "removed").touch()
 elif a[:2] == ["connectedk8s", "list"]:
@@ -104,7 +103,9 @@ elif a[:2] == ["identity", "list"]:
 elif a[:2] == ["role", "assignment"] and a[2:3] == ["list"]:
     output([])
 elif a[:2] == ["resource", "list"]:
-    output([{"name": "resource-" + run, "type": "test", "tags": {"run": run}}]
+    output([{"id": "/subscriptions/test-subscription/resourceGroups/test-group/"
+                   "providers/Test/resources/resource-" + run,
+             "name": "resource-" + run, "type": "Test/resources", "tags": {"run": run}}]
            if (s / "ready").exists() and
            (not (s / "removed").exists() or os.environ.get("LEFTOVER") == "1") else [])
 elif a[:2] == ["extension", "show"]:
@@ -407,8 +408,9 @@ def test_tier_a_run_preserves_sanitised_output_after_step_timeout(
     fake = Path(env["CP_COMMAND_DIR"])
     (fake / "site-up.sh").write_text(
         f'source "{COMMANDS / "lib.sh"}"\n'
+        'mkfifo "$STATE/timeout-pipe"\n'
         '{ echo "deployment phase 11111111-2222-3333-4444-555555555555"; '
-        "sleep 300; } | cp_sanitise\n"
+        'read -r _ < "$STATE/timeout-pipe"; } | cp_sanitise\n'
     )
     (fake / "site-down.sh").write_text('touch "$STATE/down"\n')
     wrapper = Path(env["PATH"].split(":")[0]) / "timeout"
