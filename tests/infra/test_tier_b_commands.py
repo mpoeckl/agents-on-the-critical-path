@@ -868,6 +868,28 @@ printf 'status=%s\\n' "$status"
     assert "stalled" not in result.stdout
 
 
+def test_tier_b_bootstrap_stall_reports_and_returns_four() -> None:
+    command = f"""
+source scripts/azure-ops.d/_tier_b_site.sh
+source <(sed '/^source .*_tier_b_site.sh/d; $d' scripts/azure-ops.d/tier-b-up.sh)
+RG_SITE=rg; TIER_B_STACK=host; CP_STALL_SECONDS=2; CP_WAIT_INTERVAL=0
+unset SECONDS; SECONDS=0
+cp_remaining() {{ echo 60; }}
+cp_sleep() {{ SECONDS=$((SECONDS + 1)); }}
+tier_b_host_stack_state() {{ echo deploying; }}
+tier_b_site_stack_progress() {{ return 1; }}
+tier_b_report_stack_failure() {{ echo failure-report; }}
+az() {{ echo '{{}}'; }}
+tier_b_wait_bootstrap {RUN}
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert "Tier B bootstrap stalled" in result.stdout
+    assert "failure-report" in result.stdout
+
+
 def _host_wait(
     tmp_path: Path, snapshots: list[str], **settings: str
 ) -> subprocess.CompletedProcess[str]:

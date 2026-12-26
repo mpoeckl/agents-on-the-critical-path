@@ -108,7 +108,7 @@ tier_b_wait_bootstrap() {
     if (( elapsed >= stall )); then
       printf 'Tier B bootstrap stalled: last state %s; no change for %ss.\n' "$state" "$elapsed"
       tier_b_report_stack_failure "$run"
-      return 1
+      return 4
     fi
     remaining="$(cp_remaining)"
     delay="$interval"
@@ -210,7 +210,7 @@ main() {
   else
     status=$?
     if [ "$status" -eq 2 ]; then tier_b_up_continuation "${original[@]}"; return $?; fi
-    return 1
+    return "$status"
   fi
   local rows
   rows="$(printf '%s\t%s\t%s\t%s\t%s\n' "$TIER_B_STACK" "$(tier_b_vm_name "$run")" \
