@@ -62,8 +62,15 @@ param sqlImage {
   publisher: 'MicrosoftSQLServer'
   offer: 'sql2025-ws2025'
   sku: 'entdev-gen2'
-  version: '17.0.251204'
+  version: ''
 }
+var sqlImageBom = loadYamlContent('../../bom.yaml', '$.site[6]')
+var sqlImageBomVersion = sqlImageBom.name == 'SQL Server 2025 on Windows Server 2025, Enterprise Developer'
+  ? sqlImageBom.version
+  : fail('The SQL marketplace image was not found in the bill of materials')
+var resolvedSqlImage = union(sqlImage, {
+  version: empty(sqlImage.version) ? sqlImageBomVersion : sqlImage.version
+})
 @description('Agent pools with Kubernetes labels and taints.')
 param agentPools {
   name: string
@@ -234,7 +241,7 @@ module sqlVm 'modules/sql-vm.bicep' = if (checkedProfile == 'fidelity') {
     subnetId: network.outputs.sqlSubnetId
     address: sqlAddress
     vmSize: sqlVmSize
-    image: sqlImage
+    image: resolvedSqlImage
     adminPassword: sqlAdminPassword
     tags: siteTags
   }

@@ -32,12 +32,14 @@ param logAnalyticsWorkspaceName string
 @minLength(40)
 @maxLength(40)
 param localBoxCommit string
+param localBoxSourceUrl string
 param tags object = {}
 
 var validRun = length(run) == 7 && startsWith(run, 'r') && empty(filter(range(1, 6), index => !contains('0123456789abcdef', substring(run, index, 1))))
 var checkedRun = validRun ? run : fail('run must match ^r[0-9a-f]{6}$')
 var validCommit = length(localBoxCommit) == 40 && empty(filter(range(0, 40), index => !contains('0123456789abcdef', toLower(substring(localBoxCommit, index, 1)))))
 var checkedCommit = validCommit ? toLower(localBoxCommit) : fail('localBoxCommit must be a 40-character hexadecimal commit')
+var checkedSourceUrl = localBoxSourceUrl == 'https://raw.githubusercontent.com/microsoft/azure_arc/${checkedCommit}/azure_jumpstart_localbox/artifacts/PowerShell/Bootstrap.ps1' ? localBoxSourceUrl : fail('localBoxSourceUrl must reference the pinned LocalBox bootstrap')
 var tierTags = union(tags, {
   layer: 'tier-b'
   run: checkedRun
@@ -339,7 +341,7 @@ resource vmArcAdministrator 'Microsoft.Authorization/roleAssignments@2022-04-01'
   }
 }
 
-var templateUrl = uri(templateBaseUrl, 'artifacts/PowerShell/Bootstrap.ps1')
+var templateUrl = checkedSourceUrl
 resource bootstrapExtension 'Microsoft.Compute/virtualMachines/extensions@2025-04-01' = {
   parent: tierBVm
   name: 'Bootstrap'

@@ -457,6 +457,8 @@ resource auditExtension 'Microsoft.KubernetesConfiguration/extensions@2025-03-01
   }
   dependsOn: [
     cluster
+    arcNetworking
+    clusterConfiguration
   ]
 }
 

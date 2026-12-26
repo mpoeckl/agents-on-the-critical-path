@@ -56,6 +56,9 @@ resource policy 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = if (
 resource monitor 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
   scope: connectedCluster
   name: 'azuremonitor-containers'
+  dependsOn: [
+    flux
+  ]
   identity: {
     type: 'SystemAssigned'
   }
