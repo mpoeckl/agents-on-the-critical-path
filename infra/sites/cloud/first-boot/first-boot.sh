@@ -2,6 +2,9 @@
 set -Eeuo pipefail
 umask 077
 
+readonly FIRST_BOOT_WAIT_SECONDS=600
+readonly FIRST_BOOT_CRD_WAIT_SECONDS=120
+
 root="${FIRST_BOOT_ROOT:-}"
 boot_dir="${root}/opt/critical-path"
 # shellcheck source=/dev/null
@@ -165,7 +168,7 @@ PY
 start node-config
 [[ "$SITE_JOIN_SECRET" =~ ^site-r[0-9a-f]{6}-join$ ]]
 [ "$SITE_JOIN_SECRET" = "site-${SITE_RUN}-join" ]
-deadline=$((SECONDS + 600))
+deadline=$((SECONDS + FIRST_BOOT_WAIT_SECONDS))
 until vault_secret "$SITE_JOIN_SECRET" "$work/join-token"; do
   (( SECONDS < deadline ))
   sleep 5
@@ -280,7 +283,7 @@ ok
 
 if [ "$SITE_NODE_ROLE" = agent ]; then
   start wait-server
-  deadline=$((SECONDS + 600))
+  deadline=$((SECONDS + FIRST_BOOT_WAIT_SECONDS))
   # shellcheck disable=SC2016
   until timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/6443"' _ "$SITE_SERVER_ADDRESS"; do
     (( SECONDS < deadline ))
@@ -358,7 +361,7 @@ UNIT
 systemctl daemon-reload
 systemctl enable "${service}.service"
 systemctl start --no-block "${service}.service"
-deadline=$((SECONDS + 600))
+deadline=$((SECONDS + FIRST_BOOT_WAIT_SECONDS))
 until systemctl is-active --quiet "${service}.service"; do
   (( SECONDS < deadline ))
   sleep 5
@@ -373,7 +376,7 @@ fi
 
 # BEGIN SERVER ONLY
 wait_nodes() {
-  local deadline=$((SECONDS + 600))
+  local deadline=$((SECONDS + FIRST_BOOT_WAIT_SECONDS))
   until k3s kubectl get nodes -o json --request-timeout=10s >"$work/nodes.json" &&
     python3 - "$work/nodes.json" "$SITE_NODE_COUNT" <<'PY'
 import json
@@ -394,14 +397,16 @@ PY
 }
 
 start calico
-deadline=$((SECONDS + 600))
+deadline=$((SECONDS + FIRST_BOOT_WAIT_SECONDS))
 until k3s kubectl get --raw=/readyz --request-timeout=10s; do
   (( SECONDS < deadline ))
   sleep 5
 done
 k3s kubectl apply --server-side -f "$work/operator-crds.yaml"
 k3s kubectl apply -f "$work/tigera-operator.yaml"
-k3s kubectl wait --for=condition=Established --timeout=120s crd/installations.operator.tigera.io crd/imagesets.operator.tigera.io
+k3s kubectl wait --for=condition=Established \
+  --timeout="${FIRST_BOOT_CRD_WAIT_SECONDS}s" \
+  crd/installations.operator.tigera.io crd/imagesets.operator.tigera.io
 cat >"$work/calico.yaml" <<'YAML'
 apiVersion: operator.tigera.io/v1
 kind: ImageSet
@@ -512,7 +517,7 @@ if (( arc_status == 2 )); then
 elif (( arc_status != 0 )); then
   false
 fi
-deadline=$((SECONDS + 600))
+deadline=$((SECONDS + FIRST_BOOT_WAIT_SECONDS))
 while :; do
   connectivity="$(arc_retry arc_show)"
   [ "$connectivity" != Connected ] || break

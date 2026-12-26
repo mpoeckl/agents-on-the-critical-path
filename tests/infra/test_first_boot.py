@@ -105,6 +105,16 @@ def test_missing_setting_is_refused_without_document(renderer: Path, name: str) 
     assert result.stderr == f"first-boot: invalid {name}\n"
 
 
+def test_first_boot_wait_limits_are_centralised() -> None:
+    source = (SOURCE / "first-boot.sh").read_text(encoding="utf-8")
+    assert "readonly FIRST_BOOT_WAIT_SECONDS=600" in source
+    assert "readonly FIRST_BOOT_CRD_WAIT_SECONDS=120" in source
+    assert source.count("SECONDS + FIRST_BOOT_WAIT_SECONDS") == 6
+    assert '--timeout="${FIRST_BOOT_CRD_WAIT_SECONDS}s"' in source
+    assert "SECONDS + 600" not in source
+    assert "--timeout=120s" not in source
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [
