@@ -53,11 +53,12 @@ policy_assignment_lease_status() {
         test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) | not) then
       "invalid"
     else
-      try ($metadata["cp-lease-until"] | fromdateiso8601) as $expiry |
+      try (
+        ($metadata["cp-lease-until"] | fromdateiso8601) as $expiry |
         if ($expiry | todateiso8601) != $metadata["cp-lease-until"] then "invalid"
         elif $expiry <= $now then "expired"
         else "live" end
-      catch "invalid"
+      ) catch "invalid"
     end
   ' <<<"$1"
 }
