@@ -130,7 +130,9 @@ az() {
       echo '[{"name":"id-cp-site-r1a2b3c",
         "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","tags":{"run":"r1a2b3c"}}]' ;;
     "role assignment list")
-      echo '[{"id":"/assignments/run","scope":"/subscriptions/sub/resourceGroups/rg-site",
+      echo '[{"id":"/assignments/run","scope":"/subscriptions/sub/resourcegroups/rg-site",
+        "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+        {"id":"/assignments/other-group","scope":"/subscriptions/sub/resourceGroups/rg-other",
         "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
         {"id":"/assignments/unknown","scope":"/subscriptions/sub/resourceGroups/rg-site",
         "principalId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
@@ -159,6 +161,7 @@ site_tagged_resources
         for line in lines
     )
     assert not any(line.startswith("/assignments/unrelated\t") for line in lines)
+    assert not any(line.startswith("/assignments/other-group\t") for line in lines)
     assert any(line.startswith("boundary-gateway-r1a2b3c\t") for line in lines)
     assert any(line.startswith("osdisk-cp-site-r1a2b3c-0\t") for line in lines)
     assert any(line.startswith("/hub/peer-platform-to-site-r1a2b3c\t") for line in lines)
@@ -216,7 +219,9 @@ az() {
       fi ;;
     "role assignment list")
       if [ -f "$STATE_DIR/stack-deleted" ]; then echo '[]'; else
-        echo '[{"id":"/assignments/run","scope":"/subscriptions/sub/resourceGroups/rg-site",
+        echo '[{"id":"/assignments/run","scope":"/subscriptions/sub/resourcegroups/rg-site",
+          "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+          {"id":"/assignments/other-group","scope":"/subscriptions/sub/resourceGroups/rg-other",
           "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
           {"id":"/assignments/unknown","scope":"/subscriptions/sub/resourceGroups/rg-site",
           "principalId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","principalType":"Unknown",
@@ -265,6 +270,10 @@ site_remove_run
     assert not any(
         "role assignment delete --ids /assignments/unrelated" in line for line in commands
     )
+    assert not any(
+        "role assignment delete --ids /assignments/other-group" in line for line in commands
+    )
+    assert any("role assignment delete --ids /assignments/run" in line for line in commands)
     assert any("resource delete --ids /peer-old" in line for line in commands)
     assert not any("resource delete --ids /peer-unrelated" in line for line in commands)
     assert not any(

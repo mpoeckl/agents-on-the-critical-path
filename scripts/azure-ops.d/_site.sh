@@ -1093,7 +1093,9 @@ site_tagged_resources() {
     --argjson principals "$(printf '%s\n' "${!principals[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')" '
     .[] | ((.principalId // "") | ascii_downcase) as $principal |
     ((.description // "") | startswith("cp-run=" + $run + "/")) as $run_description |
-    select(((.scope // "") == $prefix or (.scope // "" | startswith($prefix + "/"))) and
+    (($prefix | ascii_downcase)) as $group |
+    ((.scope // "") | ascii_downcase) as $scope |
+    select(($scope == $group or ($scope | startswith($group + "/"))) and
       (($principals | index($principal)) != null or $run_description))
     | [(.id // ""), "Microsoft.Authorization/roleAssignments"] | @tsv
   ' <<<"$assignments"
@@ -1182,7 +1184,9 @@ site_remove_run() {
       --argjson principals "$principal_json" '
       .[] | ((.principalId // "") | ascii_downcase) as $principal |
       ((.description // "") | startswith("cp-run=" + $run + "/")) as $run_description |
-      select(((.scope // "") == $prefix or (.scope // "" | startswith($prefix + "/"))) and
+      (($prefix | ascii_downcase)) as $group |
+      ((.scope // "") | ascii_downcase) as $scope |
+      select(($scope == $group or ($scope | startswith($group + "/"))) and
         (($principals | index($principal)) != null or $run_description))
       | .id // empty
     ' <<<"$assignments")
