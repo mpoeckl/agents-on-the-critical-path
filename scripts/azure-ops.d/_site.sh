@@ -910,8 +910,42 @@ site_node_diagnostics() {
     cp_mask_text
 }
 
+site_flux_deletion_probe() {
+  local response status=0 state
+  response="$(az k8s-configuration flux show --name "$1" \
+    --cluster-name "$(site_cluster_name)" --resource-group "$RG_SITE" \
+    --cluster-type connectedClusters -o json --only-show-errors 2>&1)" || status=$?
+  if (( status != 0 )); then
+    [ "$status" -ne 75 ] || return 75
+    if cp_is_not_found "$response" && ! cp_is_resource_group_not_found "$response"; then
+      return 0
+    fi
+    cp_wait_error_message "$response" >&2
+    return 2
+  fi
+  state="$(jq -er 'if type == "object" then
+    (.provisioningState // .properties.provisioningState // "unknown") |
+    select(type == "string") | ascii_downcase
+    else empty end' <<<"$response" 2>/dev/null)" || {
+    echo "The site Flux configuration response is invalid." >&2
+    return 2
+  }
+  CP_SITE_FLUX_STATE="$state"
+  case "$state" in
+    deleting|deletingresources|running)
+      # shellcheck disable=SC2034
+      CP_WAIT_ACTIVE=true ;;
+    failed|canceled|cancelled)
+      echo "ERROR: Site Flux configuration deletion failed." >&2
+      return 2 ;;
+  esac
+  printf '%s\n' "$state"
+  return 1
+}
+
 site_remove_cluster() {
-  local cluster_name clusters cluster_id configurations extensions output name message status=0 failed=0
+  local cluster_name clusters cluster_id configurations extensions output name display_name state message status=0 failed=0
+  local CP_SITE_FLUX_STATE=""
   cluster_name="$(site_cluster_name)"
   if clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json \
     --only-show-errors 2>&1)"; then
@@ -919,7 +953,9 @@ site_remove_cluster() {
   else
     status=$?
     [ "$status" -ne 75 ] || return 75
-    cp_is_not_found "$clusters" && return 0
+    if cp_is_not_found "$clusters" && ! cp_is_resource_group_not_found "$clusters"; then
+      return 0
+    fi
     message="$(cp_wait_error_message "$clusters")"
     printf 'Could not list the site connected cluster (code %s).\n' \
       "$(cp_az_error_code "$clusters")" >&2
@@ -941,7 +977,7 @@ site_remove_cluster() {
     --only-show-errors 2>&1)" || status=$?
   if (( status != 0 )); then
     [ "$status" -ne 75 ] || return 75
-    if cp_is_not_found "$configurations"; then
+    if cp_is_not_found "$configurations" && ! cp_is_resource_group_not_found "$configurations"; then
       configurations='[]'
     else
       message="$(cp_wait_error_message "$configurations")"
@@ -954,20 +990,49 @@ site_remove_cluster() {
   fi
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    if output="$(az k8s-configuration flux delete --name "$name" \
+    display_name="$(printf '%s' "$name" | tr '\n\r\t' '   ' | cp_mask_text | cut -c1-120)"
+    state="$(jq -r --arg name "$name" '.[] | select(.name == $name) |
+      (.provisioningState // .properties.provisioningState // "unknown") | ascii_downcase' \
+      <<<"$configurations")"
+    if [[ "$state" == deleting || "$state" == deletingresources ]]; then
+      :
+    elif output="$(az k8s-configuration flux delete --name "$name" \
       --cluster-name "$cluster_name" --resource-group "$RG_SITE" \
-      --cluster-type connectedClusters --force --yes --only-show-errors 2>&1)"; then
+      --cluster-type connectedClusters --force --yes --no-wait --only-show-errors 2>&1)"; then
       :
     else
       status=$?
       [ "$status" -ne 75 ] || return 75
-      cp_is_not_found "$output" && continue
-      message="$(cp_wait_error_message "$output")"
-      printf 'Could not remove site Flux configuration (code %s).\n' \
-        "$(cp_az_error_code "$output")" >&2
-      [ -z "$message" ] || printf '%s\n' "$message" >&2
-      failed=1
+      if cp_is_not_found "$output" && ! cp_is_resource_group_not_found "$output"; then
+        continue
+      fi
+      status=1
+      if cp_wait_transient_error "$output"; then
+        CP_SITE_FLUX_STATE=""
+        status=0
+        site_flux_deletion_probe "$name" >/dev/null 2>&1 || status=$?
+        [ "$status" -ne 75 ] || return 75
+        if (( status == 1 )) && [[ "$CP_SITE_FLUX_STATE" == deleting ||
+          "$CP_SITE_FLUX_STATE" == deletingresources || "$CP_SITE_FLUX_STATE" == running ]]; then
+          status=0
+        else
+          status=1
+        fi
+      fi
+      if (( status != 0 )); then
+        message="$(cp_wait_error_message "$output")"
+        printf 'Could not remove site Flux configuration %s (code %s).\n' \
+          "$display_name" "$(cp_az_error_code "$output")" >&2
+        [ -z "$message" ] || printf '%s\n' "$message" >&2
+        failed=1
+        continue
+      fi
     fi
+    status=0
+    cp_wait_progress "site Flux configuration $display_name deletion" "${CP_STALL_SECONDS:-1200}" \
+      site_flux_deletion_probe "$name" || status=$?
+    [ "$status" -ne 75 ] || return 75
+    (( status == 0 )) || failed=1
   done < <(jq -r '.[]? | .name // empty' <<<"$configurations" 2>/dev/null)
 
   status=0

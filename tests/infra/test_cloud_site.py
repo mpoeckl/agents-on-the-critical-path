@@ -939,6 +939,10 @@ case "$1 $2 $3" in
   "k8s-configuration flux list")
     printf '%s\\n' "$AZ_FLUX_CONFIGURATIONS"
     ;;
+  "k8s-configuration flux show")
+    echo 'ERROR: (ResourceNotFound) not found' >&2
+    exit 1
+    ;;
   "k8s-extension list "*) echo '[{"name":"flux"}]' ;;
   "vm boot-diagnostics get-boot-log") echo "${AZ_BOOT_LOG:-first-boot: ready}" ;;
   "vm get-instance-view "*) echo "${AZ_NODE_POWER_STATE:-PowerState/running}" ;;
