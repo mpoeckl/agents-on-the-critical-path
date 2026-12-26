@@ -283,7 +283,7 @@ main() {
     TIER_B_SITE_FAILED_STEP="resume site stack deployment"
     tier_b_site_wait_stack "$2" || return 1
     [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
-    site_state=succeeded
+    site_state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   fi
   configured=false
   stage_configure=false

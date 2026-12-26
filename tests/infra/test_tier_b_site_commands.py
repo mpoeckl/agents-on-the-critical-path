@@ -195,7 +195,9 @@ elif args[:3] == ["stack", "group", "show"]:
             raise SystemExit(3)
         status = state["site_state"]
         if query == "provisioningState" and status == "Initializing":
-            state["site_state"] = "Succeeded"
+            state["site_state"] = (
+                "Failed" if os.environ.get("SITE_RESUME_CONFLICT") else "Succeeded"
+            )
             save()
     else:
         print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
@@ -262,7 +264,12 @@ elif args[:3] == ["stack", "group", "show"]:
     else:
         output({})
 elif args[:4] == ["deployment", "operation", "group", "list"]:
-    output([])
+    output([{"properties": {
+        "provisioningState": "Failed",
+        "targetResource": {"resourceType": "Microsoft.HybridCompute/machines/extensions",
+                           "resourceName": "sql-tb1a2b3c/WindowsAgent.SqlServer"},
+        "statusMessage": {"error": {"code": "HCRP409"}}
+    }}] if os.environ.get("SITE_RESUME_CONFLICT") and state["site_state"] == "Failed" else [])
 elif args[:2] == ["group", "show"]:
     output({
         "cpAzureLocalProviderObjectId": "11111111-2222-4333-8444-555555555555",
@@ -1494,6 +1501,28 @@ def test_resumed_releases_only_wait_for_flux_compliance(tmp_path: Path) -> None:
     assert not Path(env["KUBECTL_LOG"]).exists()
     assert not Path(env["OPENSSL_LOG"]).exists()
     assert not list(Path(env["TMPDIR"]).iterdir())
+
+
+def test_resumed_stack_reapplies_after_transient_extension_conflict(tmp_path: Path) -> None:
+    env = _full_site_environment(tmp_path, site_state="Initializing", configured=True)
+    env["SITE_RESUME_CONFLICT"] = "1"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Resuming after transient deployment failure (HCRP409)." in result.stdout
+    state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert [
+        (stage["configureCluster"], stage["releasesSuspended"]) for stage in state["stages"]
+    ] == [
+        (True, True),
+        (True, False),
+    ]
 
 
 @pytest.mark.parametrize(

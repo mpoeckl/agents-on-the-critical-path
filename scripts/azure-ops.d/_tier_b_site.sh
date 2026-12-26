@@ -1762,6 +1762,11 @@ tier_b_site_wait_stack() {
     return 1
   fi
   tier_b_site_stack_succeeded || {
+    if tier_b_site_has_transient_failures; then
+      printf 'Resuming after transient deployment failure (%s).\n' \
+        "${TIER_B_SITE_TRANSIENT_CODES:-unknown}"
+      return 0
+    fi
     echo "Tier B site stack deployment did not succeed."
     return 1
   }
