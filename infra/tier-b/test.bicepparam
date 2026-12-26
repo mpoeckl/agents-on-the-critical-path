@@ -11,6 +11,7 @@ param platformVnetId = '/subscriptions/00000000-0000-0000-0000-000000000000/reso
 param resolverInboundIp = '10.40.0.4'
 param logAnalyticsWorkspaceName = 'logs-test'
 param localBoxCommit = '7d50a3e0f50800527909a725b3dcda5d1217178f'
+param localBoxSourceUrl = 'https://raw.githubusercontent.com/microsoft/azure_arc/7d50a3e0f50800527909a725b3dcda5d1217178f/azure_jumpstart_localbox/artifacts/PowerShell/Bootstrap.ps1'
 param tags = {
   project: 'agents-on-the-critical-path'
 }

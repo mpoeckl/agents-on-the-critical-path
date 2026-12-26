@@ -59,14 +59,19 @@ tier_b_site_bom_value() {
 }
 
 tier_b_site_require_sql_image() {
-  local region="$1" image
+  local region="$1" image response
   image="$(tier_b_site_bom_value \
     'SQL Server 2025 on Windows Server 2025, Enterprise Developer' source)" || return 1
-  az vm image show --location "$region" --urn "$image" -o json \
-    --only-show-errors >/dev/null 2>&1 || {
+  if response="$(CP_AZ_EXPECT_NOT_FOUND=true az vm image show --location "$region" --urn "$image" \
+    -o json --only-show-errors 2>&1)"; then
+    return 0
+  elif cp_is_not_found "$response"; then
     printf 'The pinned SQL marketplace image is unavailable in %s.\n' "$region"
-    return 1
-  }
+  else
+    printf 'Could not read the pinned SQL marketplace image (code %s).\n' \
+      "$(cp_az_error_code "$response")" >&2
+  fi
+  return 1
 }
 
 tier_b_site_load_platform() {

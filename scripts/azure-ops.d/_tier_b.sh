@@ -283,6 +283,7 @@ TIER_B_RESOLVER_IP=""
 # shellcheck disable=SC2034
 TIER_B_WORKSPACE_NAME=""
 TIER_B_LOCALBOX_COMMIT="7d50a3e0f50800527909a725b3dcda5d1217178f"
+TIER_B_LOCALBOX_SOURCE_URL="https://raw.githubusercontent.com/microsoft/azure_arc/${TIER_B_LOCALBOX_COMMIT}/azure_jumpstart_localbox/artifacts/PowerShell/Bootstrap.ps1"
 # Values are consumed by Tier B command files that source this helper.
 # shellcheck disable=SC2034
 TIER_B_INSTANCE_REGIONS=(
@@ -366,7 +367,10 @@ except Exception:
 tier_b_vm_size_available() {
   local region="$1" vm_size="$2" skus
   skus="$(az vm list-skus --location "$region" --size "$vm_size" --all \
-    -o json --only-show-errors)" || return 2
+    -o json --only-show-errors 2>&1)" || {
+    printf 'Could not read VM SKU availability (code %s).\n' "$(cp_az_error_code "$skus")" >&2
+    return 2
+  }
   jq -e 'type == "array"' <<<"$skus" >/dev/null 2>&1 || return 2
   jq -e --arg size "$vm_size" '
     any(.[]; .name == $size and ((.restrictions // []) | length == 0))
@@ -386,7 +390,7 @@ tier_b_select_vm_size() {
     case "$status" in
       0) printf '%s\n' "$candidate"; return 0 ;;
       1) ;;
-      *) printf 'The available VM sizes in %s could not be read.\n' "$region"; return 1 ;;
+      *) printf 'The available VM sizes in %s could not be read.\n' "$region" >&2; return 1 ;;
     esac
   done
   printf 'No supported Tier B VM size is available without restrictions in %s.\n' \
@@ -667,6 +671,7 @@ tier_b_parameter_file() {
     --arg resolverIp "$TIER_B_RESOLVER_IP" \
     --arg workspace "$TIER_B_WORKSPACE_NAME" \
     --arg commit "$TIER_B_LOCALBOX_COMMIT" \
+    --arg bootstrapSource "$TIER_B_LOCALBOX_SOURCE_URL" \
     --arg keyVaultId "$TIER_B_KEY_VAULT_ID" \
     --arg secretName "$secret_name" \
     --arg secretVersion "$secret_version" '
@@ -686,6 +691,7 @@ tier_b_parameter_file() {
         resolverInboundIp:{value:$resolverIp},
         logAnalyticsWorkspaceName:{value:$workspace},
         localBoxCommit:{value:$commit},
+        localBoxSourceUrl:{value:$bootstrapSource},
         tags:{value:{project:"agents-on-the-critical-path"}}
       }
     }' >"$path"

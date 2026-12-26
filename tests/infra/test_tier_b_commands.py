@@ -217,6 +217,16 @@ elif args[:2] == ["provider", "show"]:
     provider = option("--namespace")
     print("NotRegistered" if provider == os.environ["AZ_UNREGISTERED"] else "Registered")
 elif args[:3] == ["vm", "list-skus", "--location"]:
+    transient = int(os.environ.get("AZ_SKU_TRANSIENT_FAILURES", "0"))
+    if transient:
+        count = sum(1 for line in log.read_text().splitlines() if '"list-skus"' in line)
+        if count <= transient:
+            print("ERROR: (ServiceUnavailable) diagnostic-canary", file=sys.stderr)
+            raise SystemExit(1)
+    if os.environ.get("AZ_VM_SKU_ERROR"):
+        print("ERROR: (" + os.environ["AZ_VM_SKU_ERROR"] + ") diagnostic-canary",
+              file=sys.stderr)
+        raise SystemExit(1)
     vm_size = option("--size")
     restrictions = json.loads(os.environ["AZ_VM_SKU_RESTRICTIONS"])
     if vm_size not in json.loads(os.environ["AZ_VM_SKU_AVAILABLE"]):
@@ -230,6 +240,16 @@ elif args[:3] == ["vm", "list-skus", "--location"]:
             "restrictions": sku_restrictions,
         }]))
 elif args[:3] == ["vm", "image", "show"]:
+    transient = int(os.environ.get("AZ_SQL_TRANSIENT_FAILURES", "0"))
+    if transient:
+        count = sum(1 for line in log.read_text().splitlines() if '"image", "show"' in line)
+        if count <= transient:
+            print("ERROR: (ServiceUnavailable) diagnostic-canary", file=sys.stderr)
+            raise SystemExit(1)
+    if os.environ.get("AZ_SQL_IMAGE_ERROR"):
+        print("ERROR: (" + os.environ["AZ_SQL_IMAGE_ERROR"] + ") diagnostic-canary",
+              file=sys.stderr)
+        raise SystemExit(1)
     if os.environ["AZ_SQL_IMAGE_AVAILABLE"] != "true":
         print("ERROR: (ResourceNotFound) image unavailable", file=sys.stderr)
         raise SystemExit(3)
@@ -409,6 +429,12 @@ else:
 if [[ "$1" == "-c" && "$2" == *"urllib.request"* ]]; then
   [[ "${{AZ_SOURCE_REACHABLE:-true}}" == true ]] || exit 1
   exit 0
+fi
+if [[ "${{AZ_FAKE_FAST_RETRY:-false}}" == true && "$1" == "-c" &&
+      "$2" == *"CP_AZ_RETRY_BUDGET"* ]]; then
+  code="${{2//time.sleep(delay)/pass}}"
+  shift 2
+  exec {shlex.quote(sys.executable)} -c "$code" "$@"
 fi
 exec {shlex.quote(sys.executable)} "$@"
 """,
@@ -717,6 +743,72 @@ def test_tier_b_up_falls_back_to_unrestricted_v5_vm_size(tmp_path: Path) -> None
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.strip() == "Standard_E32s_v5"
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("tool", "Required tool bicep is unavailable"),
+        ("source", "The pinned LocalBox bootstrap source is unreachable"),
+        ("image", "The pinned SQL marketplace image is unavailable"),
+        ("sku", "The available VM sizes in swedencentral could not be read"),
+        (
+            "image-read",
+            "Could not read the pinned SQL marketplace image (code AuthorizationFailed)",
+        ),
+    ],
+)
+def test_tier_b_preflight_failure_stops_before_writes(
+    tmp_path: Path, failure: str, message: str
+) -> None:
+    env = _environment(tmp_path)
+    if failure == "tool":
+        env["PATH"] = f"{tmp_path}:/usr/bin:/bin"
+    elif failure == "source":
+        env["AZ_SOURCE_REACHABLE"] = "false"
+    elif failure == "image":
+        env["AZ_SQL_IMAGE_AVAILABLE"] = "false"
+    elif failure == "sku":
+        env["AZ_VM_SKU_ERROR"] = "AuthorizationFailed"
+    else:
+        env["AZ_SQL_IMAGE_ERROR"] = "AuthorizationFailed"
+    result = _run(f"tier-b-up {RUN} westeurope", env)
+    assert result.returncode == 1
+    assert message in result.stdout + result.stderr
+    assert "diagnostic-canary" not in result.stdout + result.stderr
+    assert not _has_mutation(_calls(env))
+
+
+@pytest.mark.parametrize("target", ["sku", "image"])
+def test_tier_b_preflight_retries_transient_reads(tmp_path: Path, target: str) -> None:
+    env = _environment(tmp_path)
+    env["AZ_FAKE_FAST_RETRY"] = "true"
+    env["AZ_SKU_TRANSIENT_FAILURES" if target == "sku" else "AZ_SQL_TRANSIENT_FAILURES"] = "1"
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        "export CP_AZ_RETRY=true; cp_enable_az_retries; "
+        + (
+            "tier_b_select_vm_size swedencentral Standard_E32s_v6"
+            if target == "sku"
+            else "tier_b_site_require_sql_image swedencentral"
+        )
+    )
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "diagnostic-canary" not in result.stdout + result.stderr
+    calls = _calls(env)
+    assert (
+        sum(
+            call[:2] == ["vm", "list-skus"]
+            if target == "sku"
+            else call[:3] == ["vm", "image", "show"]
+            for call in calls
+        )
+        == 2
+    )
+    assert not _has_mutation(calls)
 
 
 def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -> None:

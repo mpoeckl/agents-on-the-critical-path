@@ -579,6 +579,15 @@ def test_fidelity_sql_vm_and_contract(bicep: str) -> None:
     fidelity = json.loads(params["parametersJson"])["parameters"]
     assert fidelity["sqlSubnetPrefix"]["value"] == "10.45.1.0/27"
     assert main["parameters"]["sqlImage"]["defaultValue"]["sku"] == "entdev-gen2"
+    bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
+    sql_image = next(entry for entry in bom["site"] if entry["name"].startswith("SQL Server 2025"))
+    assert main["parameters"]["sqlImage"]["defaultValue"]["version"] == ""
+    assert any(
+        isinstance(value, dict)
+        and value.get("name") == sql_image["name"]
+        and value.get("version") == sql_image["version"]
+        for value in main["variables"].values()
+    )
 
 
 def test_fidelity_first_boot_network_matches_profile_parameters(bicep: str) -> None:

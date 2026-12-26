@@ -363,7 +363,7 @@ for arg in args:
         break
     positionals.append(arg.lower())
 read = bool(positionals) and (
-    positionals[-1] in {"show", "list", "get-upgrades", "get-versions",
+    positionals[-1] in {"show", "list", "list-skus", "get-upgrades", "get-versions",
                         "get-instance-view", "show-effective-route-table"}
 )
 methods = []
