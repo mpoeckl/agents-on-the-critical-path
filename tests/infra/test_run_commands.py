@@ -6,12 +6,30 @@ import re
 import signal
 import subprocess  # noqa: S404
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMANDS = ROOT / "scripts/azure-ops.d"
+
+
+@contextmanager
+def process_group(
+    args: list[str], env: dict[str, str], **kwargs: object
+) -> Iterator[subprocess.Popen[str]]:
+    process = subprocess.Popen(  # noqa: S603
+        args, env=env, start_new_session=True, **kwargs
+    )
+    try:
+        yield process
+    finally:
+        if process.poll() is None:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
 
 
 @pytest.fixture
@@ -27,12 +45,14 @@ echo "$1" > "$STATE/run"
 echo $$ > "$STATE/child"
 trap 'touch "$STATE/trapped"' EXIT
 if [ "${UP_FAIL:-0}" = 1 ]; then exit 1; fi
-sleep 300 &
+mkfifo "$STATE/child-wait"
+read -r _ < "$STATE/child-wait" &
 echo $! > "$STATE/descendant"
 touch "$STATE/ready"
 wait
 """
     )
+    (fake / "sweep.sh").write_text("exit 0\n")
     az = tmp_path / "az"
     az.write_text(
         """#!/usr/bin/env python3
@@ -51,15 +71,23 @@ def output(value):
 if a[:3] == ["stack", "group", "list"]:
     (s / "sweeping").touch()
     output([] if (s / "removed").exists() or not run else [
-        {"name": "cp-site-" + run, "tags": {"run": run}, "provisioningState": "deploying"}])
+        {"name": "cp-site-" + run, "tags": {"run": run},
+         "provisioningState": "succeeded"}])
 elif a[:3] == ["stack", "group", "show"]:
+    if (s / "removed").exists():
+        print("ResourceNotFound", file=sys.stderr)
+        sys.exit(1)
+    if "--query" not in a:
+        output({"properties": {"provisioningState": "succeeded" if
+               (s / "sweeping").exists() else "deploying" if (s / "ready").exists()
+               else "not-found", "deploymentId": "/deployments/site-deployment", "resources": []}})
+        raise SystemExit(0)
     q = a[a.index("--query") + 1]
     if q == "provisioningState":
-        if (s / "removed").exists():
-            print("ResourceNotFound", file=sys.stderr)
-            sys.exit(1)
         print("succeeded" if (s / "sweeping").exists() else
               "deploying" if (s / "ready").exists() else "not-found")
+    elif q == "deploymentId":
+        print("/deployments/site-deployment")
     elif q == "outputs.identityMode.value":
         output("workload-identity")
     elif q == "outputs.clusterName.value":
@@ -67,17 +95,42 @@ elif a[:3] == ["stack", "group", "show"]:
     elif q == "tags.createdAt":
         print("None")
     else:
-        output(False)
+        output(None)
 elif a[:3] == ["stack", "group", "delete"]:
     (s / "removed").touch()
 elif a[:2] == ["connectedk8s", "list"]:
+    output([{"id": "/clusters/arc-cp-" + run, "name": "arc-cp-" + run,
+             "tags": {"run": run}, "provisioningState": "Succeeded"}]
+           if os.environ.get("AFTER_ARC") == "1" and (s / "ready").exists()
+           and not (s / "cluster-deleted").exists() else [])
+elif a[:2] == ["connectedk8s", "show"]:
+    calls = [json.loads(line) for line in (s / "calls").read_text().splitlines()]
+    count = sum(call[:2] == ["connectedk8s", "show"] for call in calls)
+    print("Disconnected" if os.environ.get("AFTER_ARC") == "1" and count == 1 else "Connected")
+elif a[:3] == ["deployment", "group", "show"]:
+    calls = [json.loads(line) for line in (s / "calls").read_text().splitlines()]
+    count = sum(call[:3] == ["deployment", "group", "show"] for call in calls)
+    print("false" if os.environ.get("AFTER_ARC") == "1" and count == 1 else "true")
+elif a[:4] == ["deployment", "operation", "group", "list"]:
+    output([{"properties": {"provisioningState": "Running"}}])
+elif a[:3] in (["k8s-configuration", "flux", "list"], ["k8s-extension", "list", "--cluster-name"]):
+    output([])
+elif a[:3] == ["resource", "delete", "--ids"] and "/clusters/" in a[3]:
+    (s / "cluster-deleted").touch()
+elif a[:2] == ["identity", "list"]:
+    output([])
+elif a[:2] == ["role", "assignment"] and a[2:3] == ["list"]:
     output([])
 elif a[:2] == ["resource", "list"]:
-    output([{"name": "resource-" + run, "type": "test", "tags": {"run": run}}]
+    output([{"id": "/subscriptions/test-subscription/resourceGroups/test-group/"
+                   "providers/Test/resources/resource-" + run,
+             "name": "resource-" + run, "type": "Test/resources", "tags": {"run": run}}]
            if (s / "ready").exists() and
            (not (s / "removed").exists() or os.environ.get("LEFTOVER") == "1") else [])
 elif a[:2] == ["extension", "show"]:
-    print("1.11.6" if a[a.index("--name") + 1] == "connectedk8s" else "2.3.0")
+    versions = {"connectedk8s": "1.11.6", "k8s-configuration": "2.3.0",
+                "k8s-extension": "1.9.5"}
+    print(versions[a[a.index("--name") + 1]])
 """
     )
     az.chmod(0o755)
@@ -85,6 +138,7 @@ elif a[:2] == ["extension", "show"]:
         "STATE": str(state),
         "CP_COMMAND_DIR": str(fake),
         "CP_WAIT_INTERVAL": "0",
+        "CP_STALL_SECONDS": "5",
         "AZURE_RESOURCE_GROUP": "test-group",
         "AZURE_LOCATION": "swedencentral",
         "AZURE_SUBSCRIPTION_ID": "test-subscription",
@@ -92,15 +146,13 @@ elif a[:2] == ["extension", "show"]:
     }, state
 
 
-def run(name: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603
-        ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42"],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=15,
-    )
+def run(name: str, env: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
+    args = ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42", *arguments]
+    with process_group(
+        args, env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as process:
+        stdout, stderr = process.communicate(timeout=15)
+        return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
 def assert_private(result: subprocess.CompletedProcess[str]) -> None:
@@ -130,6 +182,103 @@ def test_cancel_check_kills_group_and_sweeps_only_its_run(
     assert f"| nothing left | {'failed' if leftover else 'passed'} |" in result.stdout
     assert "minutes before interruption" in result.stdout
     assert_private(result)
+
+
+def test_cancel_check_after_arc_deletes_cluster_before_stack(
+    commands: tuple[dict[str, str], Path],
+) -> None:
+    env, state = commands
+    result = run("cancel-check", env | {"AFTER_ARC": "1"}, "after-arc")
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in (state / "calls").read_text().splitlines()]
+    assert sum(call[:3] == ["deployment", "group", "show"] for call in calls) >= 2
+    assert sum(call[:2] == ["connectedk8s", "show"] for call in calls) >= 2
+    cluster = next(
+        i
+        for i, call in enumerate(calls)
+        if call[:3] == ["resource", "delete", "--ids"] and "/clusters/" in call[3]
+    )
+    stack = next(i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"])
+    assert cluster < stack
+    assert "| nothing left | passed |" in result.stdout
+    assert_private(result)
+
+
+@pytest.mark.parametrize(("operation", "expected"), [("Running", 0), ("Succeeded", 4)])
+@pytest.mark.parametrize("mode", ["before-arc", "after-arc"])
+def test_cancel_check_counts_running_deployment_as_progress(
+    operation: str, expected: int, mode: str
+) -> None:
+    script = r"""
+source "$1"
+source <(sed -n '/^deployment_started_probe() {/,/^}/p' "$2")
+child=$$
+SITE_STACK=stack
+RG_SITE=group
+cancel_mode="$MODE"
+calls=0
+CP_WAIT_INTERVAL=0
+cp_stack_state() { echo deploying; }
+site_tagged_resources() { (( calls < 3 )) || echo resource; }
+cp_stack_settle_probe() {
+  calls=$((calls + 1))
+  SECONDS=$((SECONDS + 2))
+  [ "$OPERATION" != Running ] || CP_WAIT_ACTIVE=true
+  echo unchanged
+  return 1
+}
+site_cluster_name() { echo cluster; }
+az() {
+  case "$1 $2 $3" in
+    "stack group show") echo /deployments/deployment ;;
+    "deployment group show") echo true ;;
+    "connectedk8s show "*) echo Connected ;;
+  esac
+}
+cp_wait_progress "site deployment start" 1 deployment_started_probe
+"""
+    result = subprocess.run(  # noqa: S603
+        [
+            "/bin/bash",
+            "-c",
+            script,
+            "bash",
+            str(COMMANDS / "_site.sh"),
+            str(COMMANDS / "cancel-check.sh"),
+        ],
+        env=os.environ | {"MODE": mode, "OPERATION": operation},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert ("stalled" in result.stderr) == (expected == 4)
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_cancel_check_only_bounds_azure_calls_with_caller_deadline(
+    commands: tuple[dict[str, str], Path], bounded: bool
+) -> None:
+    env, state = commands
+    timeout = Path(env["PATH"].split(":")[0]) / "timeout"
+    timeout.write_text(
+        '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$STATE/timeouts"\n'
+        'exec /usr/bin/timeout "$@"\n'
+    )
+    timeout.chmod(0o755)
+    if bounded:
+        env["CP_MAX_MINUTES"] = "1"
+    else:
+        env.pop("CP_MAX_MINUTES", None)
+        env.pop("CP_MAX_END_EPOCH", None)
+    result = run("cancel-check", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = (state / "timeouts").read_text().splitlines()
+    assert any(" az " in f" {call} " for call in calls) == bounded
+    assert any(re.match(r"--kill-after=1 [1-9][0-9]* bash ", call) for call in calls) == bounded
+    if not bounded:
+        assert any(call.startswith("--kill-after=1 0 bash ") for call in calls)
 
 
 def test_cancel_check_cleans_up_after_failed_child(
@@ -178,7 +327,14 @@ echo "result $1 11111111-2222-3333-4444-555555555555"
     assert len(runs) == 1
     assert "| Step | Result | Minutes |" in result.stdout
     assert f"| {failure or 'site-down'} | {'failed' if failure else 'passed'} |" in result.stdout
-    assert_private(result)
+    assert_private(
+        subprocess.CompletedProcess(
+            result.args,
+            result.returncode,
+            re.sub(r"r[0-9a-f]{6}", "<run>", result.stdout),
+            result.stderr,
+        )
+    )
 
 
 def test_tier_a_run_reuses_supplied_run(
@@ -370,8 +526,9 @@ def test_tier_a_run_preserves_sanitised_output_after_step_timeout(
     fake = Path(env["CP_COMMAND_DIR"])
     (fake / "site-up.sh").write_text(
         f'source "{COMMANDS / "lib.sh"}"\n'
+        'mkfifo "$STATE/timeout-pipe"\n'
         '{ echo "deployment phase 11111111-2222-3333-4444-555555555555"; '
-        "sleep 300; } | cp_sanitise\n"
+        'read -r _ < "$STATE/timeout-pipe"; } | cp_sanitise\n'
     )
     (fake / "site-down.sh").write_text('touch "$STATE/down"\n')
     wrapper = Path(env["PATH"].split(":")[0]) / "timeout"
@@ -404,7 +561,7 @@ def test_tier_a_run_leaves_run_after_term(commands: tuple[dict[str, str], Path])
         'read -r _ < "$STATE/block-pipe"\n'
     )
     (fake / "site-down.sh").write_text('echo "$1" > "$STATE/down"\n')
-    with subprocess.Popen(  # noqa: S603
+    with process_group(
         ["/bin/bash", str(COMMANDS / "tier-a-run.sh"), "0123456-42"],
         env=env | {"CP_RUN_ID": "r123abc", "CP_TIER_A_STEP_GRACE_SECONDS": "1"},
         stdout=subprocess.PIPE,
@@ -436,7 +593,7 @@ def test_dispatcher_stops_tier_a_step(
         "while :; do read -r -t 0.1 -u 3 _ || :; done\n"
     )
     (fake / "site-down.sh").write_text('touch "$STATE/down"\n')
-    with subprocess.Popen(  # noqa: S603
+    with process_group(
         [
             "/bin/bash",
             str(ROOT / "deploy.sh"),
@@ -460,7 +617,6 @@ def test_dispatcher_stops_tier_a_step(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        start_new_session=True,
     ) as process:
         deadline = time.monotonic() + 10
         while not (state / "ready").exists() and time.monotonic() < deadline:
@@ -507,7 +663,7 @@ def test_cancel_check_sweeps_after_term(commands: tuple[dict[str, str], Path]) -
         'echo "$1" > "$STATE/run"\ntrap \'touch "$STATE/trapped"\' EXIT\n'
         'echo ready > "$STATE/ready-pipe"\nread -r _ < "$STATE/block-pipe"\n'
     )
-    with subprocess.Popen(  # noqa: S603
+    with process_group(
         ["/bin/bash", str(COMMANDS / "cancel-check.sh"), "0123456-42"],
         env=env,
         stdout=subprocess.PIPE,
@@ -563,7 +719,7 @@ def test_signal_before_child_process_group_exists_does_not_block_cleanup(
     )
     wrapper.chmod(0o755)
     (Path(env["CP_COMMAND_DIR"]) / "site-down.sh").write_text('touch "$STATE/down"\n')
-    with subprocess.Popen(  # noqa: S603
+    with process_group(
         ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42"],
         env=env | {"CP_TIER_A_STEP_GRACE_SECONDS": "1"},
         stdout=subprocess.PIPE,

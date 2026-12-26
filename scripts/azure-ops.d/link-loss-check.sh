@@ -312,8 +312,13 @@ bounded_sleep() {
 # Run Command runs a script without an interpreter line with /bin/sh, which refuses
 # `set -o pipefail`, so every script starts with the bash interpreter line.
 node_script() {
-  local result
-  CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$NODE_TIMEOUT" bounded_call "$NODE_TIMEOUT" cp_vm_run_command \
+  local result remaining limit="$NODE_TIMEOUT"
+  if declare -F cp_remaining >/dev/null; then
+    remaining="$(cp_remaining)"
+    (( remaining > 0 )) || return 75
+    (( remaining < limit )) && limit="$remaining"
+  fi
+  CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$limit" bounded_call "$limit" cp_vm_run_command \
     "$RG_SITE" "$(site_node_name)" link-loss-check \
     "$(printf '#!/usr/bin/env bash\n%s' "$1")" || return $?
   result="$(jq -er '.value | select(type == "array" and length == 1) | .[0] |
@@ -948,15 +953,17 @@ partner_vault_preflight() {
 }
 
 partner_submit() {
+  local CP_RUN_ID="${CP_RUN_ID:-unavailable}"
   local secret assignment assignment_name body response message_id
   for secret in partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls; do
     checkpoint "partner role name"
     assignment_name="$(python3 -c 'from uuid import uuid4; print(uuid4())')" || return 1
     ROLE_ASSIGNMENT_IDS+=("$KEY_VAULT_ID/secrets/$secret/providers/Microsoft.Authorization/roleAssignments/$assignment_name")
     checkpoint "partner role assignment"
-    bounded_call 1200 az role assignment create --assignee-object-id "$PARTNER_PRINCIPAL" \
+    CP_AZ_RETRY_NO_REPLAY=true bounded_call 1200 az role assignment create \
+      --assignee-object-id "$PARTNER_PRINCIPAL" \
       --assignee-principal-type ServicePrincipal --role "Key Vault Secrets User" \
-      --name "$assignment_name" \
+      --name "$assignment_name" --description "cp-run=${CP_RUN_ID}/${RUN_ID}" \
       --scope "$KEY_VAULT_ID/secrets/$secret" -o json --only-show-errors 2>/dev/null || return $?
     assignment="$CALL_OUTPUT"
     checkpoint "partner role confirmation"
@@ -1068,12 +1075,24 @@ load_settings() {
   export CP_RESOLVER_INBOUND_IP CP_LOG_ANALYTICS_WORKSPACE_ID CP_QUEUE_IDS CP_REGISTRY_ID CP_REGISTRY_DATA_HOST
 }
 
+check_site_kill_switch() {
+  local nsg="nsg-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-nodes" access
+  access="$(az network nsg rule show --resource-group "$RG_SITE" --nsg-name "$nsg" \
+    --name kill-switch --query access -o tsv --only-show-errors 2>/dev/null)" || return 0
+  [ "$access" = Deny ] || return 0
+  printf 'A previous link-loss check left the site kill switch enabled; run ./deploy.sh site-up %s before retrying.\n' \
+    "$CP_RUN_ID" >&2
+  return 1
+}
+
 main() {
   [ "$#" -eq 1 ] && cp_run_id_ok "$1" || {
     echo "Usage: ./deploy.sh link-loss-check <run>" >&2
     return 1
   }
-  cp_init
+  cp_init || return 1
+  export CP_AZ_RETRY=true
+  cp_enable_az_retries
   cp_deadline 110
   FLOW_DEADLINE=$((SECONDS + $(cp_remaining) - 1800))
   trap cleanup EXIT
@@ -1087,6 +1106,7 @@ main() {
   checkpoint "site stack"
   bounded_call 1200 cp_stack_state "$SITE_STACK" "$RG_SITE" || return $?
   [ "$CALL_OUTPUT" = succeeded ] || return 1
+  check_site_kill_switch || return 1
   checkpoint "cluster configuration"
   bounded_call 1200 cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied || return $?
   jq -e '. == true or . == "true"' <<<"$CALL_OUTPUT" >/dev/null || return 1

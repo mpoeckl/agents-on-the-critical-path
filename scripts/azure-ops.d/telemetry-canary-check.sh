@@ -105,7 +105,7 @@ telemetry_wait_execution() {
 }
 
 telemetry_node_probe() {
-  local token="$1" library="$2" raw="$3" response message result
+  local token="$1" library="$2" raw="$3" response message result remaining
   TELEMETRY_REMOTE_SCRIPT="$(mktemp)"
   chmod 600 "$TELEMETRY_REMOTE_SCRIPT"
   # The interpreter line comes first: Run Command runs a script without one with /bin/sh.
@@ -113,7 +113,10 @@ telemetry_node_probe() {
     >"$TELEMETRY_REMOTE_SCRIPT"
   cat "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/tier-a/telemetry_canary.sh" \
     >>"$TELEMETRY_REMOTE_SCRIPT"
-  response="$(cp_vm_run_command "$RG_SITE" "$(site_node_name)" telemetry-canary-probe \
+  remaining="$(cp_remaining)"
+  (( remaining > 0 )) || return 75
+  response="$(CP_VM_RUN_COMMAND_TIMEOUT_SECONDS="$remaining" \
+    cp_vm_run_command "$RG_SITE" "$(site_node_name)" telemetry-canary-probe \
     "@$TELEMETRY_REMOTE_SCRIPT" --protected-parameters \
     "arg1=$token" "arg2=$library" "arg3=$raw")" || return $?
   message="$(jq -er '
@@ -823,6 +826,16 @@ except Exception:
     "$([ "$scan" -eq 0 ] && echo Passed || echo Failed)"
 }
 
+check_site_kill_switch() {
+  local nsg="nsg-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-nodes" access
+  access="$(az network nsg rule show --resource-group "$RG_SITE" --nsg-name "$nsg" \
+    --name kill-switch --query access -o tsv --only-show-errors 2>/dev/null)" || return 0
+  [ "$access" = Deny ] || return 0
+  printf 'A previous link-loss check left the site kill switch enabled; run ./deploy.sh site-up %s before retrying.\n' \
+    "$CP_RUN_ID" >&2
+  return 1
+}
+
 main() {
   if [ "$#" -ne 1 ] || ! cp_run_id_ok "$1"; then
     echo "Usage: ./deploy.sh telemetry-canary-check <run>"
@@ -831,6 +844,8 @@ main() {
   trap telemetry_on_exit EXIT
   trap 'exit 1' INT TERM
   cp_init || return 1
+  export CP_AZ_RETRY=true
+  cp_enable_az_retries
   cp_deadline 60 || return 1
   # The pipeline's federated sign-in assertion is valid for five minutes, after which no token
   # for a new audience can be obtained. Obtain both query tokens now; each remains valid for at
@@ -840,13 +855,15 @@ main() {
   az account get-access-token --resource https://prometheus.monitor.azure.com \
     -o none --only-show-errors >/dev/null || return 1
   CP_RUN_ID="$1"
+  RUN_ID="t$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')" || return $?
   CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
-  export CP_RUN_ID CP_NAME_PREFIX
+  export CP_RUN_ID CP_NAME_PREFIX RUN_ID
   SITE_STACK="cp-site-$1"
 
   local state configured configs customer principal_id assignment existing_assignment
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
   [ "$state" = succeeded ] || { echo "The site run stack must have succeeded."; return 1; }
+  check_site_kill_switch || return 1
   configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied)" || return 1
   [ "$(jq -r 'if . == true or . == "true" then "true" else "false" end' <<<"$configured")" = true ] || {
     echo "The site has no release configuration."
@@ -935,7 +952,8 @@ except Exception:
   else
     TELEMETRY_ROLE_PRINCIPAL="$principal_id"
     TELEMETRY_ROLE_STARTED=true
-    assignment="$(az role assignment create --assignee-object-id "$principal_id" \
+    assignment="$(CP_AZ_RETRY_NO_REPLAY=true az role assignment create \
+      --description "cp-run=${CP_RUN_ID}/${RUN_ID}" --assignee-object-id "$principal_id" \
       --assignee-principal-type ServicePrincipal --role "$TELEMETRY_ROLE_ID" \
       --scope "$TELEMETRY_WORKSPACE" -o json --only-show-errors)" || return 1
     TELEMETRY_ROLE_ASSIGNMENT="$(jq -er '.id | strings | select(length > 0)' \

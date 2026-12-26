@@ -436,7 +436,54 @@ ok
 start arc
 az login --identity --allow-no-subscriptions
 az account set --subscription "$SITE_SUBSCRIPTION_ID"
-if ! az connectedk8s show --name "$SITE_CLUSTER_NAME" --resource-group "$SITE_RESOURCE_GROUP" >/dev/null; then
+arc_transient() {
+  local error
+  error="$(<"$work/arc-error")"
+  grep -Eiq 'AuthorizationFailed|Forbidden|Invalid(Input|Template|ResourceType)|BadRequest|QuotaExceeded|NotFound' <<<"$error" && return 1
+  if grep -Eiq 'Conflict|HCRP409|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+409([^0-9]|$)' <<<"$error"; then
+    grep -Eiq 'OperationInProgress|(^|:[[:space:]]*|another[[:space:]]+|an?[[:space:]]+|the[[:space:]]+)operation([[:space:]]+(on|for)[[:space:]]+(this|the|same)[[:space:]]+resource)?[[:space:]]+(is[[:space:]]+)?((already|currently)[[:space:]]+)?in[[:space:]]+progress' <<<"$error"
+    return
+  fi
+  grep -Eiq 'TooManyRequests|Throttl(ed|ing)|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+429([^0-9]|$)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+5[0-9]{2}([^0-9]|$)|OperationInProgress|connection (reset|aborted)|ConnectionResetError|remote end closed connection' <<<"$error"
+}
+
+arc_retry() {
+  local attempt
+  for attempt in 1 2 3 4; do
+    if "$@" 2>"$work/arc-error"; then return 0; fi
+    if (( attempt == 4 )) || ! arc_transient; then return 1; fi
+    printf 'first-boot: arc retry %s\n' "$attempt" >&3
+    sleep "$((30 * 2 ** (attempt - 1)))"
+  done
+}
+
+arc_show() {
+  az connectedk8s show --name "$SITE_CLUSTER_NAME" --resource-group "$SITE_RESOURCE_GROUP" \
+    --query connectivityStatus -o tsv
+}
+
+arc_reconcile() {
+  local connectivity
+  if connectivity="$(arc_retry arc_show)"; then
+    case "$connectivity" in
+      Connected) return 0 ;;
+      Disconnected)
+        if ! arc_retry az connectedk8s delete --name "$SITE_CLUSTER_NAME" \
+          --resource-group "$SITE_RESOURCE_GROUP" --yes; then
+          grep -Eiq 'ResourceNotFound' "$work/arc-error" || return 1
+        fi
+        return 2
+        ;;
+      *) return 1 ;;
+    esac
+  fi
+  grep -Eiq 'ResourceNotFound' "$work/arc-error" && return 2
+  return 1
+}
+
+arc_status=0
+arc_reconcile || arc_status=$?
+if (( arc_status == 2 )); then
   arc_args=()
   if [ "$SITE_IDENTITY_MODE" = workload-identity ]; then
     arc_args+=(--enable-oidc-issuer)
@@ -444,13 +491,31 @@ if ! az connectedk8s show --name "$SITE_CLUSTER_NAME" --resource-group "$SITE_RE
   if [ -n "$SITE_EGRESS_PROXY" ]; then
     arc_args+=(--proxy-https "$SITE_EGRESS_PROXY" --proxy-http "$SITE_EGRESS_PROXY" --proxy-skip-range "$SITE_EGRESS_NO_PROXY")
   fi
-  az connectedk8s connect --name "$SITE_CLUSTER_NAME" --resource-group "$SITE_RESOURCE_GROUP" \
-    --location "$SITE_LOCATION" --kube-config "$KUBECONFIG" --disable-auto-upgrade \
-    --tags project=agents-on-the-critical-path layer=site "run=$SITE_RUN" "${arc_args[@]}"
+  for attempt in 1 2 3 4; do
+    if az connectedk8s connect --name "$SITE_CLUSTER_NAME" --resource-group "$SITE_RESOURCE_GROUP" \
+      --location "$SITE_LOCATION" --kube-config "$KUBECONFIG" --disable-auto-upgrade \
+      --tags project=agents-on-the-critical-path layer=site "run=$SITE_RUN" "${arc_args[@]}" \
+      2>"$work/arc-error"; then
+      break
+    fi
+    if ! arc_transient; then false; fi
+    if (( attempt < 4 )); then
+      printf 'first-boot: arc retry %s\n' "$attempt" >&3
+      sleep "$((30 * 2 ** (attempt - 1)))"
+    fi
+    arc_status=0
+    arc_reconcile || arc_status=$?
+    if (( arc_status == 0 )); then break; fi
+    (( arc_status == 2 ))
+    (( attempt < 4 ))
+  done
+elif (( arc_status != 0 )); then
+  false
 fi
 deadline=$((SECONDS + 600))
-until [ "$(az connectedk8s show --name "$SITE_CLUSTER_NAME" --resource-group "$SITE_RESOURCE_GROUP" \
-  --query connectivityStatus -o tsv)" = Connected ]; do
+while :; do
+  connectivity="$(arc_retry arc_show)"
+  [ "$connectivity" != Connected ] || break
   (( SECONDS < deadline ))
   sleep 10
 done

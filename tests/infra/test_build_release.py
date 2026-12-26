@@ -1445,8 +1445,20 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                     "buildMachineName": {"value": "vm-build"},
                 }))
             elif args[:3] == ["vm", "get-instance-view", "--resource-group"]:
-                print(os.environ.get("AZ_MACHINE_STATE", "PowerState/deallocated"))
+                states = json.loads(os.environ.get("AZ_MACHINE_STATES", "[]"))
+                counter = Path(os.environ["AZ_COMMAND_LOG"] + ".states")
+                index = int(counter.read_text()) if counter.exists() else 0
+                counter.write_text(str(index + 1))
+                state = states[min(index, len(states) - 1)] if states else (
+                    os.environ.get("AZ_MACHINE_STATE", "PowerState/deallocated")
+                )
+                if state.startswith("ERROR:"):
+                    print(state, file=sys.stderr)
+                    raise SystemExit(1)
+                print(state)
             elif args[:2] == ["vm", "start"]:
+                pass
+            elif args[:2] == ["vm", "stop"]:
                 pass
             elif args[:2] == ["vm", "deallocate"]:
                 pass
@@ -2071,6 +2083,66 @@ def test_release_read_retries_invalid_then_prints_summary_and_cleans_up(
     assert _count_calls(calls, ["vm", "run-command", "create"]) == 2
     assert _count_calls(calls, ["vm", "start"]) == 1
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("states", "start_count", "cleanup"),
+    [
+        (["starting", "running"], 0, None),
+        (["stopping", "stopped"], 1, "stop"),
+        (["deallocating", "deallocated"], 1, "deallocate"),
+        (["stopped"], 1, "stop"),
+    ],
+)
+def test_release_read_waits_for_build_machine_power_transition(
+    release_read_environment: dict[str, str],
+    states: list[str],
+    start_count: int,
+    cleanup: str | None,
+) -> None:
+    release_read_environment["AZ_MACHINE_STATES"] = json.dumps(
+        [f"PowerState/{state}" for state in states]
+    )
+    markers = "\n".join(_site_marker_lines())
+    result, calls = _run_release_read(
+        release_read_environment,
+        [{"output": _release_response(f"[stdout]\n{markers}\n\n[stderr]\n")}],
+    )
+    assert result.returncode == 0, result.stderr
+    assert _count_calls(calls, ["vm", "get-instance-view"]) == len(states)
+    assert _count_calls(calls, ["vm", "start"]) == start_count
+    assert _count_calls(calls, ["vm", "stop"]) == (cleanup == "stop")
+    assert _count_calls(calls, ["vm", "deallocate"]) == (cleanup == "deallocate")
+
+
+@pytest.mark.parametrize(
+    "error", ["ERROR: (ResourceNotFound) private-value", "ERROR: (Forbidden) private-value"]
+)
+def test_release_read_does_not_retry_permanent_power_read_failure(
+    release_read_environment: dict[str, str], error: str
+) -> None:
+    release_read_environment["AZ_MACHINE_STATES"] = json.dumps([error])
+    result, calls = _run_release_read(release_read_environment, [])
+    assert result.returncode != 0
+    assert _count_calls(calls, ["vm", "get-instance-view"]) == 1
+    assert _count_calls(calls, ["vm", "start"]) == 0
+    assert "private-value" not in result.stdout + result.stderr
+
+
+def test_release_read_retries_transient_power_read(
+    release_read_environment: dict[str, str],
+) -> None:
+    release_read_environment["AZ_MACHINE_STATES"] = json.dumps(
+        ["ERROR: (ServiceUnavailable) private-value", "PowerState/running"]
+    )
+    markers = "\n".join(_site_marker_lines())
+    result, calls = _run_release_read(
+        release_read_environment,
+        [{"output": _release_response(f"[stdout]\n{markers}\n\n[stderr]\n")}],
+    )
+    assert result.returncode == 0
+    assert _count_calls(calls, ["vm", "get-instance-view"]) == 2
+    assert "private-value" not in result.stdout + result.stderr
 
 
 def test_release_read_reports_final_invalid_response_shape_and_errors(

@@ -14,6 +14,9 @@ main() {
     return 1
   }
   cp_init || return 1
+  CP_AZ_RETRY=true
+  export CP_AZ_RETRY
+  cp_enable_az_retries
   CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
   CP_EXTRA_NAMESPACE_VARIABLES='{}'
   export CP_NAME_PREFIX
@@ -24,15 +27,8 @@ main() {
   SITE_STACK="cp-site-$1"
   CP_RUN_ID="$1"
   export CP_RUN_ID
-  # shellcheck disable=SC2034
-  SITE_PARAMETERS="$(mktemp)"
   trap site_remove_temp_files EXIT
-  site_load_stack_settings || return 1
-  local configured
-  configured="$(site_stack_configured)"
-  if [ "$configured" = "true" ]; then
-    site_prepare "$1" || return 1
-  fi
+  site_load_stack_settings || true
   site_remove_run
 }
 

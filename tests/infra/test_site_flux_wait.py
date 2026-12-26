@@ -91,7 +91,7 @@ def _settle(
         timeout=60,
     )
     assert result.returncode == 0, result.stderr
-    return result.stdout.split()
+    return result.stdout.splitlines()[-1].split()
 
 
 def test_wait_ends_when_every_configuration_is_compliant(tmp_path: Path) -> None:
@@ -213,6 +213,30 @@ def test_failure_summary_names_kinds_and_reasons_without_messages(tmp_path: Path
     assert "registry.example.test" not in result.stdout
 
 
+def test_failure_summary_masks_untrusted_fields() -> None:
+    configurations = [
+        _configuration("Pending", "host-10.42.0.9", kind="user@example.test"),
+    ]
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; site_flux_summary <<<"$FAKE_FLUX"',
+            "bash",
+            str(COMMANDS / "_site.sh"),
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"FAKE_FLUX": json.dumps(configurations)},
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "<email> host-<ip>" in result.stdout
+    assert "user@example.test" not in result.stdout
+    assert "10.42.0.9" not in result.stdout
+
+
 @pytest.mark.parametrize("remove_on_failure", [None, "true", "false"])
 def test_failure_report_and_cleanup_get_a_fresh_30_minute_deadline(
     remove_on_failure: str | None,
@@ -220,8 +244,18 @@ def test_failure_report_and_cleanup_get_a_fresh_30_minute_deadline(
     script = """
 source "$1"
 SITE_CREATED=true
-site_report_failure() { echo failure-report; }
-site_remove_run() { echo removed; }
+CP_DEADLINE=1
+CP_MAX_END_EPOCH=1
+site_report_failure() {
+  echo failure-report
+  (( CP_DEADLINE - SECONDS >= 1790 && CP_MAX_END_EPOCH - $(date +%s) >= 1790 )) ||
+    { echo invalid-budget >&2; return 1; }
+}
+site_remove_run() {
+  echo removed
+  (( CP_DEADLINE - SECONDS >= 1790 && CP_MAX_END_EPOCH - $(date +%s) >= 1790 )) ||
+    { echo invalid-budget >&2; return 1; }
+}
 site_on_exit 1
 printf '%s\\n' "$((CP_DEADLINE - SECONDS))"
 """
@@ -237,6 +271,7 @@ printf '%s\\n' "$((CP_DEADLINE - SECONDS))"
         env=env,
     )
     assert result.returncode == 0, result.stderr
+    assert "invalid-budget" not in result.stderr
     lines = result.stdout.splitlines()
     assert lines[0] == "failure-report"
     assert ("removed" in lines) == (remove_on_failure != "false")
@@ -245,13 +280,9 @@ printf '%s\\n' "$((CP_DEADLINE - SECONDS))"
 
 def test_site_up_fails_when_the_wait_ended_on_a_verification_error() -> None:
     source = (COMMANDS / "site-up.sh").read_text(encoding="utf-8")
-    assert "cp_deadline 80" in source
-    assert 'site_wait "Flux platform configuration to become Compliant" 1500' in source
-    assert "release_timeout=$((2400 - duration))" in source
-    assert "(( release_timeout >= 900 )) || release_timeout=900" in source
-    assert (
-        'site_wait "Flux configurations to become Compliant" "$release_timeout" site_flux_settled'
-    ) in source
+    assert "cp_deadline 0" in source
+    assert 'site_wait "Flux platform configuration to become Compliant"' in source
+    assert 'site_wait "Flux configurations to become Compliant" site_flux_settled' in source
     assert 'if [ "$SITE_FLUX_VERIFICATION_FAILED" = true ]; then' in source
 
 
@@ -263,16 +294,14 @@ def test_site_up_fails_when_the_wait_ended_on_a_verification_error() -> None:
         "wait for Flux compliance",
     ],
 )
-def test_site_wait_fails_immediately_when_reporting_reserve_is_exhausted(phase: str) -> None:
+def test_site_wait_propagates_resumable_stop(phase: str) -> None:
     source = (COMMANDS / "site-up.sh").read_text(encoding="utf-8")
     site_wait = source.split("site_wait() {", 1)[1].split("\nsite_write_run_secret()", 1)[0]
     script = f"""
 site_wait() {{{site_wait}
-cp_wait() {{ echo unexpected-poll; }}
-SITE_UP_STARTED=$SECONDS
-CP_SITE_UP_BUDGET_SECONDS=300
+cp_wait_progress() {{ printf '%s %s %s\\n' "$@"; return 75; }}
 SITE_PHASE="$1"
-site_wait description 1800 true
+site_wait "$SITE_PHASE" true
 """
     result = subprocess.run(
         ["bash", "-c", script, "bash", phase],
@@ -280,6 +309,6 @@ site_wait description 1800 true
         check=False,
         text=True,
     )
-    assert result.returncode == 1
+    assert result.returncode == 75
     assert phase in result.stdout
-    assert "unexpected-poll" not in result.stdout
+    assert "1200 true" in result.stdout

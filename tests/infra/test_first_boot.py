@@ -771,12 +771,30 @@ elif name == "tar":
     target.mkdir(exist_ok=True)
     (target / "helm").write_text("binary")
 elif name == "az":
-    if args[:2] == ["connectedk8s", "connect"]: (state / "connected").touch()
+    if args[:2] == ["connectedk8s", "connect"]:
+        counter = state / "arc-attempts"
+        count = int(counter.read_text()) + 1 if counter.exists() else 1
+        counter.write_text(str(count))
+        errors = json.loads(os.environ.get("ARC_CONNECT_ERRORS", "[]"))
+        if count <= len(errors):
+            if os.environ.get("ARC_PARTIAL"): (state / "disconnected").touch()
+            print(errors[count - 1] + " private-error-value", file=sys.stderr)
+            sys.exit(1)
+        (state / "connected").touch()
     if args[:2] == ["connectedk8s", "show"]:
-        if not (state / "connected").exists(): sys.exit(1)
+        if os.environ.get("ARC_SHOW_ERROR"):
+            print(os.environ["ARC_SHOW_ERROR"] + " private-error-value", file=sys.stderr)
+            sys.exit(1)
+        if not (state / "connected").exists() and not (state / "disconnected").exists():
+            print("ERROR: (ResourceNotFound) private-error-value", file=sys.stderr)
+            sys.exit(1)
         if "--query" in args:
             query = args[args.index("--query") + 1]
-            print("Connected" if query == "connectivityStatus" else "https://issuer.example/cluster/")
+            if query == "connectivityStatus":
+                print("Connected" if (state / "connected").exists() else "Disconnected")
+            else: print("https://issuer.example/cluster/")
+    if args[:2] == ["connectedk8s", "delete"]:
+        (state / "disconnected").unlink(missing_ok=True)
 elif name == "k3s" and args[:3] == ["kubectl", "get", "nodes"]:
     count_file = state / "node-queries"
     count = int(count_file.read_text()) + 1 if count_file.exists() else 1
@@ -830,6 +848,130 @@ def run_boot(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         text=True,
         capture_output=True,
     )
+
+
+@pytest.mark.parametrize(
+    ("errors", "partial", "expected_attempts", "success"),
+    [
+        (["ERROR: (ServiceUnavailable)"], True, 2, True),
+        (["HTTP 429"] * 4, True, 4, False),
+        (["HTTP 503"], False, 2, True),
+        (["connection reset"], False, 2, True),
+        (["ERROR: (Conflict) Resource already exists"], True, 1, False),
+        (["ERROR: (Conflict) HTTP 503 Resource already exists"], True, 1, False),
+        (["ERROR: (HCRP409) Resource already exists"], True, 1, False),
+        (["HTTP 409: Resource already exists"], True, 1, False),
+        (["ERROR: (Conflict) OperationInProgress"], True, 2, True),
+        (["ERROR: (OperationInProgress)"], True, 2, True),
+        (["ERROR: (HCRP409) Another operation is currently in progress"], True, 2, True),
+        (["HTTP 409: Another operation is in progress"], True, 2, True),
+        (["ERROR: (Conflict) Another operation on this resource is in progress"], True, 2, True),
+        (["ERROR: (Conflict) No operation is in progress"], True, 1, False),
+        (["ERROR: (ResourceNotFound) OperationInProgress"], False, 1, False),
+        (["ERROR: (Forbidden)"], True, 1, False),
+        (["ERROR: (ResourceNotFound)"], False, 1, False),
+    ],
+)
+def test_arc_connect_retries_only_transient_failures(
+    boot_node: tuple[Path, dict[str, str]],
+    tmp_path: Path,
+    errors: list[str],
+    partial: bool,
+    expected_attempts: int,
+    success: bool,
+) -> None:
+    _, env = boot_node
+    sleep = tmp_path / "arc-sleep"
+    sleep.write_text('sleep() { echo "$1" >>"$ARC_SLEEP_LOG"; }\n')
+    result = run_boot(
+        env
+        | {
+            "ARC_CONNECT_ERRORS": json.dumps(errors),
+            "ARC_PARTIAL": "1" if partial else "",
+            "BASH_ENV": str(sleep),
+            "ARC_SLEEP_LOG": str(tmp_path / "arc-delays"),
+        }
+    )
+    commands = [
+        json.loads(line)
+        for line in (Path(env["FAKE_BOOT_STATE"]) / "commands").read_text().splitlines()
+    ]
+    connects = [row for row in commands if row[:3] == ["az", "connectedk8s", "connect"]]
+    deletes = [row for row in commands if row[:3] == ["az", "connectedk8s", "delete"]]
+    assert len(connects) == expected_attempts
+    assert len(deletes) == (
+        expected_attempts - int(success) if partial and expected_attempts > 1 else 0
+    )
+    assert (result.returncode == 0) is success
+    assert result.stdout.count("first-boot: arc retry ") == expected_attempts - 1
+    if expected_attempts > 1:
+        assert (tmp_path / "arc-delays").read_text().splitlines() == ["30", "60", "120"][
+            : expected_attempts - 1
+        ]
+    assert "private-error-value" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR: (Forbidden)",
+        "ERROR: (ResourceGroupNotFound)",
+        "ERROR: (Conflict) Resource already exists",
+        "ERROR: (HCRP409) Resource already exists",
+    ],
+)
+def test_arc_show_permanent_failure_does_not_connect(
+    boot_node: tuple[Path, dict[str, str]], error: str
+) -> None:
+    _, env = boot_node
+    result = run_boot(env | {"ARC_SHOW_ERROR": error})
+    commands = (Path(env["FAKE_BOOT_STATE"]) / "commands").read_text()
+    assert result.returncode != 0
+    assert '"connectedk8s", "connect"' not in commands
+    assert "first-boot: arc retry" not in result.stdout
+    assert "private-error-value" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR: (Conflict) OperationInProgress",
+        "ERROR: (HCRP409) Another operation is in progress",
+    ],
+)
+def test_arc_show_retries_operation_in_progress(
+    boot_node: tuple[Path, dict[str, str]], tmp_path: Path, error: str
+) -> None:
+    _, env = boot_node
+    sleep = tmp_path / "arc-sleep"
+    sleep.write_text("sleep() { :; }\n")
+    result = run_boot(env | {"ARC_SHOW_ERROR": error, "BASH_ENV": str(sleep)})
+    commands = [
+        json.loads(line)
+        for line in (Path(env["FAKE_BOOT_STATE"]) / "commands").read_text().splitlines()
+    ]
+    assert result.returncode != 0
+    assert sum(row[:3] == ["az", "connectedk8s", "show"] for row in commands) == 4
+    assert not any(row[:3] == ["az", "connectedk8s", "connect"] for row in commands)
+    assert result.stdout.count("first-boot: arc retry ") == 3
+    assert "private-error-value" not in result.stdout + result.stderr
+
+
+def test_arc_cleans_existing_partial_cluster(boot_node: tuple[Path, dict[str, str]]) -> None:
+    _, env = boot_node
+    state = Path(env["FAKE_BOOT_STATE"])
+    state.mkdir()
+    (state / "disconnected").touch()
+    result = run_boot(env)
+    commands = [json.loads(line) for line in (state / "commands").read_text().splitlines()]
+    delete = next(
+        i for i, row in enumerate(commands) if row[:3] == ["az", "connectedk8s", "delete"]
+    )
+    connect = next(
+        i for i, row in enumerate(commands) if row[:3] == ["az", "connectedk8s", "connect"]
+    )
+    assert result.returncode == 0
+    assert delete < connect
 
 
 @pytest.mark.parametrize("mode", ["workload-identity", "certificate"])

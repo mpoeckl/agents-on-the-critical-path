@@ -370,13 +370,38 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
             Path(os.environ["AZ_LOG"]).open("a").write(json.dumps(args) + "\\n")
             joined = " ".join(args)
             if args[:2] == ["extension", "show"]:
-                print("1.11.6" if "connectedk8s" in args else "2.3.0")
+                versions = {"connectedk8s": "1.11.6", "k8s-configuration": "2.3.0",
+                            "k8s-extension": "1.9.5"}
+                print(versions[args[args.index("--name") + 1]])
             elif args[:2] == ["account", "show"]:
                 print("test-subscription" if "id" in args else "test-tenant")
             elif args[:3] == ["stack", "group", "show"]:
+                calls = Path(os.environ["AZ_LOG"]).read_text().splitlines()
+                count = sum(json.loads(call)[:3] == ["stack", "group", "create"]
+                            for call in calls)
+                state_file = Path(os.environ["AZ_RUN_COMMAND_STATE"] + ".stack")
+                state = os.environ.get("AZ_STACK_STATE", "Succeeded")
+                if os.environ.get("AZ_SIMULATE_INFLIGHT") and state_file.exists():
+                    state = state_file.read_text()
+                    if "--query" not in args and os.environ.get("AZ_COMPLETE_INFLIGHT"):
+                        state = os.environ["AZ_COMPLETE_INFLIGHT"]
+                        state_file.write_text(state)
+                deployment_id = f"/deployments/tier-{count}"
+                if "--query" not in args:
+                    if state == "Deploying" and os.environ.get("AZ_EXPIRE_ON_ACTIVE"):
+                        clock = Path(os.environ["AZ_TEST_CLOCK"])
+                        clock.write_text(str(int(clock.read_text()) + 120))
+                    print(json.dumps({"properties": {"provisioningState": state,
+                                                     "deploymentId": deployment_id}}))
+                    raise SystemExit(0)
                 query = args[args.index("--query") + 1]
                 if query == "provisioningState":
-                    print(os.environ.get("AZ_STACK_STATE", "Succeeded"))
+                    print(state)
+                    if state == "Deploying" and os.environ.get("AZ_EXPIRE_ON_ACTIVE"):
+                        clock = Path(os.environ["AZ_TEST_CLOCK"])
+                        clock.write_text(str(int(clock.read_text()) + 120))
+                elif query == "deploymentId":
+                    print(deployment_id)
                 elif query == "tags.createdAt":
                     print("2026-12-01T00:00:00Z")
                 elif query.startswith("outputs."):
@@ -423,7 +448,17 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
             elif args[:3] == ["k8s-configuration", "flux", "list"]:
                 print(os.environ["AZ_RELEASE_CONFIGURATIONS"])
             elif args[:3] == ["k8s-configuration", "flux", "show"]:
-                print(json.dumps({"complianceState": os.environ.get("AZ_FLUX_STATE", "Compliant")}))
+                sequence = json.loads(os.environ.get("AZ_FLUX_STATE_SEQUENCE", "[]"))
+                if sequence:
+                    calls = Path(os.environ["AZ_LOG"]).read_text().splitlines()
+                    shown = sum(
+                        json.loads(call)[:3] == ["k8s-configuration", "flux", "show"]
+                        for call in calls
+                    )
+                    state = sequence[min(shown - 1, len(sequence) - 1)]
+                else:
+                    state = os.environ.get("AZ_FLUX_STATE", "Compliant")
+                print(json.dumps({"complianceState": state}))
             elif args[:3] == ["rest", "--method", "get"]:
                 url = args[args.index("--url") + 1]
                 if url.endswith("/extensions/azuremonitor-containers?api-version=2025-03-01"):
@@ -459,6 +494,10 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                     rows = json.loads(os.environ.get("AZ_WORKSPACE_ROWS", "[]"))
                     print(json.dumps({"tables": [{"rows": rows}]}))
                     raise SystemExit(0)
+                if "AZ_EXPIRE_AFTER_RESULTS" in os.environ and "Line has" in query:
+                    calls_file = Path(os.environ["AZ_TEST_DATE_CALLS"])
+                    calls = int(calls_file.read_text()) if calls_file.exists() else 0
+                    Path(os.environ["AZ_TEST_EXPIRE_AT_DATE_CALL"]).write_text(str(calls + 2))
                 test_run = re.search(r"t[0-9a-f]{6}", query).group()
                 records = json.loads(os.environ["AZ_RESULT_RECORDS"])
                 rows = []
@@ -471,6 +510,10 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                     "/subscriptions/sub/resourceGroups/rg-site/providers/"
                     "Microsoft.Kubernetes/connectedClusters/arc-cp-r1a2b3c"
                 )
+            elif args[:2] == ["vm", "list"]:
+                print(json.dumps([{"name": "vm-cp-site-r1a2b3c-0"}]))
+            elif args[:2] == ["vm", "get-instance-view"]:
+                print(os.environ.get("AZ_NODE_POWER_STATE", "PowerState/running"))
             elif args[:3] == ["vm", "run-command", "show"]:
                 state_path = Path(os.environ["AZ_RUN_COMMAND_STATE"])
                 if not state_path.exists():
@@ -487,12 +530,48 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
             elif args[:3] == ["vm", "run-command", "create"]:
                 Path(os.environ["AZ_RUN_COMMAND_STATE"]).write_text(json.dumps({
                     "hash": args[args.index("--tags") + 1].split("=", 1)[1],
-                    "output": "node lines",
+                    "output": "\\n".join(
+                        f"Node {part}:\\nnode lines"
+                        for part in (
+                            "states",
+                            "flux",
+                            "workloads",
+                            "verify",
+                            "logs",
+                            "monitoring",
+                            "agent",
+                        )
+                    ),
                 }))
             elif args[:3] == ["vm", "run-command", "delete"]:
                 Path(os.environ["AZ_RUN_COMMAND_STATE"]).unlink(missing_ok=True)
+            elif args[:4] == ["deployment", "operation", "group", "list"]:
+                print("[]")
             elif args[:3] == ["stack", "group", "create"]:
-                pass
+                calls = Path(os.environ["AZ_LOG"]).read_text().splitlines()
+                create_count = sum(
+                    json.loads(call)[:3] == ["stack", "group", "create"] for call in calls
+                )
+                if os.environ.get("AZ_FAIL_CLEANUP_CREATE") and create_count >= 2:
+                    print(
+                        "ERROR: (Conflict) simulated cleanup failure "
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+                        file=sys.stderr,
+                    )
+                    raise SystemExit(1)
+                if os.environ.get("AZ_FAIL_CREATE_EXPIRED") and create_count == 1:
+                    clock = Path(os.environ["AZ_TEST_CLOCK"])
+                    clock.write_text(str(int(clock.read_text()) + 120))
+                    print("ERROR: (InvalidInput) simulated failure", file=sys.stderr)
+                    raise SystemExit(1)
+                if os.environ.get("AZ_SIMULATE_INFLIGHT"):
+                    state_file = Path(os.environ["AZ_RUN_COMMAND_STATE"] + ".stack")
+                    if state_file.exists() and state_file.read_text() == "Deploying":
+                        raise SystemExit("stack still deploying")
+                    if not state_file.exists():
+                        state_file.write_text("Deploying")
+                    else:
+                        state_file.write_text("Succeeded")
             else:
                 raise SystemExit("unexpected fake az call: " + joined)
             """
@@ -500,6 +579,27 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
         encoding="utf-8",
     )
     az.chmod(0o755)
+    date = fake_bin / "date"
+    date.write_text(
+        """#!/usr/bin/env bash
+if [ "$*" = "+%s" ] && [ -n "${AZ_TEST_CLOCK:-}" ]; then
+  calls=0
+  if [ -f "$AZ_TEST_DATE_CALLS" ]; then calls="$(cat "$AZ_TEST_DATE_CALLS")"; fi
+  calls=$((calls + 1))
+  printf '%s\\n' "$calls" > "$AZ_TEST_DATE_CALLS"
+  if [ -f "$AZ_TEST_EXPIRE_AT_DATE_CALL" ] &&
+    (( calls >= $(cat "$AZ_TEST_EXPIRE_AT_DATE_CALL") )); then
+    printf '%s\\n' "$(( $(cat "$AZ_TEST_CLOCK") + 120 ))" > "$AZ_TEST_CLOCK"
+    rm -f "$AZ_TEST_EXPIRE_AT_DATE_CALL"
+  fi
+  cat "$AZ_TEST_CLOCK"
+else
+  exec /usr/bin/date "$@"
+fi
+""",
+        encoding="utf-8",
+    )
+    date.chmod(0o755)
     bicep = fake_bin / "bicep"
     bicep.write_text(
         """#!/usr/bin/env bash
@@ -517,12 +617,15 @@ printf '{"parametersJson":"{}","templateSpecId":null}\\n'
         "PATH": f"{fake_bin}:{ROOT / '.tools/bin'}:{os.environ['PATH']}",
         "AZ_LOG": str(log),
         "AZ_RUN_COMMAND_STATE": str(tmp_path / "run-command.json"),
+        "AZ_TEST_DATE_CALLS": str(tmp_path / "date-calls"),
+        "AZ_TEST_EXPIRE_AT_DATE_CALL": str(tmp_path / "expire-at-date-call"),
         "BICEP_LOG": str(bicep_log),
         "RELEASE_LOG": str(release_log),
         "AZ_REST_LOG": str(rest_log),
         "AZURE_RESOURCE_GROUP": "rg-site",
         "AZURE_LOCATION": "swedencentral",
         "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+        "CP_STALL_SECONDS": "3",
         "CP_WAIT_INTERVAL": "0",
         "CP_FIRST_BOOT_RENDERER": str(renderer),
         "AZ_RELEASE_CONFIGURATIONS": json.dumps(RELEASE_CONFIGURATIONS),
@@ -538,6 +641,7 @@ printf '{"parametersJson":"{}","templateSpecId":null}\\n'
 def _run_command(
     environment: dict[str, str],
     *arguments: str,
+    timeout: int = 30,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603
         ["bash", str(COMMAND), *arguments],  # noqa: S607
@@ -546,7 +650,7 @@ def _run_command(
         text=True,
         env=environment,
         cwd=ROOT,
-        timeout=30,
+        timeout=timeout,
     )
 
 
@@ -600,6 +704,7 @@ def test_tier_a_test_applies_waits_collects_and_removes_configuration(
     calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
     configurations = [call for call in calls if call[:3] == ["stack", "group", "create"]]
     assert len(configurations) == 2
+    assert all("--no-wait" in call for call in configurations)
     flux_wait = next(call for call in calls if call[:3] == ["k8s-configuration", "flux", "show"])
     assert "--name" in flux_wait and "release-tier-a-tests" in flux_wait
     substitutions = Path(environment["BICEP_LOG"]).read_text(encoding="utf-8").splitlines()
@@ -611,7 +716,13 @@ def test_tier_a_test_applies_waits_collects_and_removes_configuration(
     assert test_variables["tier-a-tests"]["SITE_REGISTRY_DATA_HOST"] == ("registry-data.azurecr.io")
     assert substitutions[1] == "{}"
 
-    rest_request = json.loads(Path(environment["AZ_REST_LOG"]).read_text(encoding="utf-8"))
+    rest_requests = [
+        json.loads(line)
+        for line in Path(environment["AZ_REST_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    rest_request = next(
+        request for request in rest_requests if "Line has" in request["body"]["query"]
+    )
     assert rest_request["url"] == (
         "https://api.loganalytics.io/v1/workspaces/00000000-0000-0000-0000-000000000001/query"
     )
@@ -646,8 +757,7 @@ def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
 ) -> None:
     environment = tier_command_environment
     environment["AZ_RESULT_RECORDS"] = "[]"
-    environment["TIER_A_LOG_WAIT_SECONDS"] = "1"
-    environment["CP_WAIT_INTERVAL"] = "1"
+    environment["CP_STALL_SECONDS"] = "1"
     environment["AZ_WORKSPACE_ROWS"] = json.dumps(
         [
             ["Table", "KubePodInventory", "120 records, newest 2026-12-05 11:40"],
@@ -658,9 +768,9 @@ def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
         ]
     )
     result = _run_command(environment, SITE_RUN)
-    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.returncode == 4, result.stdout + result.stderr
     assert "Tier A test configuration: compliant" in result.stdout
-    assert "Timed out waiting for Tier A result logs" in result.stdout
+    assert "Tier A result logs: stalled" in result.stdout
     assert "Tier A test configuration state: compliant" in result.stdout
     assert "| Table | KubePodInventory | 120 records, newest 2026-12-05 11:40 |" in result.stdout
     assert "| Table, all clusters | KubeEvents | 7 records |" in result.stdout
@@ -694,6 +804,87 @@ def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
     assert "LogMessage" not in query
 
 
+@pytest.mark.parametrize("progress", [True, False])
+def test_tier_a_test_wait_tracks_individual_object_compliance(progress: bool) -> None:
+    script = """
+source "$1"
+eval "$(sed -n '/^tier_configuration_terminal() {/,/^}/p' "$2")"
+CP_WAIT_INTERVAL=0
+CP_PROGRESS_SECONDS=1
+RG_SITE=rg-site
+polls=0
+site_cluster_name() { echo arc-cp-r111111; }
+site_nodes_running() { polls=$((polls + 1)); SECONDS=$((SECONDS + 2)); }
+tier_query_logs() { return 1; }
+az() {
+  local count=0 state=Non-Compliant
+  if [ "$PROGRESS" = true ]; then
+    count=$((polls - 1))
+    [ "$count" -lt 3 ] || state=Compliant
+  fi
+  jq -cn --arg state "$state" --argjson count "$count" '{
+    complianceState:$state,
+    statuses:[range(0;3) | {
+      complianceState:(if . < $count then "Compliant" else "Non-Compliant" end)
+    }]
+  }'
+}
+cp_wait_progress "Tier A test Job" 3 tier_configuration_terminal
+"""
+    result = subprocess.run(  # noqa: S603
+        ["bash", "-c", script, "bash", str(ROOT / "scripts/azure-ops.d/_site.sh"), str(COMMAND)],  # noqa: S607
+        env=os.environ | {"PROGRESS": str(progress).lower()},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    if progress:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode == 4
+        assert "Tier A test Job: stalled" in result.stderr
+
+
+def test_tier_a_test_waits_through_non_compliant_configuration_state(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    environment["AZ_FLUX_STATE_SEQUENCE"] = json.dumps(["Pending", "Non-Compliant", "Compliant"])
+    environment["AZ_RESULT_RECORDS"] = json.dumps(
+        [
+            {"check": "resolve-service-bus", "outcome": "passed", "code": None},
+            {"summary": "tier-a-tests", "passed": 1, "failed": 0},
+        ]
+    )
+
+    result = _run_command(environment, SITE_RUN)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Tier A test configuration: compliant" in result.stdout
+    assert "Passed: 1  Failed: 0" in result.stdout
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    flux_waits = [call for call in calls if call[:3] == ["k8s-configuration", "flux", "show"]]
+    assert len(flux_waits) == 3
+
+
+def test_tier_a_test_stops_when_site_node_is_deallocated(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    environment["AZ_NODE_POWER_STATE"] = "PowerState/deallocated"
+
+    result = _run_command(environment, SITE_RUN)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        "ERROR: node vm-cp-site-r1a2b3c-0 is PowerState/deallocated "
+        "(stopped outside the pipeline)." in result.stdout
+    )
+    assert "| Node | Power state |" in result.stdout
+    assert "Tier A test configuration: compliant" not in result.stdout
+
+
 def test_tier_a_test_can_retain_configuration_for_parent_flow(
     tier_command_environment: dict[str, str],
 ) -> None:
@@ -707,6 +898,129 @@ def test_tier_a_test_can_retain_configuration_for_parent_flow(
     assert len(configurations) == 1
     variables = json.loads(Path(environment["BICEP_LOG"]).read_text(encoding="utf-8"))
     assert variables["tier-a-tests"]["SITE_TEST_RUN"] == "t1a2b3c"
+
+
+@pytest.mark.parametrize("settled_state", ["Succeeded", "Failed"])
+def test_tier_a_test_resumes_only_after_prior_stack_settles(
+    tier_command_environment: dict[str, str], settled_state: str
+) -> None:
+    environment = tier_command_environment
+    clock = Path(environment["AZ_RUN_COMMAND_STATE"] + ".clock")
+    clock.write_text("1800000000")
+    environment.update(
+        AZ_SIMULATE_INFLIGHT="true",
+        AZ_EXPIRE_ON_ACTIVE="true",
+        AZ_TEST_CLOCK=str(clock),
+        CP_TIER_A_TEST_BUDGET_SECONDS="30",
+        CP_STALL_SECONDS="30",
+    )
+    if settled_state == "Failed":
+        environment["CP_MAX_MINUTES"] = "1"
+    stopped = _run_command(environment, SITE_RUN, timeout=10)
+    assert stopped.returncode == 75, stopped.stdout + stopped.stderr
+    assert "configuration retained" in stopped.stdout
+    assert "Tier A test configuration state:" not in stopped.stdout
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 1
+    assert Path(environment["AZ_RUN_COMMAND_STATE"] + ".stack").read_text() == "Deploying"
+    assert len(Path(environment["BICEP_LOG"]).read_text().splitlines()) == 1
+
+    waiting = _run_command(environment, SITE_RUN, timeout=10)
+    assert waiting.returncode == 75, waiting.stdout + waiting.stderr
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 1
+
+    environment["CP_TIER_A_TEST_BUDGET_SECONDS"] = "25"
+    del environment["AZ_EXPIRE_ON_ACTIVE"]
+    environment["AZ_COMPLETE_INFLIGHT"] = settled_state
+    resumed = _run_command(environment, SITE_RUN, timeout=10)
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    creates = [call for call in calls if call[:3] == ["stack", "group", "create"]]
+    if settled_state == "Failed":
+        assert resumed.returncode == 1, resumed.stdout + resumed.stderr
+        assert "must have succeeded" in resumed.stdout
+        assert len(creates) == 1
+    else:
+        assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+        assert "Passed: 1  Failed: 0" in resumed.stdout
+        assert len(creates) == 3
+        substitutions = Path(environment["BICEP_LOG"]).read_text().splitlines()
+        assert len(substitutions) == 3
+        assert substitutions[-1] == "{}"
+
+
+def test_tier_a_test_cleans_up_after_create_failure_and_deadline_expiry(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    clock = Path(environment["AZ_RUN_COMMAND_STATE"] + ".clock")
+    clock.write_text("1800000000")
+    environment.update(
+        AZ_FAIL_CREATE_EXPIRED="true",
+        AZ_TEST_CLOCK=str(clock),
+        CP_TIER_A_TEST_BUDGET_SECONDS="30",
+    )
+    result = _run_command(environment, SITE_RUN, timeout=10)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "configuration retained" not in result.stdout
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 2
+    substitutions = Path(environment["BICEP_LOG"]).read_text().splitlines()
+    assert len(substitutions) == 2
+    assert substitutions[-1] == "{}"
+
+
+def test_tier_a_test_cleans_up_after_success_deadline_expires(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    clock = Path(environment["AZ_RUN_COMMAND_STATE"] + ".clock")
+    clock.write_text("1800000000")
+    environment.update(
+        AZ_EXPIRE_AFTER_RESULTS="true",
+        AZ_TEST_CLOCK=str(clock),
+        CP_TIER_A_TEST_BUDGET_SECONDS="30",
+    )
+
+    result = _run_command(environment, SITE_RUN, timeout=10)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Passed: 1  Failed: 0" in result.stdout
+    assert "configuration retained" not in result.stdout
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    configurations = [call for call in calls if call[:3] == ["stack", "group", "create"]]
+    assert len(configurations) == 2
+    assert all("--no-wait" in call for call in configurations)
+    substitutions = Path(environment["BICEP_LOG"]).read_text(encoding="utf-8").splitlines()
+    assert len(substitutions) == 2
+    assert substitutions[-1] == "{}"
+
+
+def test_tier_a_test_preserves_pass_and_reports_cleanup_failure_without_untrusted_diagnostic(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    clock = Path(environment["AZ_RUN_COMMAND_STATE"] + ".clock")
+    clock.write_text("1800000000")
+    environment.update(
+        AZ_EXPIRE_AFTER_RESULTS="true",
+        AZ_FAIL_CLEANUP_CREATE="true",
+        AZ_TEST_CLOCK=str(clock),
+        CP_TIER_A_TEST_BUDGET_SECONDS="30",
+    )
+
+    result = _run_command(environment, SITE_RUN, timeout=10)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Tier A tests passed, but the Flux configuration cleanup failed." in result.stdout
+    assert "ERROR: (Conflict) simulated cleanup failure <redacted>" in result.stdout
+    assert "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" not in (
+        result.stdout + result.stderr
+    )
+    assert "<redacted>" in result.stdout + result.stderr
+    assert "removed" not in result.stdout.lower()
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 2
 
 
 def test_tier_a_test_command_has_no_direct_azure_resources_or_domain_behavior() -> None:

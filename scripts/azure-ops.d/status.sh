@@ -2,7 +2,7 @@
 # Usage: ./deploy.sh status
 # Lists the stacks, runs, running machines, hourly-charged gateways, unmanaged resources and soft-deleted resources of the test environment
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
 age_filter="$CP_JQ_TIME"' def age: (.systemData.createdAt // .properties.createdAtUtc // .properties.timestamp // .tags.createdAt // "") as $created | if $created == "" then "unknown" else (try ((now - ($created | cp_epoch)) / 3600 | floor | tostring) catch "unknown") end;'
 
@@ -46,6 +46,30 @@ main() {
          else (try ((now - (.tags.createdAt | cp_epoch)) / 3600 | floor | tostring) catch "unknown") end) ] | @tsv
   ' <<<"$site_stacks")"
   printf '%s' "$run_rows" | cp_table "Run ID" "State" "Age (hours)"
+
+  cp_section "Unlabelled Unknown role assignments (informational)"
+  local subscription scope_root role_assignments review_assignments
+  review_assignments=""
+  if subscription="$(az account show --query id -o tsv --only-show-errors 2>/dev/null)" &&
+    [ -n "$subscription" ]; then
+    scope_root="/subscriptions/${subscription}/resourceGroups/${RG_SITE}"
+    if role_assignments="$(az role assignment list --all --fill-role-definition-name false \
+        --fill-principal-name false -o json --only-show-errors 2>&1)"; then
+      if ! review_assignments="$(site_unlabelled_unknown_role_assignments \
+          "$role_assignments" "$scope_root")"; then
+        echo "Informational: malformed role-assignment data; no assignments were changed."
+      fi
+    else
+      echo "Informational: could not list role assignments; no assignments were changed."
+    fi
+  else
+    echo "Informational: could not determine the subscription for role-assignment reporting."
+  fi
+  printf '%s' "$review_assignments" |
+    cp_table "Role assignment ID" "Scope" "Principal type" "Action"
+  if [ -n "$review_assignments" ]; then
+    echo "Unknown is a possible deleted identity, not proof; these assignments are informational only."
+  fi
 
   cp_section "Connected clusters"
   clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json --only-show-errors)"

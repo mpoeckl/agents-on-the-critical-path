@@ -14,6 +14,68 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMANDS = ROOT / "scripts/azure-ops.d"
+
+
+def test_node_diagnostic_response_is_masked() -> None:
+    script = r"""
+source "$1"
+site_nodes_running() { :; }
+cp_vm_run_command() {
+  jq -cn '{value:[{message:"[stdout]\nerror from 10.42.0.9 user@example.test\n[stderr]"}]}'
+}
+site_node_diagnostics vm-test
+"""
+    result = subprocess.run(
+        ["bash", "-c", script, "bash", str(COMMANDS / "_site.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "error from <ip> <email>" in result.stdout
+    assert "10.42.0.9" not in result.stdout
+    assert "user@example.test" not in result.stdout
+
+
+def test_failure_report_accepts_only_fixed_first_boot_markers() -> None:
+    script = r"""
+source "$1"
+cp_stack_state() { echo succeeded; }
+site_cluster_name() { echo cluster; }
+site_node_name() { echo node; }
+site_node_power_states() { :; }
+site_monitoring_state() { :; }
+az() {
+  case "$1 $2" in
+    "connectedk8s show") echo Offline ;;
+    "k8s-configuration flux") echo '[]' ;;
+    "vm boot-diagnostics")
+      printf 'first-boot: arc started\nfirst-boot: arc retry 12\n'
+      printf 'first-boot: gpu-driver gpus=2\nfirst-boot: resolve-registry private\n'
+      printf 'first-boot: token user@example.test\n' ;;
+  esac
+}
+SITE_BOOT_REPORTED=true
+SITE_STACK=stack
+RG_SITE=group
+site_report_state
+"""
+    result = subprocess.run(
+        ["bash", "-c", script, "bash", str(COMMANDS / "_site.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "first-boot: arc started" in result.stdout
+    assert "first-boot: arc retry 12" in result.stdout
+    assert "first-boot: gpu-driver gpus=2" in result.stdout
+    assert "first-boot: resolve-registry private" in result.stdout
+    assert "user@example.test" not in result.stdout
+
+
 FAKE_K3S = r"""#!/usr/bin/env bash
 args="$*"
 if [ -n "${FAKE_WORKLOADS_DIR:-}" ] && [[ "$args" == *" -A -o json" ]]; then
