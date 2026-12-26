@@ -784,6 +784,12 @@ case "$1 $2 $3" in
     ;;
   "stack group list") printf '%s\\n' "${AZ_SITE_STACKS:-[]}" ;;
   "stack group show")
+    if [ "${AZ_THROTTLE_FIRST_STACK_READ:-0}" = 1 ] &&
+       [ "$query" = provisioningState ] && [ ! -f "$AZ_LOG.throttled" ]; then
+      touch "$AZ_LOG.throttled"
+      echo 'ERROR: (TooManyRequests) throttled' >&2
+      exit 1
+    fi
     if [ -f "$AZ_LOG.deleted.$name" ]; then
       echo 'ERROR: (ResourceNotFound) stack not found' >&2
       exit 1
@@ -2076,6 +2082,30 @@ site_remove_run
         assert "cluster-removed\nstack-removed" in result.stdout
         assert "configuration-removed" not in result.stdout
         assert "verified" in result.stderr
+
+
+def test_site_down_retries_throttled_stack_read(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = fake_az
+    (tmp_path / "sitecustomize.py").write_text(
+        'import sys\nimport time\nif sys.argv[0] == "-c":\n    time.sleep = lambda _: None\n',
+        encoding="utf-8",
+    )
+    env["PYTHONPATH"] = str(tmp_path)
+    env["AZ_THROTTLE_FIRST_STACK_READ"] = "1"
+    result = run_command(DOWN, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "TooManyRequests" in result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8").splitlines()
+    reads = [
+        i
+        for i, line in enumerate(commands)
+        if line.startswith("stack group show") and "--query provisioningState" in line
+    ]
+    assert len(reads) >= 2
+    assert commands[reads[0]] == commands[reads[1]]
+    assert any(line.startswith("stack group delete") for line in commands)
 
 
 def test_site_down_orders_configuration_cluster_and_stack_cleanup(
