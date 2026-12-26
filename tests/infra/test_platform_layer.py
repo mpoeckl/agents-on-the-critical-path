@@ -725,7 +725,14 @@ case "$1 $2 $3" in
   "stack-whatif group delete") exit 0 ;;
   "vm get-instance-view "*) printf '%s\\n' "${AZ_VM_STATE:-PowerState/running}" ;;
   "vm deallocate "*) [ "${AZ_DEALLOCATE_FAIL:-0}" != 1 ] || exit 1 ;;
-  "resource show "*) printf '%s\\n' "ResourceNotFound" >&2; exit 1 ;;
+  "resource show "*)
+    if [ -n "${AZ_CURRENT_SECRET:-}" ]; then printf '%s\\n' "$AZ_CURRENT_SECRET"
+    else printf '%s\\n' "ResourceNotFound" >&2; exit 1; fi
+    ;;
+  "acr token show")
+    if [ -n "${AZ_TOKEN_DETAILS:-}" ]; then printf '%s\\n' "$AZ_TOKEN_DETAILS"
+    else printf '{}\\n'; fi
+    ;;
   "acr token credential")
     printf '%s\\n' '{"passwords":[{"name":"password1","value":"fake-password"}]}'
     ;;
@@ -1013,6 +1020,43 @@ def test_platform_up_stops_when_permission_read_fails(
     assert result.returncode == 1
     assert "Permission read refused" in result.stdout
     assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
+
+
+@pytest.mark.parametrize("name", ["cp-site-r123abc", "cp-tierb-r123abc", "cp-tierb-site-r123abc"])
+def test_platform_up_refuses_to_rotate_site_token_without_force(
+    fake_az: tuple[dict[str, str], Path], name: str
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACKS_rg_test"] = json.dumps([{"name": name}])
+    result = run_azure("platform-up", env)
+    assert result.returncode == 1
+    assert name in result.stdout
+    assert "./deploy.sh platform-up --force" in result.stdout
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
+
+
+def test_platform_up_keeps_current_token_password(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_CURRENT_SECRET"] = json.dumps({"name": "registry-pull-password", "expiry": 4102444800})
+    env["AZ_TOKEN_DETAILS"] = json.dumps({"credentials": {"passwords": [{"name": "password1"}]}})
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not any(
+        call[:4] == ["acr", "token", "credential", "generate"] for call in read_az_calls(log_path)
+    )
+
+
+def test_platform_up_force_warns_about_site_pulls(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACKS_rg_test"] = '[{"name":"cp-tierb-r123abc"}]'
+    result = run_azure("platform-up", env, "--force")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "interrupt image pulls" in result.stdout
+    assert any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
 
 
 def test_platform_up_assigns_deployer_object_without_client_id(

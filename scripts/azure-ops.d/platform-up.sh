@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./deploy.sh platform-up
+# Usage: ./deploy.sh platform-up [--force]
 # Creates or updates the platform layer stack cp-platform
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -287,11 +287,25 @@ deallocate_build_machine() {
 }
 
 main() {
-  [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh platform-up"
+  [ "$#" -le 1 ] && { [ "$#" -eq 0 ] || [ "$1" = --force ]; } ||
+    cp_fail "Usage: ./deploy.sh platform-up [--force]"
   cp_init
   cp_deadline 75
-  local started="$SECONDS" group_id principal_id principal_type principal_info
+  local started="$SECONDS" group_id principal_id principal_type principal_info stacks dependent
   local generation outputs output_names rows stack_status=0
+  stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" ||
+    cp_fail "Could not check site deployment stacks."
+  dependent="$(jq -er '[.[] | select(.name |
+    startswith("cp-site-") or startswith("cp-tierb-")) | .name] | join("\n")' \
+    <<<"$stacks")" || cp_fail "Could not read site deployment stacks."
+  if [ -n "$dependent" ]; then
+    if [ "${1:-}" != --force ]; then
+      printf 'Cannot update the platform while site stacks use its registry token:\n%s\n' "$dependent"
+      echo "Remove the sites first, or use ./deploy.sh platform-up --force to accept an interruption to image pulls."
+      return 1
+    fi
+    echo "Warning: updating the platform can interrupt image pulls for existing sites."
+  fi
   group_id="$(az group show --name "$RG_PLATFORM" --query id -o tsv --only-show-errors)"
   [ -n "$group_id" ] && [ "$group_id" != "None" ] ||
     cp_fail "The platform resource group could not be read."

@@ -64,6 +64,10 @@ Run the commands from the repository root in this order, and wait for each resul
 | 5 | `./deploy.sh cloud-zone-up <version>`, then `./deploy.sh cloud-smoke` | Cloud zone and a smoke test of its model endpoints | About 52 minutes for a new cloud zone, which creates API Management; about 23 minutes for an update |
 | 6 | `./deploy.sh site-up <run> <version>` | A Tier A site under the run ID `<run>`; an optional third argument selects the profile (`lean`, `gpu` or `fidelity`; the test deploys `lean`) | About 30 minutes for a new site; about 20 minutes for an update |
 
+While site stacks exist, `./deploy.sh platform-up` refuses an update because it can reset their
+registry pull password. `./deploy.sh platform-up --force` overrides the guard and can interrupt
+image pulls.
+
 `./deploy.sh tier-a-run <version>` replaces step 6 and the Tier A verification: it deploys a site, runs the Tier A test job and removes the site (deadline 110 minutes).
 
 The release version is optional for `./deploy.sh cloud-zone-up` and `./deploy.sh site-up`. This guide passes it explicitly so that the cloud zone and the site run the same signed release. A release that changes service code is deployed with both commands; the flow checks refuse to start when the images of the cloud workers differ from the release of the site ([infrastructure guide](../infra/README.md#test-session)).
