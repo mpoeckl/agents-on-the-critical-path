@@ -44,7 +44,7 @@ var tierTags = union(tags, {
   layer: 'tier-b'
   run: checkedRun
 })
-var templateBaseUrl = uri(checkedSourceUrl, '../../')
+var templateBaseUrl = 'https://raw.githubusercontent.com/microsoft/azure_arc/${checkedCommit}/azure_jumpstart_localbox/'
 var roleDefinitions = {
   contributor: 'b24988ac-6180-42a0-ab88-20f7382dd24c'
   azureStackHciAdministrator: 'bda0d508-adf1-4af0-9c28-88919fc3ae06'

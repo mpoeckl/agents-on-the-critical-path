@@ -84,7 +84,11 @@ def test_tier_b_parameters_outputs_and_localbox_pin(template: dict[str, Any]) ->
     }
     source = (TIER_B / "main.bicep").read_text(encoding="utf-8")
     assert LOCALBOX_COMMIT in source
-    assert "azure_jumpstart_localbox/${checkedCommit}/" not in source
+    assert (
+        "var templateBaseUrl = "
+        "'https://raw.githubusercontent.com/microsoft/azure_arc/"
+        "${checkedCommit}/azure_jumpstart_localbox/'"
+    ) in source
     assert re.search(r"localBoxCommit string", source)
     assert "var templateUrl = checkedSourceUrl" in source
 
