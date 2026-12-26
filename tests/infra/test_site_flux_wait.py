@@ -312,3 +312,22 @@ site_wait "$SITE_PHASE" true
     assert result.returncode == 75
     assert phase in result.stdout
     assert "1200 true" in result.stdout
+
+
+def test_site_up_wait_uses_tier_a_conflict_rule() -> None:
+    source = (COMMANDS / "site-up.sh").read_text(encoding="utf-8")
+    site_wait = source.split("site_wait() {", 1)[1].split("\nsite_write_run_secret()", 1)[0]
+    script = f"""
+source "$1"
+site_wait() {{{site_wait}
+probe() {{ echo 'ERROR: (Conflict) Resource already exists' >&2; return 2; }}
+site_wait "site up" probe
+"""
+    result = subprocess.run(
+        ["bash", "-c", script, "bash", str(COMMANDS / "_site.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert result.stderr.count("probe failed") == 1

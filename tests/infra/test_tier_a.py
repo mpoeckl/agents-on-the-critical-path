@@ -829,7 +829,7 @@ az() {
     }]
   }'
 }
-cp_wait_progress "Tier A test Job" 3 tier_configuration_terminal
+site_wait_progress "Tier A test Job" 3 tier_configuration_terminal
 """
     result = subprocess.run(  # noqa: S603
         ["bash", "-c", script, "bash", str(ROOT / "scripts/azure-ops.d/_site.sh"), str(COMMAND)],  # noqa: S607
@@ -869,7 +869,7 @@ az() {
   fi
   echo '{"complianceState":"Compliant"}'
 }
-cp_wait_progress "Tier A test Job" 3 tier_configuration_terminal
+site_wait_progress "Tier A test Job" 3 tier_configuration_terminal
 """
     result = subprocess.run(  # noqa: S603
         ["bash", "-c", script, "bash", str(ROOT / "scripts/azure-ops.d/_site.sh"), str(COMMAND)],  # noqa: S607
@@ -896,7 +896,7 @@ az() {
   echo 'ERROR: (429) attempt 1' >&2
   echo '{"complianceState":"Compliant"}'
 }
-cp_wait_progress "Tier A test Job" 3 tier_configuration_terminal
+site_wait_progress "Tier A test Job" 3 tier_configuration_terminal
 """
     result = subprocess.run(  # noqa: S603
         ["bash", "-c", script, "bash", str(ROOT / "scripts/azure-ops.d/_site.sh"), str(COMMAND)],  # noqa: S607

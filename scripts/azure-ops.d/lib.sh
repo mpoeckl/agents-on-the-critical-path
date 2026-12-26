@@ -1028,7 +1028,7 @@ cp_wait_progress() {
       last_error="$error"
     fi
     if { (( status != 1 )) || [ -n "$error" ]; } &&
-      ! { [ -n "$error" ] && cp_wait_transient_error "$error"; }; then
+      ! { [ -n "$error" ] && "${CP_WAIT_TRANSIENT_PREDICATE:-cp_wait_transient_error}" "$error"; }; then
       printf '%s: probe failed (code %s).\n' "$description" \
         "$(cp_az_error_code "$error")" >&2
       [ -z "$error" ] || cp_wait_error_message "$error" >&2

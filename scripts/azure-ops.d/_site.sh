@@ -22,17 +22,19 @@ site_wait_transient_error() {
   grep -Eiq 'TooManyRequests|Throttl(ed|ing)|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+429([^0-9]|$)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+5[0-9]{2}([^0-9]|$)|OperationInProgress|connection (reset|aborted)|ConnectionResetError|remote end closed connection' <<<"$error"
 }
 
-# Shared progress waits resolve this predicate in the Tier A command's shell.
-cp_wait_transient_error() {
-  site_wait_transient_error "$1"
+site_wait_progress() {
+  local CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error
+  cp_wait_progress "$@"
 }
 
 site_wait_error_message() {
   local message
   message="$(cp_wait_error_message "$1")"
-  if [[ "$message" == *"(Conflict)"* ]] &&
+  if [[ "${CP_WAIT_TRANSIENT_PREDICATE:-}" == site_wait_transient_error &&
+    "$message" == *"(Conflict)"* ]] &&
     site_wait_transient_error "$1" && ! site_wait_transient_error "$message"; then
-    printf 'ERROR: (Conflict) OperationInProgress\n'
+    # This fixed line carries the classification into the progress wait.
+    printf '%s\nERROR: (Conflict) OperationInProgress\n' "$message"
   else
     printf '%s\n' "$message"
   fi
@@ -640,7 +642,8 @@ site_stack_up() {
   esac
   site_build_parameters "$configure" "$issuer" "$release_json" "$SITE_PARAMETERS" \
     "$parameter_file" "$releases_suspended" || return 1
-  CP_STACK_NO_WAIT=true cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" \
+  CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error CP_STACK_NO_WAIT=true \
+    cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" \
     none
 }
 
@@ -1091,7 +1094,7 @@ site_remove_cluster() {
       fi
     fi
     status=0
-    cp_wait_progress "site Flux configuration $display_name deletion" "${CP_STALL_SECONDS:-1200}" \
+    site_wait_progress "site Flux configuration $display_name deletion" "${CP_STALL_SECONDS:-1200}" \
       site_flux_deletion_probe "$name" || status=$?
     [ "$status" -ne 75 ] || return 75
     (( status == 0 )) || failed=1
@@ -1141,7 +1144,7 @@ site_remove_cluster() {
     [ -z "$message" ] || printf '%s\n' "$message" >&2
     return 1
   fi
-  cp_wait_progress "connected cluster deletion" "${CP_STALL_SECONDS:-1200}" \
+  site_wait_progress "connected cluster deletion" "${CP_STALL_SECONDS:-1200}" \
     site_cluster_absent || return $?
   [ "$failed" -eq 0 ]
 }
@@ -1325,7 +1328,8 @@ site_remove_run() {
   if cp_stack_active_state "$state" || [ "$state" = deletingresources ]; then
     echo "Waiting for site stack operation in state $state."
   fi
-  cp_stack_settle "$SITE_STACK" "$RG_SITE" || settle_status=$?
+  CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error \
+    cp_stack_settle "$SITE_STACK" "$RG_SITE" || settle_status=$?
   if (( settle_status != 0 )); then
     state="$(cp_stack_state "$SITE_STACK" "$RG_SITE" 2>/dev/null || echo unknown)"
     echo "Site removal failed while waiting for site stack state $state."
@@ -1440,7 +1444,8 @@ site_remove_run() {
   [ "$cluster_status" -ne 75 ] || return 75
   [ "$cluster_status" -eq 0 ] || cleanup_failed=1
   SITE_PHASE="delete site stack"
-  CP_STACK_NO_WAIT=true cp_stack_down "$SITE_STACK" "$RG_SITE" || return $?
+  CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error CP_STACK_NO_WAIT=true \
+    cp_stack_down "$SITE_STACK" "$RG_SITE" || return $?
 
   if ! resources="$(az resource list --resource-group "$RG_SITE" -o json \
     --only-show-errors 2>&1)"; then
@@ -1589,7 +1594,8 @@ site_sweep() {
       succeeded|failed|canceled|not-found) ;;
       *)
         echo "Waiting for site stack operation in state $state."
-        cp_stack_settle "$SITE_STACK" "$RG_SITE" || exit $?
+        CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error \
+          cp_stack_settle "$SITE_STACK" "$RG_SITE" || exit $?
         ;;
     esac
     unset CP_SITE_CLUSTER_NAME CP_SITE_NODE_NAME

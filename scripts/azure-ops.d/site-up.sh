@@ -6,6 +6,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
 site_wait() {
   local description="$1"
+  # shellcheck disable=SC2034
+  local CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error
   shift
   cp_wait_progress "$description" "${CP_STALL_SECONDS:-1200}" "$@"
 }
@@ -180,9 +182,12 @@ main() {
       select((.provisioningState // "" | ascii_downcase) as $state |
         ["succeeded", "failed", "canceled"] | index($state) == null)] | .[].name' <<<"$stacks")" || return 1
   while IFS= read -r other_stack; do
-    [ -z "$other_stack" ] || cp_stack_settle "$other_stack" "$RG_SITE" || return $?
+    [ -z "$other_stack" ] || \
+      CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error \
+        cp_stack_settle "$other_stack" "$RG_SITE" || return $?
   done <<<"$deploying"
-  cp_stack_settle "$SITE_STACK" "$RG_SITE" || return $?
+  CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error \
+    cp_stack_settle "$SITE_STACK" "$RG_SITE" || return $?
 
   SITE_PHASE="write join secret"
   existing=false

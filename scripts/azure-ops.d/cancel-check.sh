@@ -145,7 +145,7 @@ main() {
   local began="$SECONDS" wait_status=0
   setsid bash "$CP_COMMAND_DIR/site-up.sh" "$CP_RUN_ID" "$1" >"$deployment_log" 2>&1 &
   child=$!
-  cp_wait_progress "site deployment start" "${CP_STALL_SECONDS:-1200}" \
+  site_wait_progress "site deployment start" "${CP_STALL_SECONDS:-1200}" \
     deployment_started_probe || wait_status=$?
   [ "$wait_status" -eq 0 ] || return "$wait_status"
   [ "$started" = passed ] || return 1

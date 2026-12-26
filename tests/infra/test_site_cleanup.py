@@ -48,7 +48,7 @@ probe() {
   return 0
 }
 cp_sleep() { SECONDS=$((SECONDS + 2)); }
-cp_wait_progress "site operation" 1 probe
+site_wait_progress "site operation" 1 probe
 """,
         {"ERROR": error, "CP_PROGRESS_SECONDS": "1"},
     )
@@ -59,6 +59,42 @@ cp_wait_progress "site operation" 1 probe
     else:
         assert result.stderr.count("probe failed") == 1
         assert "stalled" not in result.stderr
+
+
+def test_site_wait_does_not_override_shared_classifier() -> None:
+    result = run_shell(
+        r"""
+source "$1"
+cp_wait_transient_error 'ERROR: (Conflict) Resource already exists' || exit 1
+probe() { echo 'ERROR: (Conflict) Resource already exists' >&2; return 2; }
+site_wait_progress "site operation" 1 probe
+status=$?
+cp_wait_transient_error 'ERROR: (Conflict) Resource already exists' || exit 2
+exit "$status"
+"""
+    )
+    assert result.returncode == 1
+    assert result.stderr.count("probe failed") == 1
+
+
+def test_site_wait_hides_classification_carrier_on_stall() -> None:
+    result = run_shell(
+        r"""
+source "$1"
+CP_RUN_ID=r1a2b3c
+RG_SITE=rg
+cp_sleep() { SECONDS=$((SECONDS + 2)); }
+az() {
+  printf 'ERROR: (Conflict) attempt 4\nERROR: OperationInProgress private\n' >&2
+  return 1
+}
+site_wait_progress "Flux deletion" 1 site_flux_deletion_probe platform
+"""
+    )
+    assert result.returncode == 4
+    assert "stalled" in result.stderr
+    assert "ERROR: (Conflict) OperationInProgress" not in result.stderr
+    assert "private" not in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -84,7 +120,7 @@ az() {
   echo 'ERROR: (ResourceNotFound) absent' >&2
   return 1
 }
-cp_wait_progress "Flux deletion" 5 site_flux_deletion_probe platform
+site_wait_progress "Flux deletion" 5 site_flux_deletion_probe platform
 """,
         {"MESSAGE": message, "SEEN": str(tmp_path / "seen")},
     )
@@ -246,6 +282,7 @@ site_remove_cluster
         ("delete-group-missing", 1, True, True),
         ("show-75", 75, True, False),
         ("show-error", 1, True, True),
+        ("show-conflict", 1, True, True),
         ("show-group-missing", 1, True, True),
         ("show-failed", 1, True, True),
         ("show-invalid", 1, True, True),
@@ -294,6 +331,7 @@ az() {
       case "$SCENARIO" in
         show-75|race-75) return 75 ;;
         show-error) echo 'ERROR: (Forbidden) denied' >&2; return 1 ;;
+        show-conflict) echo 'ERROR: (Conflict) Resource already exists' >&2; return 1 ;;
         show-group-missing) echo 'ERROR: (ResourceGroupNotFound) not found' >&2; return 1 ;;
         race-missing) echo 'ERROR: (ResourceNotFound) not found' >&2; return 1 ;;
         show-failed) echo '{"properties":{"provisioningState":"Failed"}}'; return ;;
@@ -341,6 +379,8 @@ site_remove_cluster
         assert "Could not remove site Flux configuration platform" in result.stderr
     if scenario in {"show-error", "stalled"}:
         assert "site Flux configuration platform deletion" in result.stderr
+    if scenario == "show-conflict":
+        assert result.stderr.count("probe failed") == 1
     if scenario in {"delete-error", "delete-invalid", "delete-group-missing"}:
         assert not any(line.startswith("k8s-configuration flux show") for line in lines)
     if scenario in {"delete-group-missing", "show-group-missing", "list-group-missing"}:

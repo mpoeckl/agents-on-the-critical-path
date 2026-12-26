@@ -210,7 +210,8 @@ tier_remove_configuration() {
   export CP_EXTRA_NAMESPACE_VARIABLES
   site_build_parameters true "${CP_OIDC_ISSUER_URL:-}" "$TIER_RELEASE_JSON" "$SITE_PARAMETERS" ||
     return 1
-  CP_STACK_NO_WAIT=true cp_stack_up "$SITE_STACK" "$RG_SITE" \
+  CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error CP_STACK_NO_WAIT=true \
+    cp_stack_up "$SITE_STACK" "$RG_SITE" \
     infra/sites/cloud/main.bicep "$SITE_PARAMETERS" none
 }
 
@@ -295,7 +296,8 @@ main() {
 
   local state configured customer_id
   if tier_deadline_expired; then return 75; fi
-  cp_stack_settle "$SITE_STACK" "$RG_SITE" || return $?
+  CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error \
+    cp_stack_settle "$SITE_STACK" "$RG_SITE" || return $?
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
   [ "$state" = succeeded ] || {
     echo "The site stack must have succeeded before a Tier A test."
@@ -336,11 +338,12 @@ main() {
   site_build_parameters true "${CP_OIDC_ISSUER_URL:-}" "$TIER_RELEASE_JSON" "$SITE_PARAMETERS" ||
     return 1
   TIER_CONFIGURATION_UPDATE_STARTED=true
-  CP_STACK_NO_WAIT=true cp_stack_up "$SITE_STACK" "$RG_SITE" \
+  CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error CP_STACK_NO_WAIT=true \
+    cp_stack_up "$SITE_STACK" "$RG_SITE" \
     infra/sites/cloud/main.bicep "$SITE_PARAMETERS" none || return $?
 
   local wait_stall="${CP_STALL_SECONDS:-1200}" wait_status
-  if cp_wait_progress "Tier A test Job" "$wait_stall" tier_configuration_terminal; then
+  if site_wait_progress "Tier A test Job" "$wait_stall" tier_configuration_terminal; then
     :
   else
     wait_status=$?
@@ -353,7 +356,7 @@ main() {
     esac
   fi
   echo "Tier A test configuration: ${TIER_CONFIGURATION_STATE}"
-  if cp_wait_progress "Tier A result logs" "$wait_stall" tier_logs_ready; then
+  if site_wait_progress "Tier A result logs" "$wait_stall" tier_logs_ready; then
     :
   else
     wait_status=$?
