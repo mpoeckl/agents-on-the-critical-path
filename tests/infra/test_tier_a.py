@@ -846,6 +846,76 @@ cp_wait_progress "Tier A test Job" 3 tier_configuration_terminal
         assert "Tier A test Job: stalled" in result.stderr
 
 
+@pytest.mark.parametrize("progress", [True, False])
+def test_tier_a_result_log_wait_tracks_valid_check_records(progress: bool) -> None:
+    script = """
+source "$1"
+eval "$(sed -n '/^tier_query_logs() {/,/^}/p' "$2")"
+eval "$(sed -n '/^tier_logs_ready() {/,/^}/p' "$2")"
+CP_WAIT_INTERVAL=0
+CP_PROGRESS_SECONDS=1
+TIER_TEST_RUN=t111111
+TIER_LOG_PROGRESS=0
+polls=0
+site_nodes_running() { polls=$((polls + 1)); SECONDS=$((SECONDS + 2)); }
+tier_workspace_query() {
+  local count=0
+  if [ "$PROGRESS" = true ]; then count=$((polls - 1)); fi
+  jq -cn --argjson count "$count" '
+    [range(0; $count) | {run:"t111111",check:("check-" + tostring),outcome:"passed"}] as $checks |
+    ($checks + (if $count >= 3 then
+        [{run:"t111111",summary:"tier-a-tests",passed:$count,failed:0}]
+       else [{run:"t111111",check:"invalid secret",outcome:"passed"}] end)) |
+    {tables:[{rows:map([tojson])}]}'
+}
+cp_wait_progress "Tier A result logs" 3 tier_logs_ready
+"""
+    result = subprocess.run(  # noqa: S603
+        ["bash", "-c", script, "bash", str(ROOT / "scripts/azure-ops.d/_site.sh"), str(COMMAND)],  # noqa: S607
+        env=os.environ | {"PROGRESS": str(progress).lower()},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    if progress:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode == 4
+        assert "Tier A result logs: stalled" in result.stderr
+    assert "invalid secret" not in result.stdout + result.stderr
+
+
+def test_tier_a_result_log_progress_ignores_invalid_and_duplicate_records() -> None:
+    script = """
+eval "$(sed -n '/^tier_query_logs() {/,/^}/p' "$1")"
+TIER_TEST_RUN=t111111
+TIER_LOG_PROGRESS=0
+tier_workspace_query() {
+  jq -cn '{tables:[{rows:[
+    [{run:"t111111",check:"one",outcome:"passed"} | tojson],
+    [{run:"t111111",check:"one",outcome:"passed"} | tojson],
+    [{run:"t111111",check:"invalid secret",outcome:"passed"} | tojson],
+    [{run:"t222222",check:"other",outcome:"passed"} | tojson]
+  ]}]}'
+}
+tier_query_logs || :
+printf '%s\\n' "$TIER_LOG_PROGRESS"
+tier_workspace_query() { return 1; }
+tier_query_logs || :
+printf '%s\\n' "$TIER_LOG_PROGRESS"
+"""
+    result = subprocess.run(  # noqa: S603
+        ["bash", "-c", script, "bash", str(COMMAND)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0
+    assert result.stdout.splitlines() == ["1", "1"]
+
+
 def test_tier_a_test_waits_through_non_compliant_configuration_state(
     tier_command_environment: dict[str, str],
 ) -> None:

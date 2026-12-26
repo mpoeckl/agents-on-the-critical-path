@@ -15,6 +15,7 @@ TIER_LOG_LINES=""
 TIER_SUMMARY=""
 TIER_QUERY_BODY=""
 TIER_CONFIGURATION_STATE=""
+TIER_LOG_PROGRESS=0
 
 tier_new_run_id() {
   printf 't%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
@@ -99,6 +100,11 @@ tier_query_logs() {
     [.tables[]?.rows[]? | .[0] | select(type == "string") | fromjson? |
       select(type == "object" and .run == $run)]
   ' <<<"$response")" || return 1
+  TIER_LOG_PROGRESS="$(jq '[.[] | select(
+    (.check | type == "string" and test("^[a-z0-9-]+$")) and
+    (.outcome == "passed" or .outcome == "failed") and
+    (.code == null or (.code | type == "string" and test("^[a-z0-9-]+$")))
+  )] | unique_by(.check) | length' <<<"$result")" || return 1
   local summary_count
   summary_count="$(jq '[.[] | select(.summary == "tier-a-tests")] | length' <<<"$result")" ||
     return 1
@@ -128,7 +134,7 @@ tier_logs_ready() {
     printf 'result logs ready\n'
     return 0
   fi
-  printf 'result logs pending\n'
+  printf 'result logs pending: %s checks\n' "$TIER_LOG_PROGRESS"
   return 1
 }
 

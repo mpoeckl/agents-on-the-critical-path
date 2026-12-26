@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: ./deploy.sh site-up <run> [<release version>] [<profile>]
-# Creates the cloud site for a Tier A run.
+# Creates the cloud site for a Tier A run. Failure reporting and cleanup use a separate 1800-second budget that can extend beyond --max-minutes.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
@@ -91,6 +91,7 @@ main() {
   fi
   [ "$#" -ge 1 ] && [ "$#" -le 3 ] || {
     echo "Usage: ./deploy.sh site-up <run> [<release version>] [<profile>]"
+    echo "Failure reporting and cleanup use a separate 1800-second budget that can extend beyond --max-minutes."
     return 1
   }
   cp_run_id_ok "$1" || {

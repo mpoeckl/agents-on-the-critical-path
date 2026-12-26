@@ -148,7 +148,7 @@ Two operators must not run mutating commands against the same resource group.
 | `./deploy.sh site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |
 | `./deploy.sh site-flow-state <run>` | Prints the newest inbox entries, decision log records and workflow cases of a cloud site's database as message types, statuses, event types, outcome codes and times, withholding any other value, to locate where a flow stopped on the site, and the newest events of the decision service namespace as object kind and reason, probe failures as probe and failure kind, and the counts of its failure lines. | No | 15 |
 | `./deploy.sh site-isolation-check <run>` | Checks that the cloud site's network security group drops connections from the cloud zone. | Yes | 15 |
-| `./deploy.sh site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 80 |
+| `./deploy.sh site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. Failure reporting and cleanup use a separate 1800-second budget that can extend beyond `--max-minutes`. | Yes | 80 |
 | `./deploy.sh site-whatif <lean\|fidelity\|gpu>` | Summarises cloud-site changes without deploying them. | No | 55 |
 | `./deploy.sh soft-deleted [purge]` | Lists matching soft-deleted resources, or purges them when requested and permitted. | Yes | 30 |
 | `./deploy.sh status` | Lists test environment stacks, runs, machines, gateways, unmanaged and soft-deleted resources. | No | |
