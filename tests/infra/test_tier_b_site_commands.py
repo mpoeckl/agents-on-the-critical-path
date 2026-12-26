@@ -268,7 +268,7 @@ elif args[:4] == ["deployment", "operation", "group", "list"]:
         "provisioningState": "Failed",
         "targetResource": {"resourceType": "Microsoft.HybridCompute/machines/extensions",
                            "resourceName": "sql-tb1a2b3c/WindowsAgent.SqlServer"},
-        "statusMessage": {"error": {"code": "HCRP409"}}
+        "statusMessage": {"error": {"code": os.environ.get("SITE_RESUME_CODE", "HCRP409")}}
     }}] if os.environ.get("SITE_RESUME_CONFLICT") and state["site_state"] == "Failed" else [])
 elif args[:2] == ["group", "show"]:
     output({
@@ -1523,6 +1523,25 @@ def test_resumed_stack_reapplies_after_transient_extension_conflict(tmp_path: Pa
         (True, True),
         (True, False),
     ]
+
+
+def test_resumed_stack_does_not_reapply_after_permanent_failure(tmp_path: Path) -> None:
+    env = _full_site_environment(tmp_path, site_state="Initializing", configured=True)
+    env.update(SITE_RESUME_CONFLICT="1", SITE_RESUME_CODE="QuotaExceeded")
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.count("Tier B site stack deployment did not succeed.") == 1
+    state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert not state["stages"]
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert not any(call[:3] == ["stack", "group", "create"] for call in calls)
 
 
 @pytest.mark.parametrize(
