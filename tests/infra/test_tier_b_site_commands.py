@@ -6218,7 +6218,9 @@ if [ "$TIER_B_SITE_CONTINUATION" = true ]; then exit 75; fi
         check=False,
     )
     assert result.returncode == (75 if resumable else 0), result.stdout + result.stderr
-    status = 0 if mode == "success" or resumable else 1
+    status = (
+        0 if mode == "success" or resumable else 4 if stop == "stalled" and wait == "resume" else 1
+    )
     assert f"stop={stop} elapsed={elapsed} status={status}" in result.stdout
     result_lines = [line for line in result.stdout.splitlines() if line.startswith("RESULT ")]
     if resumable:
