@@ -132,8 +132,7 @@ main() {
     fi
   done < <(jq -r '.[] | select(.name | test("^cp-tierb-r[0-9a-f]{6}$")) | .name' <<<"$site_stacks")
   # Live machines can outlast the host stack.
-  TIER_B_STACK="cp-tierb-no-host-stack"
-  if tier_b_localbox_principals 2>/dev/null; then
+  if tier_b_localbox_principals --skip-stack 2>/dev/null; then
     known_principals+=("${TIER_B_PRINCIPALS[@]}")
   fi
   known_ids="$(printf '%s\n' "${known_principals[@]}" | jq -Rsc 'split("\n")')"

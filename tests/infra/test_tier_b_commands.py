@@ -157,29 +157,29 @@ elif args[:3] == ["stack", "group", "create"]:
         "true" if Path(os.environ["AZ_SECRET_STATE"]).exists() else "false",
         encoding="utf-8",
     )
+    if "--tags" in args:
+        start = args.index("--tags") + 1
+        tags = {}
+        for item in args[start:]:
+            if item.startswith("--"):
+                break
+            key, value = item.split("=", 1)
+            tags[key] = value
+        Path(os.environ["AZ_STACK_TAGS"]).write_text(json.dumps(tags))
     if os.environ["AZ_STACK_CREATE_FAIL"] == "true":
         if os.environ.get("AZ_STACK_FAILURE_REPORT"):
             Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
-            if "--tags" in args:
-                start = args.index("--tags") + 1
-                tags = {}
-                for item in args[start:]:
-                    if item.startswith("--"):
-                        break
-                    key, value = item.split("=", 1)
-                    tags[key] = value
-                Path(os.environ["AZ_STACK_TAGS"]).write_text(json.dumps(tags))
-elif args[:2] == ["tag", "update"]:
-            if os.environ.get("AZ_TAG_UPDATE_FAIL") == "true":
-                print("ERROR: (ServiceUnavailable) canary", file=sys.stderr)
-                raise SystemExit(1)
-            path = Path(os.environ["AZ_STACK_TAGS"])
-            tags = json.loads(path.read_text()) if path.exists() else {}
-            key, value = option("--tags").split("=", 1)
-            tags[key] = value
-            path.write_text(json.dumps(tags))
         raise SystemExit(1)
     Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
+elif args[:2] == ["tag", "update"]:
+    if os.environ.get("AZ_TAG_UPDATE_FAIL") == "true":
+        print("ERROR: (ServiceUnavailable) canary", file=sys.stderr)
+        raise SystemExit(1)
+    path = Path(os.environ["AZ_STACK_TAGS"])
+    tags = json.loads(path.read_text()) if path.exists() else {}
+    key, value = option("--tags").split("=", 1)
+    tags[key] = value
+    path.write_text(json.dumps(tags))
 elif args[:3] == ["stack", "group", "delete"]:
     if os.environ.get("AZ_STACK_DELETE_FAIL") == "true":
         raise SystemExit(1)
@@ -1070,6 +1070,27 @@ if tier_b_save_localbox_principals; then exit 11; fi
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Could not save LocalBox machine identities" in result.stderr
+
+
+def test_localbox_principal_live_read_skips_stack() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b.sh
+RG_SITE=rg
+az() {
+  case "$1 $2" in
+    "resource list") echo '[{"type":"Microsoft.HybridCompute/machines","name":"AzLHOST1","id":"/machine"}]' ;;
+    "resource show") echo aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee ;;
+    *) return 8 ;;
+  esac
+}
+tier_b_localbox_principals --skip-stack || exit 10
+printf '%s %s\\n' "$TIER_B_PRINCIPALS_STACK" "${TIER_B_PRINCIPALS[*]}"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "false aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 
 
 def test_host_probe_tag_failure_is_fatal_and_does_not_print_snapshot() -> None:
@@ -2590,6 +2611,7 @@ def test_status_lists_unknown_assignments_without_removing_them(tmp_path: Path) 
     assert "unrelated" in result.stdout
     assert "review and remove manually" in result.stdout
     assert not any(call[:3] == ["role", "assignment", "delete"] for call in _calls(env))
+    assert not any("cp-tierb-no-host-stack" in call for call in _calls(env))
 
 
 def test_tier_b_down_fails_when_role_assignment_listing_fails(tmp_path: Path) -> None:

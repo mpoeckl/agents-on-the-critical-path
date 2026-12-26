@@ -12,9 +12,12 @@ tier_b_principal_read_error() {
 # Reads only the two LocalBox machine identities and the validated host-stack history.
 tier_b_localbox_principals() {
   local stack_json resources machine_id principal saved="" response
+  [[ $# -eq 0 || ( $# -eq 1 && "$1" = --skip-stack ) ]] || return 1
   TIER_B_PRINCIPALS=()
   TIER_B_PRINCIPALS_STACK=false
-  if stack_json="$(az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
+  if [ "${1:-}" = --skip-stack ]; then
+    :
+  elif stack_json="$(az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
     -o json --only-show-errors 2>&1)"; then
     TIER_B_PRINCIPALS_STACK=true
     saved="$(jq -er 'if (.tags // {} | has("cp-localbox-principals"))
