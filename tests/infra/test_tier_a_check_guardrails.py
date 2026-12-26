@@ -22,7 +22,9 @@ CHECKS = (
 @pytest.mark.parametrize("command", CHECKS)
 def test_check_role_assignments_are_identified_and_not_replayed(command: str) -> None:
     source = (COMMANDS / command).read_text(encoding="utf-8")
-    assert "cp-run=${CP_RUN_ID}/${RUN_ID}" in source
+    creates = re.findall(r"\baz\s+role\s+assignment\s+create\b[^\n]*", source.replace("\\\n", " "))
+    assert creates
+    assert all('--description "cp-run=${CP_RUN_ID}/${RUN_ID}"' in create for create in creates)
     assert "CP_AZ_RETRY_NO_REPLAY=true" in source
     assert "export CP_AZ_RETRY=true" in source
     assert "cp_enable_az_retries" in source
