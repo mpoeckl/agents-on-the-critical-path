@@ -531,9 +531,24 @@ tier_b_status_snapshot() {
 }
 
 tier_b_status_probe() {
-  local run="$1" summary fingerprint
+  local run="$1" summary fingerprint capture_status=0
   TIER_B_STATUS_LATEST=""
-  TIER_B_STATUS_LATEST="$(bash "${BASH_SOURCE[0]}" "$run")" || return 1
+  if [ "${TIER_B_CAPTURE_PRINCIPALS:-false}" = true ]; then
+    TIER_B_STACK="$(tier_b_stack_name "$run")"
+    tier_b_save_localbox_principals || capture_status=$?
+    if [ "$capture_status" -eq 3 ]; then
+      printf '%s\n' "$TIER_B_STATUS_FINGERPRINT"
+      return 1
+    elif [ "$capture_status" -ne 0 ]; then
+      TIER_B_STATUS_LATEST=""
+      return 2
+    fi
+  fi
+  if ! TIER_B_STATUS_LATEST="$(bash "${BASH_SOURCE[0]}" "$run")"; then
+    TIER_B_STATUS_LATEST=""
+    printf '%s\n' "$TIER_B_STATUS_FINGERPRINT"
+    return 1
+  fi
   summary="$(tail -n 1 <<<"$TIER_B_STATUS_LATEST")"
   case "$summary" in
     deployed) return 0 ;;
@@ -545,6 +560,7 @@ tier_b_status_probe() {
     /^\| (Resource group|Host VM|localcluster-validate|localcluster-deploy|AzLHOST1|AzLHOST2|Resource bridge|Custom location) \|/ { print; next }
     section == "## Azure Local instance" && /^\| (Operation|Validation|Deployment) \|/ { print }
   ' <<<"$TIER_B_STATUS_LATEST")"
+  TIER_B_STATUS_FINGERPRINT="$fingerprint"
   if awk -F '|' '
     {
       name = $2; state = $3
@@ -566,7 +582,10 @@ tier_b_status_probe() {
 }
 
 tier_b_status_wait() {
-  local run="$1" status=0 TIER_B_STATUS_LATEST=""
+  local run="$1" status=0 TIER_B_STATUS_LATEST="" TIER_B_STATUS_FINGERPRINT=""
+  if [ "${TIER_B_CAPTURE_PRINCIPALS:-false}" = true ]; then
+    cp_init
+  fi
   CP_WAIT_PRESERVE_STATUS=3 cp_wait_progress "Tier B nested build" \
     "${CP_HOST_STALL_SECONDS:-3600}" tier_b_status_probe "$run" || status=$?
   [ -z "$TIER_B_STATUS_LATEST" ] || printf '%s\n' "$TIER_B_STATUS_LATEST"

@@ -1253,6 +1253,7 @@ az() {{
     "stack group show")
       if [[ " $* " == *" --query provisioningState "* ]]; then echo Succeeded
       elif [[ " $* " == *" --query tags.generation "* ]]; then echo g123abc
+      elif [[ " $* " == *" -o json "* ]]; then echo '{{}}'
       else echo /subscriptions/sub/resourceGroups/rg/providers/Microsoft.Resources/deployments/test
       fi ;;
     "stack group create"|"stack group delete") return 1 ;;

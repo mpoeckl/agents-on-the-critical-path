@@ -3,6 +3,101 @@
 # shellcheck shell=bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+tier_b_principal_read_error() {
+  if cp_wait_transient_error "$1"; then return 3; fi
+  printf 'Could not read LocalBox principal data (code %s).\n' "$(cp_az_error_code "$1")" >&2
+  return 1
+}
+
+# Reads only the two LocalBox machine identities and the validated host-stack history.
+tier_b_localbox_principals() {
+  local stack_json resources machine_id principal saved="" response
+  TIER_B_PRINCIPALS=()
+  TIER_B_PRINCIPALS_STACK=false
+  if stack_json="$(az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
+    -o json --only-show-errors 2>&1)"; then
+    TIER_B_PRINCIPALS_STACK=true
+    saved="$(jq -er 'if (.tags // {} | has("cp-localbox-principals"))
+      then .tags["cp-localbox-principals"] else "" end | select(type == "string")' \
+      <<<"$stack_json")" || { echo "Invalid LocalBox principal tag." >&2; return 1; }
+    if [ -n "$saved" ]; then
+      [[ "$saved" =~ ^[0-9a-fA-F-]+(,[0-9a-fA-F-]+)*$ ]] || {
+        echo "Invalid LocalBox principal tag." >&2; return 1;
+      }
+      local -a saved_ids=()
+      IFS=, read -r -a saved_ids <<<"$saved"
+      for principal in "${saved_ids[@]}"; do
+        [[ "$principal" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || {
+          echo "Invalid LocalBox principal tag." >&2; return 1;
+        }
+        TIER_B_PRINCIPALS+=("${principal,,}")
+      done
+    fi
+  else
+    if ! cp_is_not_found "$stack_json"; then
+      tier_b_principal_read_error "$stack_json"
+      return $?
+    fi
+  fi
+  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)" || {
+    tier_b_principal_read_error "$resources"; return $?;
+  }
+  response="$(jq -r '[if type == "array" then .[] else error("Invalid resource list") end
+    | select((.type // "" | ascii_downcase) == "microsoft.hybridcompute/machines")
+    | select((.name // "" | ascii_downcase) == "azlhost1" or (.name // "" | ascii_downcase) == "azlhost2")
+    | .id | strings] | .[]' <<<"$resources")" || return 1
+  while IFS= read -r machine_id; do
+    [ -n "$machine_id" ] || continue
+    principal="$(az resource show --ids "$machine_id" --query identity.principalId \
+      -o tsv --only-show-errors 2>&1)" || {
+      tier_b_principal_read_error "$principal"; return $?;
+    }
+    case "$principal" in ""|None|null) continue ;; esac
+    [[ "$principal" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || {
+      echo "Invalid LocalBox machine identity." >&2; return 1;
+    }
+    TIER_B_PRINCIPALS+=("${principal,,}")
+  done <<<"$response"
+  response="$(printf '%s\n' "${TIER_B_PRINCIPALS[@]}" | sed '/^$/d' | sort -u | paste -sd, -)"
+  TIER_B_PRINCIPALS=()
+  [ -z "$response" ] || IFS=, read -r -a TIER_B_PRINCIPALS <<<"$response"
+  TIER_B_PRINCIPALS_SAVED="$saved"
+}
+
+tier_b_save_localbox_principals() {
+  local value scope
+  tier_b_localbox_principals || return $?
+  [ "$TIER_B_PRINCIPALS_STACK" = true ] || return 0
+  value="$(IFS=,; echo "${TIER_B_PRINCIPALS[*]}")"
+  [ -n "$value" ] || return 0
+  [ "$value" != "$TIER_B_PRINCIPALS_SAVED" ] || return 0
+  [ "${#value}" -le 256 ] || { echo "LocalBox principal tag is full." >&2; return 1; }
+  scope="$(az group show --name "$RG_SITE" --query id -o tsv --only-show-errors 2>&1)" || {
+    tier_b_principal_read_error "$scope"; return $?;
+  }
+  if ! az tag update --resource-id "$scope/providers/Microsoft.Resources/deploymentStacks/$TIER_B_STACK" \
+    --operation Merge --tags "cp-localbox-principals=$value" --output none --only-show-errors >/dev/null 2>&1; then
+    echo "Could not save LocalBox machine identities on the host stack." >&2
+    return 1
+  fi
+}
+
+# Report unattributed Unknown principals without granting authority to delete them.
+tier_b_unknown_role_rows() {
+  local scope assignments known="${1:-[]}"
+  scope="$(az group show --name "$RG_SITE" --query id -o tsv --only-show-errors)" || return 1
+  assignments="$(az role assignment list --scope "$scope" --fill-principal-name false \
+    -o json --only-show-errors)" || return 1
+  jq -r --arg scope "${scope,,}" --argjson known "$known" '
+    if type != "array" then error("Invalid role assignments") else .[] end
+    | select((.scope // "" | ascii_downcase) == $scope)
+    | select((.principalType // "" | ascii_downcase) == "unknown")
+    | select((.principalId // "" | ascii_downcase) as $id | ($known | index($id)) == null)
+    | [(.name // (.id // "" | split("/") | last) | if test("^[A-Za-z0-9-]{1,100}$") then . else "unknown" end),
+       "review and remove manually"] | @tsv
+  ' <<<"$assignments"
+}
+
 tier_b_timed_az() {
   local wait_for="$1"
   shift

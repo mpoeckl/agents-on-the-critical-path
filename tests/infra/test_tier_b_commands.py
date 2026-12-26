@@ -121,6 +121,9 @@ elif args[:3] == ["stack", "group", "show"]:
         and not Path(os.environ["AZ_STACK_REMOVED"]).exists()
     ):
         created = Path(os.environ["AZ_STACK_CREATED"]).exists()
+        tag_file = Path(os.environ["AZ_STACK_TAGS"])
+        stack_tags = json.loads(tag_file.read_text()) if tag_file.exists() else {}
+        stack_tags.setdefault("createdAt", "2026-12-05T00:00:00Z")
         state = "Succeeded" if created else os.environ["AZ_STACK_STATE"]
         deployment_id = ("/subscriptions/sub/resourceGroups/rg/providers/"
                          "Microsoft.Resources/deployments/" + ("new" if created else "old"))
@@ -134,7 +137,7 @@ elif args[:3] == ["stack", "group", "show"]:
             print("2026-12-05T00:00:00Z")
         else:
             print(json.dumps({
-                "tags": {"createdAt": "2026-12-05T00:00:00Z"},
+                "tags": stack_tags,
                 "provisioningState": state,
                 "deploymentId": deployment_id,
                 "resources": json.loads(os.environ["AZ_STACK_RESOURCE_IDS"]),
@@ -157,6 +160,24 @@ elif args[:3] == ["stack", "group", "create"]:
     if os.environ["AZ_STACK_CREATE_FAIL"] == "true":
         if os.environ.get("AZ_STACK_FAILURE_REPORT"):
             Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
+            if "--tags" in args:
+                start = args.index("--tags") + 1
+                tags = {}
+                for item in args[start:]:
+                    if item.startswith("--"):
+                        break
+                    key, value = item.split("=", 1)
+                    tags[key] = value
+                Path(os.environ["AZ_STACK_TAGS"]).write_text(json.dumps(tags))
+elif args[:2] == ["tag", "update"]:
+            if os.environ.get("AZ_TAG_UPDATE_FAIL") == "true":
+                print("ERROR: (ServiceUnavailable) canary", file=sys.stderr)
+                raise SystemExit(1)
+            path = Path(os.environ["AZ_STACK_TAGS"])
+            tags = json.loads(path.read_text()) if path.exists() else {}
+            key, value = option("--tags").split("=", 1)
+            tags[key] = value
+            path.write_text(json.dumps(tags))
         raise SystemExit(1)
     Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
 elif args[:3] == ["stack", "group", "delete"]:
@@ -323,6 +344,15 @@ elif args[:3] == ["policy", "assignment", "list"]:
     print(os.environ["AZ_POLICY_ASSIGNMENTS"])
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
     print(os.environ["AZ_FLUX_CONFIGURATIONS"])
+elif args[:2] in [
+    ["connectedk8s", "list"], ["vm", "list"], ["apim", "list"],
+    ["keyvault", "list-deleted"],
+] or args[:3] in [
+    ["network", "application-gateway", "list"],
+    ["cognitiveservices", "account", "list-deleted"],
+    ["apim", "deletedservice", "list"],
+]:
+    print("[]")
 elif args[:3] == ["storage", "account", "show"]:
     print(os.environ.get("AZ_STORAGE_ACCOUNT", "{}"))
 else:
@@ -367,6 +397,7 @@ else:
         "AZ_PARAMETERS_AT_STACK": str(tmp_path / "parameters-at-stack.json"),
         "AZ_STACK_REMOVED": str(tmp_path / "stack-removed"),
         "AZ_STACK_CREATED": str(tmp_path / "stack-created"),
+        "AZ_STACK_TAGS": str(tmp_path / "stack-tags.json"),
         "AZ_EXTENSION_REMOVED": str(tmp_path / "extension-removed"),
         "AZ_SECRET_STATE": str(secret_state),
         "AZ_SECRET_BODY": str(tmp_path / "secret-body.json"),
@@ -903,7 +934,10 @@ bash() {
   [ ! -f "$TEST_DIR/count" ] || n="$(cat "$TEST_DIR/count")"
   printf '%s' "$((n + 1))" > "$TEST_DIR/count"
   [ -f "$TEST_DIR/$n" ] || n=$((TEST_COUNT - 1))
-  [ "$(cat "$TEST_DIR/$n")" != "__ERROR__" ] || return 1
+  if [ "$(cat "$TEST_DIR/$n")" = "__ERROR__" ]; then
+    echo "partial-snapshot-canary"
+    return 1
+  fi
   cat "$TEST_DIR/$n"
 }
 cp_sleep() { SECONDS=$((SECONDS + 1)); }
@@ -957,6 +991,15 @@ def test_tier_b_status_wait_retries_failed_snapshot_read(tmp_path: Path) -> None
     result = _host_wait(tmp_path, snapshots)
     assert result.returncode == 0, result.stdout + result.stderr
     assert int((tmp_path / "count").read_text()) == 4
+    assert "partial-snapshot-canary" not in result.stdout + result.stderr
+
+
+def test_tier_b_status_wait_failed_read_does_not_reset_stall(tmp_path: Path) -> None:
+    snapshot = "[Build cluster - Step 1/11]\ndeploying\n"
+    result = _host_wait(tmp_path, [snapshot, "__ERROR__", snapshot])
+    assert result.returncode == 4
+    assert int((tmp_path / "count").read_text()) == 3
+    assert "partial-snapshot-canary" not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize(
@@ -997,6 +1040,153 @@ def test_tier_b_status_wait_fails_on_terminal_failure(tmp_path: Path) -> None:
         "RESULT command=tier-b-status status=failed exit=1",
     ]
     assert "stalled" not in result.stdout
+
+
+def test_localbox_principal_merge_and_tag_write_failure() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b.sh
+RG_SITE=rg; TIER_B_STACK=cp-tierb-r1a2b3c
+az() {
+  case "$1 $2 $3" in
+    "stack group show")
+      echo '{"tags":{"cp-localbox-principals":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}}' ;;
+    "resource list --resource-group")
+      echo '[{"type":"Microsoft.HybridCompute/machines","name":"AzLHOST2","id":"/machine"}]' ;;
+    "resource show --ids") echo bbbbbbbb-cccc-4ddd-8eee-ffffffffffff ;;
+    "group show --name") echo /subscriptions/sub/resourceGroups/rg ;;
+    "tag update --resource-id")
+      expected=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee,bbbbbbbb-cccc-4ddd-8eee-ffffffffffff
+      [[ " $* " == *" cp-localbox-principals=$expected "* ]] || return 5
+      return "${TAG_FAILURE:-0}" ;;
+    *) return 8 ;;
+  esac
+}
+tier_b_save_localbox_principals || exit 10
+TAG_FAILURE=1
+if tier_b_save_localbox_principals; then exit 11; fi
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Could not save LocalBox machine identities" in result.stderr
+
+
+def test_host_probe_tag_failure_is_fatal_and_does_not_print_snapshot() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-status.sh)
+bash() { echo snapshot-canary; }
+tier_b_save_localbox_principals() { echo "tag write failed" >&2; return 1; }
+TIER_B_CAPTURE_PRINCIPALS=true
+TIER_B_STATUS_FINGERPRINT=""
+status=0
+tier_b_status_probe r1a2b3c || status=$?
+printf 'status=%s latest=%s\\n' "$status" "$TIER_B_STATUS_LATEST"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0
+    assert result.stdout == "status=2 latest=\n"
+    assert "snapshot-canary" not in result.stderr
+
+
+def test_unknown_role_rows_exclude_attributed_and_other_scopes() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b.sh
+RG_SITE=rg
+az() {
+  case "$1 $2 $3" in
+    "group show --name") echo /subscriptions/sub/resourceGroups/rg ;;
+    "role assignment list")
+      echo '[{"name":"saved","scope":"/subscriptions/sub/resourceGroups/rg",
+              "principalType":"Unknown","principalId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"},
+             {"name":"other","scope":"/subscriptions/sub/resourceGroups/rg",
+              "principalType":"Unknown","principalId":"bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"},
+             {"name":"nested","scope":"/subscriptions/sub/resourceGroups/rg/nested",
+              "principalType":"Unknown","principalId":"cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa"},
+             {"name":"known","scope":"/subscriptions/sub/resourceGroups/rg",
+              "principalType":"ServicePrincipal",
+              "principalId":"dddddddd-eeee-4fff-8aaa-bbbbbbbbbbbb"}]' ;;
+    *) return 1 ;;
+  esac
+}
+tier_b_unknown_role_rows '["aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"]'
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "other\treview and remove manually\n"
+
+
+def test_principals_survive_interrupted_role_cleanup_without_machines() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-down.sh)
+RG_SITE=rg; TIER_B_STACK=cp-tierb-r1a2b3c
+SAVED_STACK_TAG=""; machines=true; fail=true; deleted=""
+az() {
+  case "$1 $2 $3" in
+    "stack group show") printf '{"tags":{"cp-localbox-principals":"%s"}}\\n' "$SAVED_STACK_TAG" ;;
+    "resource list --resource-group")
+      if [ "$machines" = true ]; then
+        echo '[{"type":"Microsoft.HybridCompute/machines","name":"AzLHOST1","id":"/machine"}]'
+      else echo '[]'; fi ;;
+    "resource show --ids") echo aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee ;;
+    "group show --name")
+      if [[ " $* " == *" --query tags "* ]]; then echo '{}'
+      else echo /subscriptions/sub/resourceGroups/rg; fi ;;
+    "tag update --resource-id")
+      while [ "$1" != "--tags" ]; do shift; done
+      SAVED_STACK_TAG="${2#*=}" ;;
+    "role assignment list")
+      echo '[{"id":"/saved","name":"saved","scope":"/subscriptions/sub/resourceGroups/rg",
+              "principalType":"Unknown","principalId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"},
+             {"id":"/other","name":"other","scope":"/subscriptions/sub/resourceGroups/rg",
+              "principalType":"Unknown","principalId":"bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"}]' ;;
+    "role assignment delete")
+      [ "$fail" = false ] || return 1
+      deleted="$deleted $5" ;;
+    *) return 1 ;;
+  esac
+}
+tier_b_read_localbox_principals || exit 10
+if tier_b_remove_localbox_roles; then exit 11; fi
+[[ "$SAVED_STACK_TAG" = aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee ]] || exit 12
+machines=false; fail=false
+tier_b_read_localbox_principals || exit 13
+tier_b_remove_localbox_roles || exit 14
+[[ "$deleted" = " /saved" ]] || exit 15
+known="$(printf '%s\\n' "${TIER_B_ROLE_PRINCIPALS[@]}" | jq -Rsc 'split("\\n")')"
+tier_b_unknown_role_rows "$known"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "other\treview and remove manually" in result.stdout
+    assert "saved\treview and remove manually" not in result.stdout
+
+
+def test_host_probe_retries_transient_identity_read_without_signal() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-status.sh)
+RG_SITE=rg; TIER_B_CAPTURE_PRINCIPALS=true; TIER_B_STATUS_FINGERPRINT=prior
+az() { echo 'ERROR: (ServiceUnavailable) untrusted-canary' >&2; return 1; }
+bash() { echo snapshot-canary; }
+status=0
+tier_b_status_probe r1a2b3c || status=$?
+printf 'status=%s latest=%s\\n' "$status" "$TIER_B_STATUS_LATEST"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0
+    assert result.stdout == "prior\nstatus=1 latest=\n"
+    assert "canary" not in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -2169,6 +2359,7 @@ source scripts/azure-ops.d/_tier_b.sh
 source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-down.sh)
 cp_init() {{ RG_SITE=rg; }}
 cp_deadline() {{ :; }}
+tier_b_read_localbox_principals() {{ :; }}
 az() {{ printf '[{{"name":"cp-tierb-site-{RUN}"}}]\\n'; }}
 bash() {{ return 75; }}
 status=0
@@ -2321,6 +2512,84 @@ def test_tier_b_down_removes_role_assignments_for_localbox_principals(tmp_path: 
         if call[:2] == ["resource", "delete"] and "AzLHOST1" in call[call.index("--ids") + 1]
     )
     assert first_role_delete < first_machine_delete
+
+
+def test_tier_b_down_recovers_saved_principals_after_interruption(tmp_path: Path) -> None:
+    scope = "/subscriptions/sub/resourceGroups/rg"
+    principal = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    unrelated = "99999999-9999-4999-8999-999999999999"
+    machine = _resource(
+        "Microsoft.HybridCompute/machines",
+        "AzLHOST1",
+        f"{scope}/providers/Microsoft.HybridCompute/machines/AzLHOST1",
+        identity={"principalId": principal},
+    )
+    assignments = [
+        {
+            "id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/{name}",
+            "scope": scope,
+            "principalId": identity,
+            "principalType": "Unknown",
+            "roleDefinitionName": name,
+        }
+        for name, identity in [("localbox", principal), ("unrelated", unrelated)]
+    ]
+    env = _environment(
+        tmp_path, resources=[machine], role_assignments=assignments, stack_state="Succeeded"
+    )
+    env["AZ_ROLE_DELETE_FAIL"] = "true"
+    first = _run(f"tier-b-down {RUN}", env)
+    assert first.returncode != 0
+    tags = json.loads(Path(env["AZ_STACK_TAGS"]).read_text())
+    assert tags["cp-localbox-principals"] == principal
+    assert PROVIDER_ID not in tags["cp-localbox-principals"]
+    Path(env["AZ_RESOURCES_FILE"]).write_text("[]")
+    env["AZ_ROLE_DELETE_FAIL"] = "false"
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    deleted = [
+        call[call.index("--ids") + 1]
+        for call in _calls(env)
+        if call[:3] == ["role", "assignment", "delete"]
+    ]
+    assert deleted == [assignments[0]["id"], assignments[0]["id"]]
+    assert "unrelated; action: review and remove manually" in result.stdout
+    assert "localbox; action: review and remove manually" not in result.stdout
+
+
+def test_tier_b_tag_write_failure_stops_before_deletion(tmp_path: Path) -> None:
+    machine = _resource(
+        "Microsoft.HybridCompute/machines",
+        "AzLHOST1",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.HybridCompute/machines/AzLHOST1",
+        identity={"principalId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"},
+    )
+    env = _environment(tmp_path, resources=[machine], stack_state="Succeeded")
+    env["AZ_TAG_UPDATE_FAIL"] = "true"
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode != 0
+    assert "Could not save LocalBox machine identities" in result.stdout
+    assert not any(
+        call[:3] in (["role", "assignment", "delete"], ["stack", "group", "delete"])
+        or call[:2] == ["resource", "delete"]
+        for call in _calls(env)
+    )
+
+
+def test_status_lists_unknown_assignments_without_removing_them(tmp_path: Path) -> None:
+    scope = "/subscriptions/sub/resourceGroups/rg"
+    assignment = {
+        "id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/unrelated",
+        "scope": scope,
+        "principalId": "99999999-9999-4999-8999-999999999999",
+        "principalType": "Unknown",
+    }
+    env = _environment(tmp_path, role_assignments=[assignment])
+    result = _run("status", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "unrelated" in result.stdout
+    assert "review and remove manually" in result.stdout
+    assert not any(call[:3] == ["role", "assignment", "delete"] for call in _calls(env))
 
 
 def test_tier_b_down_fails_when_role_assignment_listing_fails(tmp_path: Path) -> None:
@@ -2483,8 +2752,8 @@ def test_tier_b_down_skips_roles_when_owner_setup_tags_are_missing(tmp_path: Pat
     env = _environment(tmp_path, tags={}, stack_state="missing")
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Role cleanup skipped: the owner setup tags are missing." in result.stdout
-    assert not any(call[:3] == ["role", "assignment", "list"] for call in _calls(env))
+    assert "Provider role cleanup skipped: the owner setup tags are missing." in result.stdout
+    assert not any(call[:3] == ["role", "assignment", "delete"] for call in _calls(env))
 
 
 def test_tier_b_down_replaces_the_secret_when_its_update_is_refused(tmp_path: Path) -> None:

@@ -45,12 +45,30 @@ tier_b_up_continuation() {
 tier_b_wait_bootstrap() {
   local run="$1" stall="${CP_STALL_SECONDS:-1200}" interval="${CP_WAIT_INTERVAL:-15}"
   local state previous="" changed=$SECONDS elapsed remaining delay present snapshot observed active
-  local extension_view fingerprint last_snapshot="" last_extension_view=""
+  local extension_view fingerprint last_snapshot="" last_extension_view="" capture_status
   [[ "$stall" =~ ^[0-9]+$ && "$interval" =~ ^[0-9]+$ ]] || return 1
   while true; do
     remaining="$(cp_remaining)"
     if (( remaining <= 0 )); then
       return 2
+    fi
+    if [ "${TIER_B_CAPTURE_PRINCIPALS:-false}" = true ]; then
+      capture_status=0
+      tier_b_save_localbox_principals || capture_status=$?
+      if [ "$capture_status" -eq 3 ]; then
+        elapsed=$((SECONDS - changed))
+        if (( elapsed >= stall )); then
+          echo "Tier B bootstrap stalled while reading LocalBox identities."
+          return 4
+        fi
+        delay="$interval"
+        (( delay <= remaining )) || delay="$remaining"
+        (( delay <= stall - elapsed )) || delay=$((stall - elapsed))
+        cp_sleep "$delay"
+        continue
+      elif [ "$capture_status" -ne 0 ]; then
+        return 1
+      fi
     fi
     state="$(CP_AZ_RETRY_NOT_FOUND="${TIER_B_NEW_STACK:-false}" \
       tier_b_host_stack_state 2>/dev/null)" || state=unknown
@@ -160,6 +178,8 @@ main() {
   export CP_RUN_ID
   export CP_CREATED_AT
   TIER_B_STACK="$(tier_b_stack_name "$run")"
+  TIER_B_CAPTURE_PRINCIPALS=true
+  export TIER_B_CAPTURE_PRINCIPALS
 
   local stack_state
   stack_state="$(tier_b_host_stack_state)" || return 1

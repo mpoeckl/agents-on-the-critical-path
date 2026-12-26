@@ -1554,6 +1554,24 @@ cp_stack_up() {
   done
   generation="$(cp_generation "$name" "$resource_group")" || return $?
   tags=(project=agents-on-the-critical-path "layer=$layer" "generation=$generation")
+  if [ "$layer" = tier-b ]; then
+    local host_stack_json host_principals
+    if host_stack_json="$(az stack group show --name "$name" --resource-group "$resource_group" \
+      -o json --only-show-errors 2>&1)"; then
+      host_principals="$(jq -er 'if (.tags // {} | has("cp-localbox-principals"))
+        then .tags["cp-localbox-principals"] else "" end | select(type == "string")' \
+        <<<"$host_stack_json")" || return 1
+      if [ -n "$host_principals" ]; then
+        [[ ${#host_principals} -le 256 && "$host_principals" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(,[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})*$ ]] || {
+          echo "Invalid LocalBox principal tag." >&2; return 1;
+        }
+        tags+=("cp-localbox-principals=$host_principals")
+      fi
+    elif ! cp_is_not_found "$host_stack_json"; then
+      echo "Could not read the host stack principal tag." >&2
+      return 1
+    fi
+  fi
   if [ -n "${CP_RUN_ID:-}" ]; then
     cp_run_id_ok "$CP_RUN_ID" || { echo "Invalid CP_RUN_ID."; return 1; }
     tags+=("run=$CP_RUN_ID")
