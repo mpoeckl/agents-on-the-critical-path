@@ -730,6 +730,20 @@ case "$1 $2 $3" in
     printf '%s\\n' '{"passwords":[{"name":"password1","value":"fake-password"}]}'
     ;;
   "rest "*)
+    if [[ "$*" == *"/Microsoft.Authorization/permissions?"* ]]; then
+      if [ "${AZ_PERMISSIONS_FAIL:-0}" = 1 ]; then
+        echo "ERROR: (Forbidden) Permission read refused." >&2
+        exit 1
+      fi
+      if [ -n "${AZ_PERMISSIONS_COUNTER:-}" ] && [ ! -f "$AZ_PERMISSIONS_COUNTER" ]; then
+        : > "$AZ_PERMISSIONS_COUNTER"
+        printf '%s\\n' '{"value":[{"actions":["Microsoft.Resources/read"],"notActions":[]}]}'
+      else
+        echo "Azure CLI notice" >&2
+        printf '%s\\n' '{"value":[{"actions":["*"],"notActions":[]}]}'
+      fi
+      exit 0
+    fi
     if [ -n "${AZ_REST_FAIL_MATCH:-}" ] && [[ "$*" == *"$AZ_REST_FAIL_MATCH"* ]]; then
       echo "REST listing failed" >&2
       exit 1
@@ -965,6 +979,40 @@ def test_platform_up_generates_a_generation_and_grants_all_missing_roles(
         if "--scope" in call
     )
     assert GUID not in result.stdout.lower()
+
+
+def test_platform_up_waits_for_deployment_stack_permission(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log_path = fake_az
+    env["AZ_PERMISSIONS_COUNTER"] = str(tmp_path / "permission-read")
+    env["CP_WAIT_INTERVAL"] = "0"
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = read_az_calls(log_path)
+    permission_reads = [
+        index
+        for index, call in enumerate(calls)
+        if call[:2] == ["rest", "--method"]
+        and any("Microsoft.Authorization/permissions?" in arg for arg in call)
+    ]
+    create = next(
+        index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]
+    )
+    assert len(permission_reads) == 2
+    assert permission_reads[-1] < create
+    assert "Deployment stack permission" in result.stdout
+
+
+def test_platform_up_stops_when_permission_read_fails(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_PERMISSIONS_FAIL"] = "1"
+    result = run_azure("platform-up", env)
+    assert result.returncode == 1
+    assert "Permission read refused" in result.stdout
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
 
 
 def test_platform_up_assigns_deployer_object_without_client_id(

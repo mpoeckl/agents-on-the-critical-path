@@ -86,10 +86,56 @@ deployer_is_owner() {
   [ -n "$owner_assignment" ] && [ "$owner_assignment" != "None" ]
 }
 
+stack_permission_visible() {
+  local group_id="$1" response error_file status
+  error_file="$(mktemp)" || return 2
+  if response="$(az rest --method get \
+    --url "https://management.azure.com${group_id}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01" \
+    --output json --only-show-errors 2>"$error_file")"; then
+    rm -f "$error_file"
+  else
+    status=$?
+    if [ -s "$error_file" ]; then
+      cat "$error_file" >&2
+    else
+      echo "ERROR: (PermissionsReadFailed) Could not read effective deployment permissions." >&2
+    fi
+    rm -f "$error_file"
+    return "$status"
+  fi
+  python3 -c '
+import fnmatch
+import json
+import sys
+
+try:
+    permissions = json.load(sys.stdin)["value"]
+    if not isinstance(permissions, list):
+        raise ValueError()
+    action = "microsoft.resources/deploymentstacks/managedenysetting/action"
+    allowed = False
+    count = 0
+    for permission in permissions:
+        actions, excluded = permission["actions"], permission.get("notActions", [])
+        if not isinstance(actions, list) or not isinstance(excluded, list):
+            raise ValueError()
+        if not all(isinstance(item, str) for item in actions + excluded):
+            raise ValueError()
+        count += len(actions)
+        matches = lambda patterns: any(fnmatch.fnmatchcase(action, item.lower()) for item in patterns)
+        allowed |= matches(actions) and not matches(excluded)
+    print(f"permissions:{count}")
+    sys.exit(0 if allowed else 1)
+except (KeyError, TypeError, ValueError):
+    print("ERROR: (InvalidPermissions) Could not read effective deployment permissions.", file=sys.stderr)
+    sys.exit(2)
+' <<<"$response"
+}
+
 update_stack() {
   local parameters_file="$1" generation="$2" remaining status
   remaining="$(cp_remaining)"
-  (( remaining > 0 )) || cp_fail "The platform stack update exceeded its deadline."
+  (( remaining > 0 )) || return 75
   if CP_NEW_GENERATION="${generation#g}" timeout "$remaining" bash -c '
     source "$1"
     shift
@@ -101,7 +147,7 @@ update_stack() {
     return 0
   else
     status=$?
-    [ "$status" -ne 124 ] || cp_fail "The platform stack update exceeded its deadline."
+    [ "$status" -ne 124 ] || return 75
     return "$status"
   fi
 }
@@ -245,7 +291,7 @@ main() {
   cp_init
   cp_deadline 75
   local started="$SECONDS" group_id principal_id principal_type principal_info
-  local generation outputs output_names rows
+  local generation outputs output_names rows stack_status=0
   group_id="$(az group show --name "$RG_PLATFORM" --query id -o tsv --only-show-errors)"
   [ -n "$group_id" ] && [ "$group_id" != "None" ] ||
     cp_fail "The platform resource group could not be read."
@@ -258,6 +304,8 @@ main() {
     ensure_role "$principal_id" "$principal_type" "$group_id" "Resource Policy Contributor"
     ensure_role "$principal_id" "$principal_type" "$group_id" "Monitoring Data Reader"
   fi
+  cp_wait_progress "Deployment stack permission" "${CP_STALL_SECONDS:-1200}" \
+    stack_permission_visible "$group_id" || return $?
 
   generation="$(cp_generation cp-platform "$RG_PLATFORM")"
   [[ "$generation" =~ ^g[0-9a-f]{6}$ ]] || cp_fail "The platform generation is invalid."
@@ -266,9 +314,13 @@ main() {
   parameters_file="$new_temporary_file_path"
   build_parameters "$generation" "$parameters_file"
   restore_build_disk "$parameters_file"
-  if ! update_stack "$parameters_file" "$generation" >/dev/null; then
-    cp_report_stack_failure cp-platform "$RG_PLATFORM"
-    cp_fail "The platform stack update failed."
+  update_stack "$parameters_file" "$generation" >/dev/null || stack_status=$?
+  if [ "$stack_status" -ne 0 ]; then
+    [ "$stack_status" -eq 75 ] || cp_report_stack_failure cp-platform "$RG_PLATFORM"
+    case "$stack_status" in
+      4|75) return "$stack_status" ;;
+      *) cp_fail "The platform stack update failed." ;;
+    esac
   fi
 
   outputs="$(az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
