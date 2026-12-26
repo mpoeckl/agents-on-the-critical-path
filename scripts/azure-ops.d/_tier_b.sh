@@ -367,12 +367,16 @@ except Exception:
 }
 
 tier_b_vm_size_available() {
-  local region="$1" vm_size="$2" skus
-  skus="$(az vm list-skus --location "$region" --size "$vm_size" --all \
-    -o json --only-show-errors 2>&1)" || {
-    printf 'Could not read VM SKU availability (code %s).\n' "$(cp_az_error_code "$skus")" >&2
-    return 2
-  }
+  local region="$1" vm_size="$2" skus error
+  skus="$(
+    {
+      error="$(az vm list-skus --location "$region" --size "$vm_size" --all \
+        -o json --only-show-errors 2>&1 1>&3)" || {
+        printf 'Could not read VM SKU availability (code %s).\n' "$(cp_az_error_code "$error")" >&2
+        return 2
+      }
+    } 3>&1
+  )" || return 2
   jq -e 'type == "array"' <<<"$skus" >/dev/null 2>&1 || return 2
   jq -e --arg size "$vm_size" '
     any(.[]; .name == $size and ((.restrictions // []) | length == 0))
@@ -558,12 +562,14 @@ tier_b_require_bootstrap_reapply_safe() {
 }
 
 tier_b_secret_expiry() {
-  local days="${CP_TIER_B_SECRET_EXPIRY_DAYS:-2}"
+  local days="${CP_TIER_B_SECRET_EXPIRY_DAYS:-2}" now
   [[ "$days" =~ ^[1-9][0-9]{0,2}$ ]] || {
     echo "CP_TIER_B_SECRET_EXPIRY_DAYS must be between 1 and 999." >&2
     return 1
   }
-  date -u -d "+${days} days" +%s
+  now="$(date -u +%s)" || return 1
+  [[ "$now" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$((now + days * 86400))"
 }
 
 tier_b_write_admin_secret() (

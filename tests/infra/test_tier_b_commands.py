@@ -786,7 +786,7 @@ def test_tier_b_preflight_retries_transient_reads(tmp_path: Path, target: str) -
     env["AZ_SKU_TRANSIENT_FAILURES" if target == "sku" else "AZ_SQL_TRANSIENT_FAILURES"] = "1"
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
-        "export CP_AZ_RETRY=true; cp_enable_az_retries; "
+        "export CP_AZ_RETRY=true; cp_enable_az_retries; unset CP_AZ_RETRY_NOTICE_FD; "
         + (
             "tier_b_select_vm_size swedencentral Standard_E32s_v6"
             if target == "sku"
@@ -797,6 +797,8 @@ def test_tier_b_preflight_retries_transient_reads(tmp_path: Path, target: str) -
         ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    if target == "sku":
+        assert result.stdout.strip() == "Standard_E32s_v6"
     assert "diagnostic-canary" not in result.stdout + result.stderr
     calls = _calls(env)
     assert (
@@ -809,6 +811,20 @@ def test_tier_b_preflight_retries_transient_reads(tmp_path: Path, target: str) -
         == 2
     )
     assert not _has_mutation(calls)
+
+
+@pytest.mark.parametrize(("days", "expected"), [("1", 1700086400), ("3", 1700259200)])
+def test_tier_b_secret_expiry_uses_portable_epoch_arithmetic(days: str, expected: int) -> None:
+    command = (
+        "source scripts/azure-ops.d/_tier_b.sh; "
+        'date() { [ "$*" = "-u +%s" ] || return 1; echo 1700000000; }; '
+        f"CP_TIER_B_SECRET_EXPIRY_DAYS={days}; tier_b_secret_expiry"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == str(expected)
 
 
 def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -> None:
