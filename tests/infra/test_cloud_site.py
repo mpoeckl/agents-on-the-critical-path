@@ -1370,6 +1370,29 @@ def test_site_up_polls_its_active_stack_before_submission(
     assert "deployment stack" in result.stdout
 
 
+def test_site_up_polls_another_active_stack_before_submission(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_PENDING_POLLS"] = "2"
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "name": "cp-site-r222222",
+                "provisioningState": "deploying",
+                "tags": {"run": "r222222", "createdAt": utc_iso(datetime.now(UTC))},
+            }
+        ]
+    )
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = log.read_text().splitlines()
+    first_create = next(i for i, call in enumerate(calls) if "stack group create" in call)
+    polls = [call for call in calls[:first_create] if "show --name cp-site-r222222" in call]
+    assert len(polls) >= 3
+    assert "deployment stack cp-site-r222222" in result.stdout
+
+
 def test_existing_site_update_does_not_require_duplicate_vm_quota(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
