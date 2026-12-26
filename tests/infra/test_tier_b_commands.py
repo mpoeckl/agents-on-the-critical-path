@@ -2050,6 +2050,56 @@ printf 'status=%s\\n%s' "$status" "$calls"
     assert result.stdout.endswith("status=0\nvm-delete\nnic-failed\nnic-delete\n")
 
 
+def test_tier_b_orphan_retry_stalls_when_lower_rank_never_disappears() -> None:
+    resources = [
+        _resource(
+            f"Microsoft.AzureStackHCI/{kind}",
+            name,
+            f"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/{kind}/{name}",
+            properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+        )
+        for kind, name in [
+            ("virtualMachineInstances", "site-vm"),
+            ("networkInterfaces", "site-nic"),
+        ]
+    ]
+    command = f"""
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-down.sh)
+RG_SITE=rg
+unset SECONDS; SECONDS=0
+CP_STALL_SECONDS=2; CP_WAIT_INTERVAL=0
+fixture_resources={shlex.quote(json.dumps(resources))}
+cp_remaining() {{ echo 60; }}
+cp_sleep() {{ SECONDS=$((SECONDS + 1)); }}
+tier_b_timed_az() {{ printf '%s\\n' "$fixture_resources"; }}
+tier_b_cleanup_targets() {{
+  jq -r '.[] | [.type, .name, .id] | @tsv' <<<"$fixture_resources"
+}}
+tier_b_remove_resource() {{
+  if [ "$2" = site-nic ]; then
+    TIER_B_DELETE_LAST_CODE=Conflict
+    return 1
+  fi
+  return 0
+}}
+status=0
+tier_b_gate_or_finish {RUN} || status=$?
+printf 'status=%s\\n' "$status"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Retrying in-use resource" in result.stdout
+    assert "Tier B cleanup stalled" in result.stdout
+    assert (
+        "Remaining resource: Microsoft.AzureStackHCI/virtualMachineInstances site-vm"
+        in result.stdout
+    )
+    assert "status=4" in result.stdout
+
+
 def test_tier_b_down_removes_site_leftovers_without_site_stack(tmp_path: Path) -> None:
     nic = _resource(
         "Microsoft.AzureStackHCI/networkInterfaces",
@@ -2214,7 +2264,10 @@ def test_tier_b_down_fails_when_role_assignment_removal_fails(tmp_path: Path) ->
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode != 0
     assert "Could not remove resource: Microsoft.Authorization/roleAssignments" in result.stdout
-    assert "LocalBox role cleanup is incomplete." in result.stdout
+    assert (
+        f"LocalBox role cleanup is incomplete. Run ./deploy.sh tier-b-down {RUN} again."
+        in result.stdout
+    )
     assert "Tier B resources removed." not in result.stdout
 
 

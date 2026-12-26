@@ -77,7 +77,9 @@ tier_b_secret_remove() {
 }
 
 tier_b_cleanup_gate() {
-  local run="$1" resources targets blockers type name id eligible remaining orphan retry orphan_failed
+  local run="$1" resources targets blockers type name id eligible remaining orphan orphan_failed
+  local previous="" changed=$SECONDS stall="${CP_STALL_SECONDS:-1200}" interval="${CP_WAIT_INTERVAL:-15}" delay
+  [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[0-9]+$ ]] || return 1
   while true; do
     remaining="$(cp_remaining)"
     (( remaining > 0 )) || return 2
@@ -111,17 +113,25 @@ tier_b_cleanup_gate() {
       | sort_by(.[4]) | .[] | .[0:4] | @tsv
     ' <<<"$resources")" || return 1
     [ -n "$blockers" ] || return 0
+    if [ "$blockers" != "$previous" ]; then
+      previous="$blockers"
+      changed=$SECONDS
+    elif (( SECONDS - changed >= stall )); then
+      echo "Tier B cleanup stalled: blocking resources have not changed."
+      while IFS=$'\t' read -r type name _; do
+        printf 'Remaining resource: %s %s\n' "$type" "$name"
+      done <<<"$blockers"
+      return 4
+    fi
     orphan=false
     if ! jq -e 'any(.[]; (.type | ascii_downcase) == "microsoft.extendedlocation/customlocations" and (.name | ascii_downcase) == "jumpstart")
       and any(.[]; (.type | ascii_downcase) == "microsoft.resourceconnector/appliances" and (.name | ascii_downcase | test("^(localbox|jumpstart)")))' \
       <<<"$resources" >/dev/null; then orphan=true; fi
-    retry=false
     orphan_failed=false
     while IFS=$'\t' read -r type name id eligible; do
       printf 'Blocking resource: %s %s\n' "$type" "$name"
       if [ "$eligible" = true ]; then
         if ! TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id"; then
-          retry=true
           if [ "$orphan" = true ] && [ "$(cp_remaining)" -gt 0 ]; then
             if [[ "${TIER_B_DELETE_LAST_CODE,,}" =~ ^(conflict|resourceinuse|operationinprogress|anotheroperationinprogress)$ ]] &&
               tier_b_orphan_lower_rank_remains "$type" "$id" "$resources"; then
@@ -133,16 +143,16 @@ tier_b_cleanup_gate() {
             fi
           fi
         fi
-      else
-        retry=true
       fi
     done <<<"$blockers"
     [ "$orphan_failed" = false ] || return 1
     remaining="$(cp_remaining)"
     (( remaining > 0 )) || return 2
-    if [ "$retry" = true ]; then
-      if (( remaining < 15 )); then cp_sleep "$remaining"; else cp_sleep 15; fi
-    fi
+    (( SECONDS - changed < stall )) || continue
+    delay="$interval"
+    (( delay <= remaining )) || delay="$remaining"
+    (( delay <= stall - (SECONDS - changed) )) || delay=$((stall - (SECONDS - changed)))
+    cp_sleep "$delay" || return $?
   done
 }
 
@@ -160,7 +170,7 @@ tier_b_gate_or_finish() {
   else
     echo "Tier B cleanup is incomplete."
   fi
-  return 1
+  return "$status"
 }
 
 main() {
@@ -188,7 +198,7 @@ main() {
   export TIER_B_DELETE_ERROR_DETAIL
   tier_b_read_localbox_principals || return 1
   tier_b_remove_localbox_roles || {
-    echo "LocalBox role cleanup is incomplete."
+    printf 'LocalBox role cleanup is incomplete. Run ./deploy.sh tier-b-down %s again.\n' "$run"
     return 1
   }
   stack_state="$(cp_stack_state "$TIER_B_STACK" "$RG_SITE")" || return 1

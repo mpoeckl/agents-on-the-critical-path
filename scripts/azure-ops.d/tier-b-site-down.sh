@@ -80,6 +80,7 @@ tier_b_site_remove_leftovers() {
       microsoft.azurearcdata/sqlserverinstances|microsoft.azurestackhci/galleryimages) continue ;;
     esac
     if [ "${type,,}" = "microsoft.azurestackhci/virtualmachineinstances" ]; then
+      # VM instances require the Azure Local VM delete command even when their parents exist.
       TIER_B_ORPHAN=true tier_b_remove_resource "$type" "$name" "$id" || return 1
     else
       TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id" || return 1
