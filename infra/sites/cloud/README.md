@@ -349,9 +349,12 @@ configurations and with them the workloads before phase two applies the new
 release.
 
 `./deploy.sh cancel-check <version>` proves the cancellation cleanup required by
-section 15.7. Within a 75-minute deadline it starts a new deployment, waits up
-to 20 minutes for a deploying site stack and a run-tagged resource, then kills
-the entire child process group with `SIGKILL`, without running its exit trap.
+section 15.7. It starts a new deployment and waits for a deploying site stack
+and a run-tagged resource, then kills the entire child process group with
+`SIGKILL`, without running its exit trap. Use
+`./deploy.sh cancel-check <version> after-arc` to interrupt after Arc connects
+and the cluster configuration deployment starts. The wait tracks progress;
+`CP_MAX_MINUTES` optionally sets a caller deadline.
 The deployment log is temporary and is not printed. The command reports the
 deployment duration, sweeps only that run regardless of age or state, waits
 for Resource Manager to finish deploying before removal, and verifies that

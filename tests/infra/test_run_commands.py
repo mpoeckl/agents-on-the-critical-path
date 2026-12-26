@@ -80,12 +80,14 @@ elif a[:3] == ["stack", "group", "show"]:
     if "--query" not in a:
         output({"properties": {"provisioningState": "succeeded" if
                (s / "sweeping").exists() else "deploying" if (s / "ready").exists()
-               else "not-found", "resources": []}})
+               else "not-found", "deploymentId": "/deployments/site-deployment", "resources": []}})
         raise SystemExit(0)
     q = a[a.index("--query") + 1]
     if q == "provisioningState":
         print("succeeded" if (s / "sweeping").exists() else
               "deploying" if (s / "ready").exists() else "not-found")
+    elif q == "deploymentId":
+        print("/deployments/site-deployment")
     elif q == "outputs.identityMode.value":
         output("workload-identity")
     elif q == "outputs.clusterName.value":
@@ -97,7 +99,24 @@ elif a[:3] == ["stack", "group", "show"]:
 elif a[:3] == ["stack", "group", "delete"]:
     (s / "removed").touch()
 elif a[:2] == ["connectedk8s", "list"]:
+    output([{"id": "/clusters/arc-cp-" + run, "name": "arc-cp-" + run,
+             "tags": {"run": run}, "provisioningState": "Succeeded"}]
+           if os.environ.get("AFTER_ARC") == "1" and (s / "ready").exists()
+           and not (s / "cluster-deleted").exists() else [])
+elif a[:2] == ["connectedk8s", "show"]:
+    calls = [json.loads(line) for line in (s / "calls").read_text().splitlines()]
+    count = sum(call[:2] == ["connectedk8s", "show"] for call in calls)
+    print("Disconnected" if os.environ.get("AFTER_ARC") == "1" and count == 1 else "Connected")
+elif a[:3] == ["deployment", "group", "show"]:
+    calls = [json.loads(line) for line in (s / "calls").read_text().splitlines()]
+    count = sum(call[:3] == ["deployment", "group", "show"] for call in calls)
+    print("false" if os.environ.get("AFTER_ARC") == "1" and count == 1 else "true")
+elif a[:4] == ["deployment", "operation", "group", "list"]:
+    output([{"properties": {"provisioningState": "Running"}}])
+elif a[:3] in (["k8s-configuration", "flux", "list"], ["k8s-extension", "list", "--cluster-name"]):
     output([])
+elif a[:3] == ["resource", "delete", "--ids"] and "/clusters/" in a[3]:
+    (s / "cluster-deleted").touch()
 elif a[:2] == ["identity", "list"]:
     output([])
 elif a[:2] == ["role", "assignment"] and a[2:3] == ["list"]:
@@ -109,7 +128,9 @@ elif a[:2] == ["resource", "list"]:
            if (s / "ready").exists() and
            (not (s / "removed").exists() or os.environ.get("LEFTOVER") == "1") else [])
 elif a[:2] == ["extension", "show"]:
-    print("1.11.6" if a[a.index("--name") + 1] == "connectedk8s" else "2.3.0")
+    versions = {"connectedk8s": "1.11.6", "k8s-configuration": "2.3.0",
+                "k8s-extension": "1.9.5"}
+    print(versions[a[a.index("--name") + 1]])
 """
     )
     az.chmod(0o755)
@@ -125,8 +146,8 @@ elif a[:2] == ["extension", "show"]:
     }, state
 
 
-def run(name: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    args = ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42"]
+def run(name: str, env: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
+    args = ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42", *arguments]
     with process_group(
         args, env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     ) as process:
@@ -160,6 +181,26 @@ def test_cancel_check_kills_group_and_sweeps_only_its_run(
     assert "| deployment interrupted | passed |" in result.stdout
     assert f"| nothing left | {'failed' if leftover else 'passed'} |" in result.stdout
     assert "minutes before interruption" in result.stdout
+    assert_private(result)
+
+
+def test_cancel_check_after_arc_deletes_cluster_before_stack(
+    commands: tuple[dict[str, str], Path],
+) -> None:
+    env, state = commands
+    result = run("cancel-check", env | {"AFTER_ARC": "1"}, "after-arc")
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in (state / "calls").read_text().splitlines()]
+    assert sum(call[:3] == ["deployment", "group", "show"] for call in calls) >= 2
+    assert sum(call[:2] == ["connectedk8s", "show"] for call in calls) >= 2
+    cluster = next(
+        i
+        for i, call in enumerate(calls)
+        if call[:3] == ["resource", "delete", "--ids"] and "/clusters/" in call[3]
+    )
+    stack = next(i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"])
+    assert cluster < stack
+    assert "| nothing left | passed |" in result.stdout
     assert_private(result)
 
 

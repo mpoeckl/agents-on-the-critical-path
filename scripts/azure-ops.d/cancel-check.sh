@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./deploy.sh cancel-check <version>
+# Usage: ./deploy.sh cancel-check <version> [after-arc]
 # Proves cleanup of an interrupted Tier A deployment (section 15.7).
 set -euo pipefail
 command_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,7 +13,7 @@ az() {
 }
 
 deployment_started_probe() {
-  local state resources count
+  local state resources count deployment_id configure connectivity status=0
   if ! kill -0 "$child" 2>/dev/null; then
     echo "ERROR: deployment child exited before resources were ready." >&2
     return 2
@@ -21,7 +21,36 @@ deployment_started_probe() {
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return $?
   resources="$(site_tagged_resources)" || return $?
   count="$(grep -c . <<<"$resources" || true)"
-  if [ "$state" = deploying ] && [ -n "$resources" ]; then
+  if [ "$state" = deploying ] && [ -n "$resources" ] && [ "$cancel_mode" = after-arc ]; then
+    cp_stack_settle_probe "$SITE_STACK" "$RG_SITE" || status=$?
+    [ "$status" -le 1 ] || return "$status"
+    if ! deployment_id="$(az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
+      --query deploymentId -o tsv --only-show-errors 2>&1)"; then
+      cp_is_not_found "$deployment_id" && return 1
+      printf '%s\n' "$deployment_id" >&2
+      return 2
+    fi
+    if [ -n "$deployment_id" ] && [ "$deployment_id" != None ]; then
+      if ! configure="$(az deployment group show --resource-group "$RG_SITE" \
+        --name "${deployment_id##*/}" --query properties.parameters.configureCluster.value \
+        -o tsv --only-show-errors 2>&1)"; then
+        cp_is_not_found "$configure" && return 1
+        printf '%s\n' "$configure" >&2
+        return 2
+      fi
+      if ! connectivity="$(az connectedk8s show --name "$(site_cluster_name)" \
+        --resource-group "$RG_SITE" --query connectivityStatus -o tsv --only-show-errors 2>&1)"; then
+        cp_is_not_found "$connectivity" && return 1
+        printf '%s\n' "$connectivity" >&2
+        return 2
+      fi
+      if [ "$configure" = true ] && [ "$connectivity" = Connected ]; then
+        started=passed
+        printf 'Arc connected and cluster configuration started with %s tagged resources\n' "$count"
+        return 0
+      fi
+    fi
+  elif [ "$state" = deploying ] && [ -n "$resources" ]; then
     started=passed
     printf 'deployment started with %s tagged resources\n' "$count"
     return 0
@@ -84,10 +113,12 @@ finish() {
 }
 
 main() {
-  [ "$#" -eq 1 ] || {
-    echo "Usage: ./deploy.sh cancel-check <version>"
+  [ "$#" -ge 1 ] && [ "$#" -le 2 ] &&
+    [[ "${2:-before-arc}" = before-arc || "${2:-before-arc}" = after-arc ]] || {
+    echo "Usage: ./deploy.sh cancel-check <version> [after-arc]"
     return 1
   }
+  cancel_mode="${2:-before-arc}"
   cp_release_version_check "$1" || return $?
   cp_init || return 1
   cp_deadline 75
