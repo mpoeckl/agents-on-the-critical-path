@@ -105,8 +105,12 @@ policy_assignment_leases() {
       echo "A policy assignment lease could not be validated; skipping the check."
       return 1
     }
-    [ "$status" = unattributed ] && continue
     name="$(jq -r '.name // ""' <<<"$item")"
+    if [ "$status" = unattributed ]; then
+      [[ "$name" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || name=unknown
+      printf 'Unattributed policy assignment %s: review manually.\n' "$name"
+      continue
+    fi
     lease_run="$(jq -r '.properties.metadata["cp-run"] // ""' <<<"$item")"
     if [ "$status" = invalid ]; then
       printf 'Policy assignment for run %s has an invalid lease; skipping.\n' \

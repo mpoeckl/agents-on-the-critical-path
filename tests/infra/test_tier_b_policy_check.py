@@ -275,6 +275,7 @@ else:
         "lease-regex-run",
         "lease-pagination-invalid",
         "lease-foreign",
+        "lease-unlabelled",
     ):
         lease_until = (
             "invalid"
@@ -294,14 +295,18 @@ else:
             "/subscriptions/11111111-2222-4333-8444-555555555555/resourceGroups/rg-test"
             "/providers/Microsoft.Kubernetes/connectedClusters/aks-tb1a2b3c"
         )
-        if mode == "lease-foreign":
+        if mode in ("lease-foreign", "lease-unlabelled"):
             stale = [
                 {
                     "id": scope
                     + "/providers/Microsoft.Authorization/policyAssignments/foreign-policy",
                     "name": "foreign-policy",
                     "properties": {
-                        "metadata": {"cp-run": "r9a8b7c", "cp-lease-until": lease_until}
+                        "metadata": (
+                            {"cp-run": "r9a8b7c", "cp-lease-until": lease_until}
+                            if mode == "lease-foreign"
+                            else {}
+                        )
                     },
                 }
             ]
@@ -583,8 +588,9 @@ def test_policy_check_expiry_uses_configured_maximum(tmp_path: Path) -> None:
     assert started + 20 * 60 + 30 * 60 <= expiry <= started + 20 * 60 + 30 * 60 + 2
 
 
-def test_policy_check_does_not_claim_a_foreign_cp_run_assignment(tmp_path: Path) -> None:
-    env = _environment(tmp_path, "lease-foreign")
+@pytest.mark.parametrize("mode", ["lease-foreign", "lease-unlabelled"])
+def test_policy_check_does_not_claim_a_foreign_cp_run_assignment(tmp_path: Path, mode: str) -> None:
+    env = _environment(tmp_path, mode)
     result = subprocess.run(
         ["bash", str(COMMAND), RUN],
         env=env,
@@ -594,6 +600,7 @@ def test_policy_check_does_not_claim_a_foreign_cp_run_assignment(tmp_path: Path)
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "Unattributed policy assignment foreign-policy: review manually." in result.stdout
     stale = json.loads(Path(env["STALE_ASSIGNMENTS"]).read_text())
     assert len(stale) == 1 and stale[0]["name"] == "foreign-policy"
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]

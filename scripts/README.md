@@ -106,6 +106,8 @@ their site resources.
 `./deploy.sh down [--all [--purge]]` removes deployed runs; `--all` also removes
 the platform and cloud zone, and `--purge` explicitly purges soft-deleted resources.
 Two operators must not run mutating commands against the same resource group.
+Tier B policy checks support one operator per resource group, serialised by the
+local deployment lock. This lock does not coordinate operators on different machines.
 
 | Command | Purpose | Changes Azure | Deadline (minutes) |
 | --- | --- | --- | --- |
