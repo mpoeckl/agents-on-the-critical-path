@@ -840,6 +840,7 @@ bash() {
   [ ! -f "$TEST_DIR/count" ] || n="$(cat "$TEST_DIR/count")"
   printf '%s' "$((n + 1))" > "$TEST_DIR/count"
   [ -f "$TEST_DIR/$n" ] || n=$((TEST_COUNT - 1))
+  [ "$(cat "$TEST_DIR/$n")" != "__ERROR__" ] || return 1
   cat "$TEST_DIR/$n"
 }
 cp_sleep() { SECONDS=$((SECONDS + 1)); }
@@ -881,6 +882,18 @@ def test_tier_b_status_wait_tracks_new_step_headers(tmp_path: Path) -> None:
     result = _host_wait(tmp_path, snapshots)
     assert result.returncode == 0, result.stdout + result.stderr
     assert int((tmp_path / "count").read_text()) == 8
+
+
+def test_tier_b_status_wait_retries_failed_snapshot_read(tmp_path: Path) -> None:
+    snapshots = [
+        "[Build cluster - Step 1/11]\ndeploying\n",
+        "__ERROR__",
+        "[Build cluster - Step 2/11]\ndeploying\n",
+        "deployed\n",
+    ]
+    result = _host_wait(tmp_path, snapshots)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert int((tmp_path / "count").read_text()) == 4
 
 
 @pytest.mark.parametrize(

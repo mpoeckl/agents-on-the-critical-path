@@ -532,7 +532,8 @@ tier_b_status_snapshot() {
 
 tier_b_status_probe() {
   local run="$1" summary fingerprint
-  TIER_B_STATUS_LATEST="$(bash "${BASH_SOURCE[0]}" "$run")" || return 3
+  TIER_B_STATUS_LATEST=""
+  TIER_B_STATUS_LATEST="$(bash "${BASH_SOURCE[0]}" "$run")" || return 1
   summary="$(tail -n 1 <<<"$TIER_B_STATUS_LATEST")"
   case "$summary" in
     deployed) return 0 ;;
