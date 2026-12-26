@@ -732,6 +732,13 @@ case "$1 $2 $3" in
   "stack group delete") exit 0 ;;
   group\\ list\\ *) printf '%s\\n' "${AZ_GROUPS:-[]}" ;;
   "connectedk8s list") printf '%s\\n' "${AZ_CLUSTERS:-[]}" ;;
+  "role assignment list")
+    if [ -n "${AZ_ROLE_ERROR:-}" ]; then
+      printf '%s\\n' "$AZ_ROLE_ERROR" >&2
+      exit 1
+    fi
+    printf '%s\\n' "${AZ_ROLE_ASSIGNMENTS:-[]}"
+    ;;
   "vm list -d")
     variable="AZ_VMS_${resource_group//-/_}"
     printf '%s\\n' "${!variable:-${AZ_VMS:-[]}}"
@@ -924,6 +931,82 @@ def test_status_lists_a_shared_group_once_and_skips_endpoint_interfaces(
     assert result.stdout.count("| leftover | Example/leftover |") == 1
     assert "networkInterfaces" not in result.stdout
     assert "\n\n## Site runs\n" in result.stdout
+
+
+def test_status_reports_unlabelled_unknown_assignments_without_labelled_or_other_groups(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["SITE_RESOURCE_GROUP"] = "rg-site"
+    env["AZ_ROLE_ASSIGNMENTS"] = json.dumps(
+        [
+            {
+                "id": "/subscriptions/active-subscription/resourceGroups/rg-site/providers/"
+                "Microsoft.KeyVault/vaults/kv/providers/Microsoft.Authorization/"
+                "roleAssignments/unknown",
+                "scope": "/subscriptions/active-subscription/resourceGroups/RG-SITE/"
+                "providers/Microsoft.KeyVault/vaults/kv/secrets/secret",
+                "principalType": "unknown",
+            },
+            {
+                "id": "/subscriptions/active-subscription/resourceGroups/rg-other/providers/"
+                "Microsoft.Authorization/roleAssignments/outside",
+                "scope": "/subscriptions/active-subscription/resourceGroups/rg-other",
+                "principalType": "Unknown",
+            },
+            {
+                "id": "/subscriptions/active-subscription/resourceGroups/rg-site/providers/"
+                "Microsoft.Authorization/roleAssignments/labelled",
+                "scope": "/subscriptions/active-subscription/resourceGroups/rg-site",
+                "principalType": "Unknown",
+                "description": "cp-run=r1a2b3c/role",
+            },
+        ]
+    )
+    result = run_azure("status", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "## Unlabelled Unknown role assignments (informational)" in result.stdout
+    assert (
+        "| /subscriptions/active-subscription/resourceGroups/rg-site/providers/"
+        "Microsoft.KeyVault/vaults/kv/providers/Microsoft.Authorization/"
+        "roleAssignments/unknown | /subscriptions/active-subscription/resourceGroups/RG-SITE/"
+        "providers/Microsoft.KeyVault/vaults/kv/secrets/secret | unknown | "
+        "review and remove manually |"
+    ) in result.stdout
+    assert "possible deleted identity, not proof" in result.stdout
+    assert "roleAssignments/outside" not in result.stdout
+    assert "roleAssignments/labelled" not in result.stdout
+    assert "## Connected clusters" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("role_assignments", "role_error"),
+    [
+        (
+            '[{"id":"/invalid","scope":"/subscriptions/active-subscription/resourceGroups/rg-test",'
+            '"principalType":"Unknown"}]',
+            "",
+        ),
+        ("[]", "ERROR: role assignment list unavailable"),
+    ],
+)
+def test_status_role_assignment_report_failures_are_informational(
+    fake_az: tuple[dict[str, str], Path], role_assignments: str, role_error: str
+) -> None:
+    env, _ = fake_az
+    env["AZ_ROLE_ASSIGNMENTS"] = role_assignments
+    env["AZ_ROLE_ERROR"] = role_error
+    result = run_azure("status", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "## Unlabelled Unknown role assignments (informational)" in result.stdout
+    assert "## Connected clusters" in result.stdout
+    assert "## Soft-deleted resources" in result.stdout
+    expected_message = (
+        "Informational: could not list role assignments"
+        if role_error
+        else "Informational: malformed role-assignment data"
+    )
+    assert expected_message in result.stdout + result.stderr
 
 
 def test_status_reads_stack_lists_larger_than_one_argument(

@@ -174,6 +174,62 @@ site_tagged_resources
     assert not any(line.startswith("rest --method delete") for line in lines)
 
 
+def test_unlabelled_unknown_role_report_is_scoped_and_accepts_nested_scopes() -> None:
+    result = run_shell(
+        r"""
+source "$1"
+RG_SITE=rg-site
+site_unlabelled_unknown_role_assignments "$ASSIGNMENTS" \
+  /subscriptions/sub/resourceGroups/rg-site
+""",
+        {
+            "ASSIGNMENTS": (
+                '[{"id":"/subscriptions/sub/resourceGroups/rg-site/providers/'
+                "Microsoft.KeyVault/vaults/kv/providers/Microsoft.Authorization/"
+                'roleAssignments/unknown","scope":"/subscriptions/sub/resourceGroups/'
+                'RG-SITE/providers/Microsoft.KeyVault/vaults/kv/secrets/secret",'
+                '"principalType":"Unknown"},'
+                '{"id":"/subscriptions/sub/resourceGroups/rg-other/providers/'
+                'Microsoft.Authorization/roleAssignments/outside","scope":'
+                '"/subscriptions/sub/resourceGroups/rg-other","principalType":"Unknown"},'
+                '{"id":"/subscriptions/sub/resourceGroups/rg-site/providers/'
+                'Microsoft.Authorization/roleAssignments/labelled","scope":'
+                '"/subscriptions/sub/resourceGroups/rg-site","principalType":"Unknown",'
+                '"description":"cp-run=r1a2b3c/role"},'
+                '{"id":"/subscriptions/sub/resourceGroups/rg-site/providers/'
+                'Microsoft.Authorization/roleAssignments/known","scope":'
+                '"/subscriptions/sub/resourceGroups/rg-site","principalType":"ServicePrincipal"}]'
+            )
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines() == [
+        "/subscriptions/sub/resourceGroups/rg-site/providers/Microsoft.KeyVault/"
+        "vaults/kv/providers/Microsoft.Authorization/roleAssignments/unknown\t"
+        "/subscriptions/sub/resourceGroups/RG-SITE/providers/Microsoft.KeyVault/"
+        "vaults/kv/secrets/secret\tUnknown\treview and remove manually"
+    ]
+
+
+def test_unlabelled_unknown_role_report_rejects_malformed_candidate() -> None:
+    result = run_shell(
+        r"""
+source "$1"
+site_unlabelled_unknown_role_assignments "$ASSIGNMENTS" \
+  /subscriptions/sub/resourceGroups/rg-site
+""",
+        {
+            "ASSIGNMENTS": (
+                '[{"id":"/invalid","scope":"/subscriptions/sub/resourceGroups/rg-site",'
+                '"principalType":"Unknown"}]'
+            )
+        },
+    )
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "Could not validate unlabelled Unknown role assignments." in result.stderr
+
+
 @pytest.mark.parametrize("vault_group", ["rg-site", "rg-other", "discovery-failed"])
 def test_site_run_cleanup_removes_assignments_before_stack_and_secrets_after(
     tmp_path: Path,
@@ -228,7 +284,13 @@ az() {
           "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","tags":{"run":"r1a2b3c"}}]'
       fi ;;
     "role assignment list")
-      if [ -f "$STATE_DIR/stack-deleted" ]; then echo '[]'; else
+      if [ -f "$STATE_DIR/stack-deleted" ]; then
+        unowned_id=/subscriptions/sub/resourceGroups/rg-site/providers/
+        unowned_id+=Microsoft.Authorization/roleAssignments/unowned-unknown
+        echo '[{"id":"'"$unowned_id"'",
+          "scope":"/subscriptions/sub/resourceGroups/rg-site",
+          "principalType":"Unknown"}]'
+      else
         echo '[{"id":"/assignments/run","scope":"/subscriptions/sub/resourcegroups/rg-site",
           "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
           {"id":"/assignments/other-group","scope":"/subscriptions/sub/resourceGroups/rg-other",
@@ -277,6 +339,11 @@ site_remove_run
         i for i, line in enumerate(commands) if line.startswith("rest --method delete")
     ]
     assert len(role_deletes) == 2 and max(role_deletes) < stack < disk
+    assert "unowned-unknown" in result.stderr
+    assert "possible deleted identity; review and remove manually" in result.stderr
+    assert not any(
+        "role assignment delete --ids" in line and "unowned-unknown" in line for line in commands
+    )
     assert not any(
         "role assignment delete --ids /assignments/unrelated" in line for line in commands
     )

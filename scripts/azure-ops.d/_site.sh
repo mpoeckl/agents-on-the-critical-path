@@ -1014,6 +1014,46 @@ site_remove_cluster() {
   [ "$failed" -eq 0 ]
 }
 
+site_unlabelled_unknown_role_assignments() {
+  local assignments="$1" scope_root="$2"
+  jq -e --arg root "$scope_root" '
+    def safe_text:
+      type == "string" and length > 0 and
+      (contains("\t") | not) and (contains("\n") | not) and (contains("\r") | not);
+    def in_group($root):
+      ascii_downcase as $scope |
+      ($root | ascii_downcase) as $group |
+      ($scope == $group or ($scope | startswith($group + "/")));
+    def assignment_id_in_group($root):
+      ascii_downcase as $id |
+      ($root | ascii_downcase) as $group |
+      ($id | startswith($group + "/")) and
+      ($id | split("/providers/microsoft.authorization/roleassignments/") as $parts |
+        ($parts | length) == 2 and
+        ($parts[1] | length) > 0 and
+        ($parts[1] | contains("/") | not));
+    type == "array" and all(.[]; type == "object") and
+    all(.[]; if ((.principalType // "") | ascii_downcase) == "unknown" and
+      ((.description // "") == "") then
+        ((.id | safe_text) and (.scope | safe_text) and
+          (if (.scope | in_group($root)) then
+            (.id | assignment_id_in_group($root))
+          else true end))
+      else true end)
+  ' <<<"$assignments" >/dev/null 2>&1 || {
+    echo "Could not validate unlabelled Unknown role assignments." >&2
+    return 1
+  }
+  jq -r --arg root "$scope_root" '
+    .[] | select(((.principalType // "") | ascii_downcase) == "unknown" and
+      ((.description // "") == "")) |
+    select((.scope | ascii_downcase) as $scope |
+      ($root | ascii_downcase) as $group |
+      ($scope == $group or ($scope | startswith($group + "/")))) |
+    [ .id, .scope, .principalType, "review and remove manually" ] | @tsv
+  ' <<<"$assignments"
+}
+
 site_tagged_resources() {
   local resources identities assignments id type name run_tag remote peerings principal_id scope_id
   local identity row
@@ -1095,6 +1135,19 @@ site_tagged_resources() {
     echo "Could not verify the run role assignment list." >&2
     return 1
   }
+  if [ "$SITE_PHASE" = "verify run cleanup" ]; then
+    local review_assignments="" review_scope
+    if review_assignments="$(site_unlabelled_unknown_role_assignments \
+        "$assignments" "$scope_id")"; then
+      while IFS=$'\t' read -r id review_scope _; do
+        [ -n "$id" ] || continue
+        printf 'Informational: unlabelled role assignment %s at %s has principalType Unknown, a possible deleted identity; review and remove manually.\n' \
+          "$id" "$review_scope" >&2
+      done <<<"$review_assignments"
+    else
+      echo "Informational: malformed unlabelled Unknown role-assignment data; review manually." >&2
+    fi
+  fi
   jq -r --arg prefix "$scope_id" --arg run "$CP_RUN_ID" \
     --argjson principals "$(printf '%s\n' "${!principals[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')" '
     .[] | ((.principalId // "") | ascii_downcase) as $principal |
