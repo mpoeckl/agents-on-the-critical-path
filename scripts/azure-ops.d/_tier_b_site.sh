@@ -1823,7 +1823,7 @@ tier_b_site_has_transient_failures() {
 tier_b_site_apply_stack() {
   local version="$1" root="$2" parameters="$3" remaining attempt retry_attempt status extension_state
   TIER_B_SITE_FAILED_STEP="apply the Tier B site stack"
-  # SQL extension conflicts may outlast the shared retry budget while provisioning is active.
+  # Allow two extra SQL extension conflict retries while provisioning is active.
   attempt=0
   while true; do
     attempt=$((attempt + 1))
@@ -1874,6 +1874,10 @@ tier_b_site_apply_stack() {
         return 0
       fi
       if tier_b_site_has_transient_failures; then
+        if (( attempt >= 6 )); then
+          echo "Tier B site stack deployment did not succeed."
+          return 1
+        fi
         retry_attempt="$attempt"
         if [ "$attempt" -ge 4 ]; then
           extension_state=""

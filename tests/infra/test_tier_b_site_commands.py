@@ -4996,6 +4996,35 @@ exit "$status"
     assert f"applies={expected_applies}" in result.stdout
 
 
+def test_site_stack_stops_after_bounded_sql_extension_conflicts() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+unset SECONDS; SECONDS=0
+CP_RUN_ID=r1a2b3c; CP_DEADLINE=10000; TIER_B_SITE_STACK=site; RG_SITE=rg
+attempts=0
+cp_sleep() { SECONDS=$((SECONDS + 1)); }
+tier_b_site_sql_extension_state() {
+  if (( SECONDS % 2 == 0 )); then echo Creating; else echo Succeeded; fi
+}
+cp_stack_up() { attempts=$((attempts + 1)); SECONDS=$((SECONDS + 1)); }
+tier_b_site_wait_progress() { return 0; }
+tier_b_site_stack_succeeded() { return 1; }
+tier_b_site_has_transient_failures() { TIER_B_SITE_TRANSIENT_CODES=HCRP409; }
+cp_az_retry_delay() { return 0; }
+status=0
+tier_b_site_apply_stack abcdef0-1 . params || status=$?
+echo "applies=$attempts"
+exit "$status"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "applies=6" in result.stdout
+    assert "attempt 5." in result.stderr
+    assert result.stdout.count("Tier B site stack deployment did not succeed.") == 1
+
+
 def test_site_sql_extension_wait_preserves_interruption() -> None:
     command = """
 source scripts/azure-ops.d/_tier_b_site.sh
