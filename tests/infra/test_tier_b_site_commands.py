@@ -4264,6 +4264,8 @@ elif args[:2] == ["resource", "show"]:
 elif args[:2] == ["resource", "delete"]:
     state["exists"] = False
     save()
+elif args[:2] == ["resource", "list"]:
+    print(json.dumps([]))
 elif args[:2] == ["disk", "show"]:
     print("{}")
 elif args[:2] == ["disk", "grant-access"]:
@@ -4338,6 +4340,46 @@ else:
         if mode == "retry":
             assert any(call[:2] == ["resource", "delete"] for call in calls)
         assert any(call[:2] == ["disk", "delete"] for call in calls) == (expected == 0)
+
+
+def test_sql_image_reimport_waits_for_deletion(tmp_path: Path) -> None:
+    count = tmp_path / "count"
+    command = f"""
+source scripts/azure-ops.d/_tier_b_site.sh
+CP_RUN_ID={RUN}; RG_SITE=rg; CP_LOCATION=westeurope
+CP_DEADLINE=$((SECONDS + 60)); TIER_B_SITE_TEMP_DIR={shlex.quote(str(tmp_path))}
+az() {{
+  case "$1 $2" in
+    'account show') echo sub ;;
+    'resource show') echo '{{}}' ;;
+    'resource delete') echo delete ;;
+    'disk show') echo '{{}}' ;;
+    'disk grant-access') echo https://example.invalid/image ;;
+    'rest --method')
+      cat {shlex.quote(str(count))} > {shlex.quote(str(tmp_path / "put-count"))}
+      return 1 ;;
+    *) return 1 ;;
+  esac
+}}
+tier_b_site_image_state() {{ echo Failed; }}
+tier_b_site_image_progress() {{ :; }}
+tier_b_resource_absent_id() {{
+  n=0; [ ! -f {shlex.quote(str(count))} ] || n="$(cat {shlex.quote(str(count))})"
+  n=$((n + 1)); echo "$n" > {shlex.quote(str(count))}
+  echo "poll $n" >&2
+  (( n >= 3 ))
+}}
+cp_sleep() {{ :; }}
+tier_b_site_create_sql_image westeurope location
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 1
+    assert count.read_text().strip() == "3"
+    assert (tmp_path / "put-count").read_text().strip() == "3"
+    assert "poll 3" in result.stderr
+    assert "SQL gallery image import could not be started." in result.stdout
 
 
 @pytest.mark.parametrize(

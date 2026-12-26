@@ -354,7 +354,7 @@ main() {
       tier_b_site_continue "$CP_RUN_ID" "$2"
       return 0
     fi
-    return 1
+    return "$state"
   fi
   sql_image_id="$(az resource show --ids \
     "/subscriptions/${subscription}/resourceGroups/${RG_SITE}/providers/Microsoft.AzureStackHCI/galleryImages/${TIER_B_SITE_IMAGE}" \

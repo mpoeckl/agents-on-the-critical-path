@@ -2035,6 +2035,30 @@ tier_b_site_prepare_acr_token() {
   fi
 }
 
+tier_b_site_wait_image_deletion() {
+  local image_id="$1" started="$SECONDS" remaining delay status
+  local stall="${CP_IMAGE_STALL_SECONDS:-1800}" interval="${CP_WAIT_INTERVAL:-15}"
+  [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[0-9]+$ ]] || return 1
+  while true; do
+    tier_b_resource_absent_id "$image_id" && return 0
+    remaining="$(cp_remaining)"
+    (( remaining > 1 )) || return 2
+    if (( SECONDS - started >= stall )); then
+      echo "SQL gallery image deletion stalled; the earlier image is still present." >&2
+      return 4
+    fi
+    delay=$interval
+    (( delay <= remaining )) || delay=$remaining
+    (( delay <= stall - (SECONDS - started) )) || delay=$((stall - (SECONDS - started)))
+    status=0
+    cp_sleep "$delay" || status=$?
+    if (( status != 0 )); then
+      [ "$status" -ne 75 ] || return 2
+      return "$status"
+    fi
+  done
+}
+
 tier_b_site_create_sql_image() {
   local region="$1" custom_location="$2" disk_name disk_exists sas_file body_file
   local subscription image_id image_state remaining
@@ -2061,6 +2085,10 @@ tier_b_site_create_sql_image() {
         echo "The earlier SQL gallery image import did not succeed; the image is imported again."
         az resource delete --ids "$image_id" --api-version 2024-01-01 \
           --only-show-errors --output none >/dev/null || return 1
+        tier_b_site_wait_image_deletion "$image_id" || return $?
+        ;;
+      deleting)
+        tier_b_site_wait_image_deletion "$image_id" || return $?
         ;;
       *)
         printf 'SQL gallery image state is unavailable (%s).\n' \
