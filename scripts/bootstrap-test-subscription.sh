@@ -9,7 +9,7 @@
 #
 # Setup registers the deployment providers, creates the resource group with project,
 # purpose and Azure Local and Kubernetes runtime service principal object ID tags,
-# and creates a user-assigned managed identity. It trusts two GitHub Actions
+# and optionally creates a user-assigned managed identity. It trusts two GitHub Actions
 # federated credentials for main only: one subject uses names, the other immutable
 # owner and repository IDs, because GitHub can issue either form. It assigns
 # Contributor and Role Based Access Control Administrator on the group, with a
@@ -28,7 +28,7 @@
 # resources and purge commands without purging them.
 # Every mode reports capabilities; the table never requests quota.
 #
-#   bash scripts/bootstrap-test-subscription.sh --subscription <id>
+#   bash scripts/bootstrap-test-subscription.sh --subscription <id> --github-federation --repo <owner/repo>
 #   bash scripts/bootstrap-test-subscription.sh --subscription <id> --no-federation
 #   bash scripts/bootstrap-test-subscription.sh --subscription <id> --check
 #   bash scripts/bootstrap-test-subscription.sh --subscription <id> --remove --yes
@@ -46,20 +46,23 @@ SUBSCRIPTION=""
 LOCATION="swedencentral"
 RESOURCE_GROUP="rg-critical-path-test"
 IDENTITY="id-critical-path-github"
-REPO="mpoeckl/agents-on-the-critical-path"
+REPO=""
 WEBHOOK_URL=""
 WEBHOOK_SECRET=""
 MODE=setup
 YES=0
 FORCE=0
 SKIP_GITHUB=0
-NO_FEDERATION=0
+NO_FEDERATION=1
+FEDERATION_REQUESTED=0
+NO_FEDERATION_REQUESTED=0
+CONFIRM_SUBJECTS=0
 AZURE_LOCAL_APP_ID="1412d89f-b8a8-4111-b4fd-e82905cbd85d"
 KUBERNETES_RUNTIME_APP_ID="087fca6e-4606-4d41-b3f6-5ebdf75b8b4c"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-  echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--repo <owner/repo>] [--webhook-url <url> --webhook-secret <secret>] [--skip-github | --no-federation] [--check | --remove [--yes] [--force]]"
+  echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--github-federation --repo <owner/repo> [--confirm-subjects] [--skip-github]] [--no-federation] [--webhook-url <url> --webhook-secret <secret>] [--check | --remove [--yes] [--force]]"
   echo "Default: set up the subscription. --check: inspect without changes. --remove: preview removal; add --yes to remove."
 }
 while [ "$#" -gt 0 ]; do
@@ -81,15 +84,25 @@ while [ "$#" -gt 0 ]; do
     --yes) YES=1; shift ;;
     --force) FORCE=1; shift ;;
     --skip-github) SKIP_GITHUB=1; shift ;;
-    --no-federation) NO_FEDERATION=1; SKIP_GITHUB=1; shift ;;
+    --github-federation) FEDERATION_REQUESTED=1; NO_FEDERATION=0; shift ;;
+    --no-federation) NO_FEDERATION_REQUESTED=1; NO_FEDERATION=1; shift ;;
+    --confirm-subjects) CONFIRM_SUBJECTS=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) usage >&2; exit 1 ;;
   esac
 done
 [ -n "$SUBSCRIPTION" ] || { echo "--subscription is required" >&2; exit 1; }
-if [ "$NO_FEDERATION" -eq 0 ]; then
-  [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Invalid repository." >&2; exit 1; }
+if [ "$FEDERATION_REQUESTED" -eq 1 ] && [ "$NO_FEDERATION_REQUESTED" -eq 1 ]; then
+  echo "--github-federation and --no-federation cannot be combined." >&2; exit 1
 fi
+if [ "$FEDERATION_REQUESTED" -eq 1 ]; then
+  [ "$MODE" != remove ] || { echo "--github-federation cannot be used with --remove." >&2; exit 1; }
+  [ -n "$REPO" ] || { echo "--repo is required with --github-federation." >&2; exit 1; }
+  [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Invalid repository." >&2; exit 1; }
+elif [ "$CONFIRM_SUBJECTS" -eq 1 ] || [ "$SKIP_GITHUB" -eq 1 ] || [ -n "$WEBHOOK_URL$WEBHOOK_SECRET" ]; then
+  echo "GitHub options require --github-federation." >&2; exit 1
+fi
+[ "$CONFIRM_SUBJECTS" -eq 0 ] || [ "$MODE" = setup ] || { echo "--confirm-subjects requires setup." >&2; exit 1; }
 if [ "$MODE" != remove ] && { [ "$YES" -eq 1 ] || [ "$FORCE" -eq 1 ]; }; then
   echo "--yes and --force require --remove." >&2; exit 1
 fi
@@ -188,8 +201,15 @@ preflight() {
 }
 
 get_repo_subjects() {
-  local repo_json repo_id owner_id
+  local repo_json repo_id owner_id configured_repo=""
+  if [ -n "${GITHUB_REPOSITORY:-}" ] && [ "${GITHUB_REPOSITORY,,}" != "${REPO,,}" ]; then
+    echo "The explicit repository differs from GITHUB_REPOSITORY; refusing federation." >&2; return 1
+  fi
   if github_available; then
+    configured_repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null) || configured_repo=""
+    if [ -n "$configured_repo" ] && [ "${configured_repo,,}" != "${REPO,,}" ]; then
+      echo "The explicit repository differs from the configured GitHub repository; refusing federation." >&2; return 1
+    fi
     repo_json=$(gh api "repos/$REPO") || repo_json=""
   else
     repo_json=$(curl --silent --show-error --fail "https://api.github.com/repos/${REPO}") || repo_json=""
@@ -231,6 +251,15 @@ credential_correct() {
     .issuer == $issuer and .subject == $subject and .audiences == [$audience]
     and (.claimsMatchingExpression // null) == null
   ' <<<"$credential" >/dev/null
+}
+credentials_trusted() {
+  jq -e --arg issuer "$ISSUER" --arg main "$SUBJECT_MAIN" --arg ids "$SUBJECT_IDS" --arg audience "$AUDIENCE" '
+    type == "array" and all(.[];
+      ((.name == "github-main" and .subject == $main) or
+       (.name == "github-main-ids" and .subject == $ids)) and
+      .issuer == $issuer and .audiences == [$audience] and
+      (.claimsMatchingExpression // null) == null)
+  ' <<<"$1" >/dev/null
 }
 role_correct() {
   local roles="$1" role="$2" scope="$3" condition="${4:-}"
@@ -396,7 +425,7 @@ wait_for_providers() {
 }
 
 inspect() {
-  local provider state group identity principal client tags expected actual roles cred name subject var value variables
+  local provider state group identity principal client tags expected actual roles cred name subject var value variables credentials identities
   GAPS=0
   if [ "$NO_FEDERATION" -eq 1 ]; then
     preflight || exit 2
@@ -422,6 +451,21 @@ inspect() {
   done
   if [ "$NO_FEDERATION" -eq 1 ]; then
     printf '| Federated deployment identity | not required |\n'
+    if jq -e '(.id // "") != ""' <<<"$group" >/dev/null 2>&1; then
+      identities=$(az identity list --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || identities=''
+      if ! jq -e 'type == "array"' <<<"$identities" >/dev/null 2>&1; then
+        report "Existing federation trust" unavailable
+      elif jq -e --arg name "$IDENTITY" 'any(.[]; .name == $name)' <<<"$identities" >/dev/null; then
+        credentials=$(az identity federated-credential list --identity-name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || credentials=''
+        if jq -e 'type == "array" and length == 0' <<<"$credentials" >/dev/null 2>&1; then
+          report "Existing federation trust" OK
+        else
+          report "Existing federation trust" present-or-unavailable
+        fi
+      else
+        report "Existing federation trust" OK
+      fi
+    fi
     capabilities
     if [ "$GAPS" -ne 0 ]; then exit 1; fi
     return
@@ -431,6 +475,9 @@ inspect() {
   client=$(jq -r '.clientId // ""' <<<"$identity")
   if [ -n "$principal" ] && [ -n "$client" ]; then report "Identity $IDENTITY" OK; else report "Identity $IDENTITY" missing; fi
   if get_repo_subjects; then
+    credentials=$(az identity federated-credential list --identity-name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || credentials=''
+    if credentials_trusted "$credentials"; then report "All federated credentials" OK
+    else report "All federated credentials" foreign-or-unavailable; fi
     for data in "github-main:$SUBJECT_MAIN" "github-main-ids:$SUBJECT_IDS"; do
       name=${data%%:*}; subject=${data#*:}
       cred=$(az identity federated-credential show --name "$name" --identity-name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || cred='{}'
@@ -473,6 +520,13 @@ setup() {
   preflight
   if [ "$NO_FEDERATION" -eq 0 ]; then
     get_repo_subjects
+    printf 'GitHub federation will trust these subjects:\n%s\n%s\n' "$SUBJECT_MAIN" "$SUBJECT_IDS"
+    if [ "$CONFIRM_SUBJECTS" -eq 0 ]; then
+      if [ ! -t 0 ]; then echo "Confirm the trusted subjects with --confirm-subjects." >&2; return 1; fi
+      printf 'Type yes to confirm these trusted subjects: '
+      read -r answer || return 1
+      [ "$answer" = yes ] || { echo "Trusted subjects not confirmed." >&2; return 1; }
+    fi
     role_condition
   fi
   echo "Registering resource providers"
@@ -519,7 +573,7 @@ setup() {
   client=$(az identity show --name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" --query clientId -o tsv)
   [ -n "$principal" ] && [ -n "$client" ] || return 1
   credentials=$(az identity federated-credential list --identity-name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json)
-  jq -e 'type == "array"' <<<"$credentials" >/dev/null
+  credentials_trusted "$credentials" || { echo "Unexpected or incorrect federated credentials exist; correct them before retrying." >&2; return 1; }
   for data in "github-main:$SUBJECT_MAIN" "github-main-ids:$SUBJECT_IDS"; do
     name=${data%%:*}; subject=${data#*:}
     if jq -e --arg name "$name" 'any(.[]; .name == $name)' <<<"$credentials" >/dev/null; then

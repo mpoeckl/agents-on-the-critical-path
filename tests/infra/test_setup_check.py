@@ -80,7 +80,7 @@ def test_setup_check_reports_sanitised_tables(
         "--location",
         "swedencentral",
         "--check",
-        "--skip-github",
+        "--no-federation",
     ]
     assert not Path(env["GH_LOG"]).exists()
 

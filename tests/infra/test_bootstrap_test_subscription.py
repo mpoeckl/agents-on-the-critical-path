@@ -21,6 +21,11 @@ REPO = "example/test-repository"
 
 
 def _run(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    federation = []
+    if "--no-federation" not in args and "--remove" not in args:
+        federation = ["--github-federation"]
+        if "--check" not in args:
+            federation.append("--confirm-subjects")
     return subprocess.run(
         [
             "bash",
@@ -31,6 +36,7 @@ def _run(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
             RESOURCE_GROUP,
             "--repo",
             REPO,
+            *federation,
             *args,
         ],
         capture_output=True,
@@ -121,7 +127,7 @@ def test_setup_reports_provider_query_timeout(tmp_path: Path) -> None:
         [
             "bash",
             "-c",
-            "set -euo pipefail\nSUBSCRIPTION=test-subscription\nNO_FEDERATION=0\n"
+            "set -euo pipefail\nSUBSCRIPTION=test-subscription\nNO_FEDERATION=1\n"
             + source
             + "\npreflight() { :; }\nget_repo_subjects() { :; }\n"
             + "role_condition() { :; }\nproviders=(Example)\nsetup\n",
@@ -211,6 +217,7 @@ def environment(tmp_path: Path) -> dict[str, str]:
         "FAKE_STATE": str(state),
         "FAKE_LOG": str(tmp_path / "calls.jsonl"),
         "BOOTSTRAP_RETRY_SECONDS": "0",
+        "GITHUB_REPOSITORY": "",
     }
 
 
@@ -262,6 +269,11 @@ if command == "curl":
 if command == "gh":
     if args[:2] == ["auth", "status"]:
         sys.exit(1 if state.get("gh_signed_out") else 0)
+    if args[:2] == ["repo", "view"]:
+        if not state.get("configured_repo"):
+            sys.exit(1)
+        print(state["configured_repo"])
+        sys.exit(0)
     if args[:1] == ["api"]:
         if state.get("repo_read_fails"):
             sys.exit(1)
@@ -326,6 +338,8 @@ elif args[:2] == ["account", "show"]:
         sys.exit(1)
     if option("--query") == "tenantId":
         emit(tenant)
+    elif option("--query") == "id":
+        emit("test-subscription")
     else:
         emit({"id": "test-subscription", "tenantId": tenant,
               "user": {"name": state.get("sign_in_name", "owner@example.test"),
@@ -421,6 +435,8 @@ elif args[:3] == ["identity", "federated-credential", "show"]:
         sys.exit(3)
     emit(credential)
 elif args[:3] == ["identity", "federated-credential", "list"]:
+    if not state.get("identity") or state.get("credential_list_fails"):
+        sys.exit(1)
     emit([dict(value, name=name) for name, value in state.get("credentials", {}).items()])
 elif args[:3] == ["identity", "federated-credential", "create"]:
     state.setdefault("credentials", {})[option("--name")] = {
@@ -468,6 +484,147 @@ def test_no_federation_prepares_resources_without_github(environment: dict[str, 
     assert not any(call[:2] == ["role", "assignment"] and call[2:3] == ["create"] for call in calls)
     assert not _calls(environment, "gh")
     assert not _calls(environment, "curl")
+
+
+def test_default_setup_does_not_create_federation(environment: dict[str, str]) -> None:
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--subscription", SUBSCRIPTION, "--resource-group", RESOURCE_GROUP],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        cwd=ROOT,
+        timeout=180,
+    )
+    assert result.returncode == 0, _output(result)
+    assert not any(call[:2] == ["identity", "create"] for call in _calls(environment, "az"))
+    assert not _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--github-federation"], "--repo is required"),
+        (["--github-federation", "--repo", REPO], "--confirm-subjects"),
+        (["--github-federation", "--repo", REPO, "--no-federation"], "cannot be combined"),
+    ],
+)
+def test_federation_requires_explicit_consent(
+    environment: dict[str, str], args: list[str], message: str
+) -> None:
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--subscription", SUBSCRIPTION, *args],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert message in _output(result)
+    assert not _mutations(_calls(environment, "az"))
+
+
+@pytest.mark.parametrize("foreign_name", ["other", "github-main"])
+def test_foreign_credentials_block_setup_and_check(
+    environment: dict[str, str], foreign_name: str
+) -> None:
+    assert _run(environment).returncode == 0
+    path = Path(environment["FAKE_STATE"])
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["credentials"][foreign_name] = {
+        "issuer": "https://token.actions.githubusercontent.com",
+        "subject": "repo:foreign/repository:ref:refs/heads/main",
+        "audiences": ["api://AzureADTokenExchange"],
+    }
+    state["roles"] = []
+    path.write_text(json.dumps(state), encoding="utf-8")
+    before = len(_calls(environment, "az"))
+    setup = _run(environment)
+    assert setup.returncode != 0
+    assert "Unexpected or incorrect federated credentials" in _output(setup)
+    assert not _mutations(_calls(environment, "az")[before:])
+    before = len(_calls(environment, "az"))
+    check = _run(environment, "--check")
+    assert check.returncode == 1
+    assert "foreign-or-unavailable" in _output(check)
+    assert not _mutations(_calls(environment, "az")[before:])
+
+
+def test_missing_identity_or_unreadable_credential_inventory_is_a_check_gap(
+    environment: dict[str, str],
+) -> None:
+    missing = _run(environment, "--check")
+    assert missing.returncode == 1
+    assert "foreign-or-unavailable" in _output(missing)
+    assert _run(environment).returncode == 0
+    _update_state(environment, credential_list_fails=True)
+    check = _run(environment, "--check")
+    assert check.returncode == 1
+    assert "foreign-or-unavailable" in _output(check)
+
+
+@pytest.mark.parametrize("yes", [False, True])
+def test_deploy_federation_command_checks_explicit_repository(
+    environment: dict[str, str], tmp_path: Path, yes: bool
+) -> None:
+    env = environment | {
+        "AZURE_SUBSCRIPTION_ID": SUBSCRIPTION,
+        "AZURE_RESOURCE_GROUP": RESOURCE_GROUP,
+        "AZURE_LOCATION": "swedencentral",
+        "CP_LOG_DIR": str(tmp_path / "logs"),
+    }
+    result = subprocess.run(
+        [
+            "bash",
+            str(ROOT / "deploy.sh"),
+            *(["--yes"] if yes else []),
+            "github-federation",
+            "--repo",
+            REPO,
+            "--check",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        cwd=ROOT,
+        timeout=180,
+    )
+    assert result.returncode == 1, _output(result)
+    assert "--confirm-subjects requires setup" not in _output(result)
+    assert ["api", f"repos/{REPO}"] in _calls(environment, "gh")
+    assert not _mutations(_calls(environment, "az"))
+
+
+@pytest.mark.parametrize("source", ["environment", "configured"])
+def test_federation_check_rejects_mismatched_repository(
+    environment: dict[str, str], source: str
+) -> None:
+    if source == "environment":
+        environment["GITHUB_REPOSITORY"] = "foreign/repository"
+    else:
+        _update_state(environment, configured_repo="foreign/repository")
+    result = _run(environment, "--check")
+    assert result.returncode == 1
+    assert "differs from" in _output(result)
+    assert "GitHub repository subjects" in _output(result)
+    assert not _mutations(_calls(environment, "az"))
+
+
+def test_default_check_reports_existing_unverified_trust_without_github(
+    environment: dict[str, str],
+) -> None:
+    assert _run(environment).returncode == 0
+    before_gh = len(_calls(environment, "gh"))
+    before_curl = len(_calls(environment, "curl"))
+    check = _run(environment, "--check", "--no-federation")
+    assert check.returncode == 1
+    assert "Existing federation trust | present-or-unavailable" in _output(check)
+    assert len(_calls(environment, "gh")) == before_gh
+    assert len(_calls(environment, "curl")) == before_curl
 
 
 def test_no_federation_check_does_not_call_github(environment: dict[str, str]) -> None:

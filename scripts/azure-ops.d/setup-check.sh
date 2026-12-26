@@ -18,7 +18,7 @@ main() {
   [ "$remaining" -gt 0 ] || cp_fail "The subscription setup check exceeded its deadline."
   timeout --kill-after=1 "$remaining" bash "$script" \
     --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$AZURE_RESOURCE_GROUP" \
-    --location "$AZURE_LOCATION" --check --skip-github || status=$?
+    --location "$AZURE_LOCATION" --check --no-federation || status=$?
   case "$status" in
     0) echo "Result: complete" ;;
     1) echo "Result: gaps" ;;
