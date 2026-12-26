@@ -23,15 +23,20 @@ tier_new_run_id() {
 
 tier_configuration_terminal() {
   site_nodes_running || return $?
-  local resource status=0
-  resource="$(az k8s-configuration flux show --cluster-name "$(site_cluster_name)" \
-    --resource-group "$RG_SITE" --cluster-type connectedClusters \
-    --name release-tier-a-tests -o json --only-show-errors 2>&1)" || status=$?
-  if (( status != 0 )); then
-    [ "$status" -ne 75 ] || return 75
-    site_wait_error_message "$resource" >&2
-    return 2
-  fi
+  local resource
+  resource="$(
+    {
+      local error status=0
+      error="$(az k8s-configuration flux show --cluster-name "$(site_cluster_name)" \
+        --resource-group "$RG_SITE" --cluster-type connectedClusters \
+        --name release-tier-a-tests -o json --only-show-errors 2>&1 >&3)" || status=$?
+      if (( status != 0 )); then
+        [ "$status" -ne 75 ] || exit 75
+        site_wait_error_message "$error" >&2
+        exit 2
+      fi
+    } 3>&1
+  )" || return $?
   local state
   state="$(jq -er '(.complianceState // .properties.complianceState // "unknown") | ascii_downcase' \
     <<<"$resource")" || return 1

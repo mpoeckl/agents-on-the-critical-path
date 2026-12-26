@@ -94,6 +94,36 @@ cp_wait_progress "Flux deletion" 5 site_flux_deletion_probe platform
         assert result.stderr.count("probe failed") == 1
 
 
+@pytest.mark.parametrize("probe", ["cluster", "power", "flux"])
+def test_site_probe_ignores_retry_notice_on_success(probe: str) -> None:
+    result = run_shell(
+        r"""
+source "$1"
+CP_RUN_ID=r1a2b3c
+RG_SITE=rg
+CP_SITE_CLUSTER_NAME=arc-cp-r1a2b3c
+SITE_ARC_POLLS=1
+az() {
+  case "$1 $2" in
+    "vm list") echo '[{"name":"vm-cp-site-r1a2b3c-0"}]' ;;
+    "vm get-instance-view") echo 'ERROR: (429) attempt 1' >&2; echo PowerState/running ;;
+    "connectedk8s show") echo 'ERROR: (429) attempt 1' >&2; echo Connected ;;
+    "k8s-configuration flux") echo 'ERROR: (429) attempt 1' >&2
+      echo '{"provisioningState":"Deleting"}' ;;
+  esac
+}
+case "$PROBE" in
+  cluster) site_cluster_connected ;;
+  power) site_nodes_running ;;
+  flux) site_flux_deletion_probe platform; [ "$?" -eq 1 ] && [ "$CP_SITE_FLUX_STATE" = deleting ] ;;
+esac
+""",
+        {"PROBE": probe},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "429" not in result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("fail_extension", [False, True])
 @pytest.mark.parametrize("extension_version", ["", "1.9.4"])
 def test_site_install_extensions_pins_k8s_extension_and_propagates_failure(
@@ -125,12 +155,12 @@ def test_site_cluster_removal_deletes_flux_extension_and_cluster(
     result = run_shell(
         r"""
 source "$1"
-exec 3>&1
+exec 9>&1
 CP_RUN_ID=r1a2b3c
 RG_SITE=rg-site
 CP_SITE_CLUSTER_NAME=arc-cp-r1a2b3c
 az() {
-  printf '%s\n' "$*" >&3
+  printf '%s\n' "$*" >&9
   case "$1 $2 $3" in
     "connectedk8s list "*)
       if [ -f "$STATE_DIR/cluster-deleted" ]; then echo '[]'; else
@@ -173,11 +203,11 @@ def test_site_cluster_removal_treats_missing_cluster_as_success(code: str, expec
     result = run_shell(
         r"""
 source "$1"
-exec 3>&1
+exec 9>&1
 CP_RUN_ID=r1a2b3c
 RG_SITE=rg-site
 az() {
-  printf '%s\n' "$*" >&3
+  printf '%s\n' "$*" >&9
   echo "ERROR: ($CODE) connected cluster not found" >&2
   return 1
 }
@@ -228,13 +258,13 @@ def test_flux_deletion_settles_before_cluster_cleanup(
     result = run_shell(
         r"""
 source "$1"
-exec 3>&1
+exec 9>&1
 CP_RUN_ID=r1a2b3c
 RG_SITE=rg-site
 CP_SITE_CLUSTER_NAME=arc-cp-r1a2b3c
 cp_sleep() { SECONDS=$((SECONDS + 2)); }
 az() {
-  printf '%s\n' "$*" >&3
+  printf '%s\n' "$*" >&9
   case "$1 $2 $3" in
     "connectedk8s list "*)
       if [ -f "$STATE_DIR/cluster-deleted" ]; then echo '[]'
@@ -368,12 +398,12 @@ def test_flux_deletion_resumes_after_interruption(tmp_path: Path) -> None:
     result = run_shell(
         r"""
 source "$1"
-exec 3>&1
+exec 9>&1
 CP_RUN_ID=r1a2b3c
 RG_SITE=rg-site
 CP_SITE_CLUSTER_NAME=arc-cp-r1a2b3c
 az() {
-  printf '%s\n' "$*" >&3
+  printf '%s\n' "$*" >&9
   case "$1 $2 $3" in
     "connectedk8s list "*)
       if [ -f "$STATE_DIR/cluster-deleted" ]; then echo '[]'
@@ -394,7 +424,7 @@ az() {
 }
 site_remove_cluster
 status=$?
-printf 'first status %s\n' "$status" >&3
+printf 'first status %s\n' "$status" >&9
 [ "$status" = 75 ] || exit 1
 site_remove_cluster
 """,
@@ -414,11 +444,11 @@ def test_run_cleanup_verifies_run_scoped_residuals_without_deleting() -> None:
     result = run_shell(
         r"""
 source "$1"
-exec 3>&1
+exec 9>&1
 CP_RUN_ID=r1a2b3c
 RG_SITE=rg-site
 az() {
-  printf '%s\n' "$*" >&3
+  printf '%s\n' "$*" >&9
   case "$1 $2 $3" in
     "account show --query") echo sub ;;
     "resource list --resource-group")
@@ -534,7 +564,7 @@ def test_site_run_cleanup_removes_assignments_before_stack_and_secrets_after(
     result = run_shell(
         r"""
 source "$1"
-exec 3>&1
+exec 9>&1
 CP_RUN_ID=r1a2b3c
 SITE_STACK=cp-site-r1a2b3c
 RG_SITE=rg-site
@@ -547,13 +577,13 @@ site_stack_setting() {
   echo "\"/subscriptions/sub/resourceGroups/$VAULT_GROUP/providers/"\
 "Microsoft.KeyVault/vaults/kv-test\""
 }
-site_remove_cluster() { echo 'cluster delete' >&3; }
+site_remove_cluster() { echo 'cluster delete' >&9; }
 cp_stack_down() {
   [ "$CP_STACK_NO_WAIT" = true ] || return 1
-  : > "$STATE_DIR/stack-deleted"; echo 'stack delete' >&3
+  : > "$STATE_DIR/stack-deleted"; echo 'stack delete' >&9
 }
 az() {
-  printf '%s\n' "$*" >&3
+  printf '%s\n' "$*" >&9
   case "$1 $2 $3" in
     "account show --query") echo sub ;;
     "resource list --resource-group")

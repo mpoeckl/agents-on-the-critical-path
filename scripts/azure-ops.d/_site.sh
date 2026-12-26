@@ -649,7 +649,7 @@ site_first_boot_markers() {
 }
 
 site_cluster_connected() {
-  local state serial vm
+  local state serial vm status=0
   site_nodes_running || return $?
   SITE_ARC_POLLS=$((${SITE_ARC_POLLS:-0} + 1))
   if (( SITE_ARC_POLLS % 3 == 1 )); then
@@ -664,16 +664,26 @@ site_cluster_connected() {
     SITE_FIRST_BOOT_PROGRESS="$(site_first_boot_markers <<<"$serial" | tail -1 || true)"
   fi
   printf '%s\n' "${SITE_FIRST_BOOT_PROGRESS:-first-boot: unknown}"
-  if state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
-    --query connectivityStatus -o tsv --only-show-errors 2>&1)"; then
-    :
-  elif cp_is_not_found "$state"; then
+  state="$(
+    {
+      local error status=0
+      error="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
+        --query connectivityStatus -o tsv --only-show-errors 2>&1 >&3)" || status=$?
+      if (( status != 0 )); then
+        [ "$status" -ne 75 ] || exit 75
+        if cp_is_not_found "$error"; then
+          exit 10
+        fi
+        site_wait_error_message "$error" >&2
+        exit 2
+      fi
+    } 3>&1
+  )" || status=$?
+  if (( status == 10 )); then
     echo "Arc connectivity: not-found"
     return 1
-  else
-    site_wait_error_message "$state" >&2
-    return 2
   fi
+  (( status == 0 )) || return "$status"
   printf 'Arc connectivity: %s\n' "$state"
   [ "$state" = "Connected" ]
 }
@@ -802,20 +812,27 @@ site_report_failure() {
 }
 
 site_node_power_states() {
-  local machines vm state response
+  local machines vm state
   machines="$(az vm list --resource-group "$RG_SITE" -o json --only-show-errors)" || return $?
   while IFS= read -r vm; do
     [ -n "$vm" ] || continue
-    if response="$(az vm get-instance-view --resource-group "$RG_SITE" --name "$vm" \
-      --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
-      -o tsv --only-show-errors 2>&1)"; then
-      state="$response"
-    elif cp_is_not_found "$response"; then
-      state=not-found
-    else
-      site_wait_error_message "$response" >&2
-      return 2
-    fi
+    state="$(
+      {
+        local error status=0
+        error="$(az vm get-instance-view --resource-group "$RG_SITE" --name "$vm" \
+          --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
+          -o tsv --only-show-errors 2>&1 >&3)" || status=$?
+        if (( status != 0 )); then
+          [ "$status" -ne 75 ] || exit 75
+          if cp_is_not_found "$error"; then
+            echo not-found
+          else
+            site_wait_error_message "$error" >&2
+            exit 2
+          fi
+        fi
+      } 3>&1
+    )" || return $?
     printf '%s\t%s\n' "$vm" "$state"
   done < <(jq -r --arg prefix "vm-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-" '
     .[] | (if type == "string" then . else .name end) | select(startswith($prefix))' <<<"$machines")
@@ -947,17 +964,24 @@ site_node_diagnostics() {
 
 site_flux_deletion_probe() {
   local response status=0 state
-  response="$(az k8s-configuration flux show --name "$1" \
-    --cluster-name "$(site_cluster_name)" --resource-group "$RG_SITE" \
-    --cluster-type connectedClusters -o json --only-show-errors 2>&1)" || status=$?
-  if (( status != 0 )); then
-    [ "$status" -ne 75 ] || return 75
-    if cp_is_not_found "$response" && ! cp_is_resource_group_not_found "$response"; then
-      return 0
-    fi
-    site_wait_error_message "$response" >&2
-    return 2
-  fi
+  response="$(
+    {
+      local error status=0
+      error="$(az k8s-configuration flux show --name "$1" \
+        --cluster-name "$(site_cluster_name)" --resource-group "$RG_SITE" \
+        --cluster-type connectedClusters -o json --only-show-errors 2>&1 >&3)" || status=$?
+      if (( status != 0 )); then
+        [ "$status" -ne 75 ] || exit 75
+        if cp_is_not_found "$error" && ! cp_is_resource_group_not_found "$error"; then
+          exit 10
+        fi
+        site_wait_error_message "$error" >&2
+        exit 2
+      fi
+    } 3>&1
+  )" || status=$?
+  (( status != 10 )) || return 0
+  (( status == 0 )) || return "$status"
   state="$(jq -er 'if type == "object" then
     (.provisioningState // .properties.provisioningState // "unknown") |
     select(type == "string") | ascii_downcase

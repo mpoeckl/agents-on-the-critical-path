@@ -885,6 +885,30 @@ cp_wait_progress "Tier A test Job" 3 tier_configuration_terminal
         assert result.stderr.count("probe failed") == 1
 
 
+def test_tier_a_test_wait_ignores_retry_notice_on_success() -> None:
+    script = """
+source "$1"
+eval "$(sed -n '/^tier_configuration_terminal() {/,/^}/p' "$2")"
+RG_SITE=rg-site
+site_cluster_name() { echo arc-cp-r111111; }
+site_nodes_running() { :; }
+az() {
+  echo 'ERROR: (429) attempt 1' >&2
+  echo '{"complianceState":"Compliant"}'
+}
+cp_wait_progress "Tier A test Job" 3 tier_configuration_terminal
+"""
+    result = subprocess.run(  # noqa: S603
+        ["bash", "-c", script, "bash", str(ROOT / "scripts/azure-ops.d/_site.sh"), str(COMMAND)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "429" not in result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("progress", [True, False])
 def test_tier_a_result_log_wait_tracks_valid_check_records(progress: bool) -> None:
     script = """
