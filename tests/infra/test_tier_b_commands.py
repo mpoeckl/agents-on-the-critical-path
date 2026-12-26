@@ -844,7 +844,9 @@ tier_b_host_stack_state() {{
   if (( n < 7 )); then echo deploying; else echo succeeded; fi
 }}
 tier_b_site_stack_progress() {{ printf 'deploying\\n[]\\n'; }}
-tier_b_site_stack_observe() {{ echo '{{"active":{str(mode == "operation").lower()},"snapshot":[]}}'; }}
+tier_b_site_stack_observe() {{
+  echo '{{"active":{str(mode == "operation").lower()},"snapshot":[]}}'
+}}
 tier_b_extension_present() {{ return 1; }}
 az() {{
   if [ "{mode}" = substatuses ]; then
