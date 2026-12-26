@@ -613,7 +613,9 @@ def test_release_read_bounded_reads_retry(azure: tuple[dict[str, str], Path]) ->
     assert result.returncode == 1
     assert count == 4
     assert result.stderr == (
-        "ERROR: (429) attempt 1\nERROR: (429) attempt 1\nBuild machine state is unavailable.\n"
+        "ERROR: (429) attempt 1\nERROR: (429) attempt 1\n"
+        "build machine power state: probe failed (code Unknown).\n"
+        "ERROR: build machine state unavailable\n"
     )
     assert "secret" not in result.stdout
 
