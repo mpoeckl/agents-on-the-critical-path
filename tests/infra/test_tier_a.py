@@ -423,7 +423,17 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
             elif args[:3] == ["k8s-configuration", "flux", "list"]:
                 print(os.environ["AZ_RELEASE_CONFIGURATIONS"])
             elif args[:3] == ["k8s-configuration", "flux", "show"]:
-                print(json.dumps({"complianceState": os.environ.get("AZ_FLUX_STATE", "Compliant")}))
+                sequence = json.loads(os.environ.get("AZ_FLUX_STATE_SEQUENCE", "[]"))
+                if sequence:
+                    calls = Path(os.environ["AZ_LOG"]).read_text().splitlines()
+                    shown = sum(
+                        json.loads(call)[:3] == ["k8s-configuration", "flux", "show"]
+                        for call in calls
+                    )
+                    state = sequence[min(shown - 1, len(sequence) - 1)]
+                else:
+                    state = os.environ.get("AZ_FLUX_STATE", "Compliant")
+                print(json.dumps({"complianceState": state}))
             elif args[:3] == ["rest", "--method", "get"]:
                 url = args[args.index("--url") + 1]
                 if url.endswith("/extensions/azuremonitor-containers?api-version=2025-03-01"):
@@ -473,7 +483,7 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                 )
             elif args[:2] == ["vm", "list"]:
                 print(json.dumps([{"name": "vm-cp-site-r1a2b3c-0"}]))
-            elif args[:3] == ["vm", "get-instance-view"]:
+            elif args[:2] == ["vm", "get-instance-view"]:
                 print(os.environ.get("AZ_NODE_POWER_STATE", "PowerState/running"))
             elif args[:3] == ["vm", "run-command", "show"]:
                 state_path = Path(os.environ["AZ_RUN_COMMAND_STATE"])
@@ -491,7 +501,18 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
             elif args[:3] == ["vm", "run-command", "create"]:
                 Path(os.environ["AZ_RUN_COMMAND_STATE"]).write_text(json.dumps({
                     "hash": args[args.index("--tags") + 1].split("=", 1)[1],
-                    "output": "node lines",
+                    "output": "\\n".join(
+                        f"Node {part}:\\nnode lines"
+                        for part in (
+                            "states",
+                            "flux",
+                            "workloads",
+                            "verify",
+                            "logs",
+                            "monitoring",
+                            "agent",
+                        )
+                    ),
                 }))
             elif args[:3] == ["vm", "run-command", "delete"]:
                 Path(os.environ["AZ_RUN_COMMAND_STATE"]).unlink(missing_ok=True)
@@ -527,6 +548,7 @@ printf '{"parametersJson":"{}","templateSpecId":null}\\n'
         "AZURE_RESOURCE_GROUP": "rg-site",
         "AZURE_LOCATION": "swedencentral",
         "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
+        "CP_STALL_SECONDS": "3",
         "CP_WAIT_INTERVAL": "0",
         "CP_FIRST_BOOT_RENDERER": str(renderer),
         "AZ_RELEASE_CONFIGURATIONS": json.dumps(RELEASE_CONFIGURATIONS),
@@ -615,7 +637,13 @@ def test_tier_a_test_applies_waits_collects_and_removes_configuration(
     assert test_variables["tier-a-tests"]["SITE_REGISTRY_DATA_HOST"] == ("registry-data.azurecr.io")
     assert substitutions[1] == "{}"
 
-    rest_request = json.loads(Path(environment["AZ_REST_LOG"]).read_text(encoding="utf-8"))
+    rest_requests = [
+        json.loads(line)
+        for line in Path(environment["AZ_REST_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    rest_request = next(
+        request for request in rest_requests if "Line has" in request["body"]["query"]
+    )
     assert rest_request["url"] == (
         "https://api.loganalytics.io/v1/workspaces/00000000-0000-0000-0000-000000000001/query"
     )
@@ -650,8 +678,7 @@ def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
 ) -> None:
     environment = tier_command_environment
     environment["AZ_RESULT_RECORDS"] = "[]"
-    environment["TIER_A_LOG_WAIT_SECONDS"] = "1"
-    environment["CP_WAIT_INTERVAL"] = "1"
+    environment["CP_STALL_SECONDS"] = "1"
     environment["AZ_WORKSPACE_ROWS"] = json.dumps(
         [
             ["Table", "KubePodInventory", "120 records, newest 2026-12-05 11:40"],
@@ -662,9 +689,9 @@ def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
         ]
     )
     result = _run_command(environment, SITE_RUN)
-    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.returncode == 4, result.stdout + result.stderr
     assert "Tier A test configuration: compliant" in result.stdout
-    assert "Timed out waiting for Tier A result logs" in result.stdout
+    assert "Tier A result logs: stalled" in result.stdout
     assert "Tier A test configuration state: compliant" in result.stdout
     assert "| Table | KubePodInventory | 120 records, newest 2026-12-05 11:40 |" in result.stdout
     assert "| Table, all clusters | KubeEvents | 7 records |" in result.stdout
@@ -696,6 +723,28 @@ def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
     assert "union isfuzzy=true" in query
     assert "tolower(_ResourceId) == cluster" in query
     assert "LogMessage" not in query
+
+
+def test_tier_a_test_waits_through_non_compliant_configuration_state(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    environment["AZ_FLUX_STATE_SEQUENCE"] = json.dumps(["Pending", "Non-Compliant", "Compliant"])
+    environment["AZ_RESULT_RECORDS"] = json.dumps(
+        [
+            {"check": "resolve-service-bus", "outcome": "passed", "code": None},
+            {"summary": "tier-a-tests", "passed": 1, "failed": 0},
+        ]
+    )
+
+    result = _run_command(environment, SITE_RUN)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Tier A test configuration: compliant" in result.stdout
+    assert "Passed: 1  Failed: 0" in result.stdout
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    flux_waits = [call for call in calls if call[:3] == ["k8s-configuration", "flux", "show"]]
+    assert len(flux_waits) == 3
 
 
 def test_tier_a_test_stops_when_site_node_is_deallocated(

@@ -4,6 +4,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests.infra.test_cloud_site import ROOT
 
 SITE_LIB = ROOT / "scripts/azure-ops.d/_site.sh"
@@ -12,17 +14,20 @@ SITE_LIB = ROOT / "scripts/azure-ops.d/_site.sh"
 def run_shell(
     script: str, extra_env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["bash", "-c", script, "bash", str(SITE_LIB)],
+    return subprocess.run(  # noqa: S603 - fixed executable, scripts are test fixtures
+        ["/bin/bash", "-c", script, "bash", str(SITE_LIB)],
         capture_output=True,
         check=False,
         text=True,
-        env=os.environ | (extra_env or {}),
+        env=os.environ | {"CP_WAIT_INTERVAL": "0", "CP_STALL_SECONDS": "1"} | (extra_env or {}),
         timeout=10,
     )
 
 
-def test_site_cluster_removal_deletes_flux_extension_and_cluster() -> None:
+@pytest.mark.parametrize("failure", ["", "flux", "extension"])
+def test_site_cluster_removal_deletes_flux_extension_and_cluster(
+    tmp_path: Path, failure: str
+) -> None:
     result = run_shell(
         r"""
 source "$1"
@@ -34,27 +39,34 @@ az() {
   printf '%s\n' "$*" >&3
   case "$1 $2 $3" in
     "connectedk8s list "*)
-      echo '[{"id":"/subscriptions/sub/resourceGroups/rg-site/providers/Microsoft.Kubernetes/connectedClusters/arc-cp-r1a2b3c","name":"arc-cp-r1a2b3c","tags":{"run":"r1a2b3c"}}]'
-      ;;
+      if [ -f "$STATE_DIR/cluster-deleted" ]; then echo '[]'; else
+        echo '[{"id":"/cluster","name":"arc-cp-r1a2b3c","tags":{"run":"r1a2b3c"}}]'
+      fi ;;
     "k8s-configuration flux list") echo '[{"name":"platform"},{"name":"release"}]' ;;
+    "k8s-extension list "*) echo '[{"name":"flux"},{"name":"other"}]' ;;
+    "k8s-configuration flux delete")
+      if [ "$FAILURE" = flux ]; then echo 'ERROR: (Forbidden) denied' >&2; return 1; fi ;;
+    "k8s-extension delete "*)
+      if [ "$FAILURE" = extension ]; then echo 'ERROR: (Forbidden) denied' >&2; return 1; fi ;;
+    "resource delete --ids") : > "$STATE_DIR/cluster-deleted" ;;
     *) ;;
   esac
 }
 site_remove_cluster
 """,
+        {"STATE_DIR": str(tmp_path), "FAILURE": failure},
     )
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == (0 if not failure else 1), result.stdout + result.stderr
     commands = result.stdout.splitlines()
-    flux_deletes = [line for line in commands if line.startswith("k8s-configuration flux delete")]
-    assert len(flux_deletes) == 2
-    extension_delete = next(
-        index for index, line in enumerate(commands) if line.startswith("k8s-extension delete")
-    )
-    cluster_delete = next(
-        index for index, line in enumerate(commands) if line.startswith("resource delete --ids")
-    )
-    assert "--force" in commands[extension_delete]
-    assert commands.index(flux_deletes[0]) < extension_delete < cluster_delete
+    flux = [
+        i for i, line in enumerate(commands) if line.startswith("k8s-configuration flux delete")
+    ]
+    extensions = [i for i, line in enumerate(commands) if line.startswith("k8s-extension delete")]
+    cluster = next(i for i, line in enumerate(commands) if line.startswith("resource delete --ids"))
+    assert len(flux) == len(extensions) == 2
+    assert all("--force" in commands[i] for i in flux + extensions)
+    assert max(flux) < min(extensions) <= max(extensions) < cluster
+    assert any(line.startswith("connectedk8s list") for line in commands[cluster + 1 :])
 
 
 def test_site_cluster_removal_treats_missing_cluster_as_success() -> None:
@@ -79,49 +91,38 @@ site_remove_cluster
 
 
 def test_run_cleanup_removes_run_scoped_residuals_and_orphan_hub_peering() -> None:
+    # Verification is read-only and reports only run-owned resources in the shared group.
     result = run_shell(
         r"""
 source "$1"
 exec 3>&1
 CP_RUN_ID=r1a2b3c
-SITE_STACK=cp-site-r1a2b3c
 RG_SITE=rg-site
-RG_PLATFORM=rg-platform
-RG_CLOUD=rg-cloud
-CP_KEY_VAULT_ID=''
 az() {
   printf '%s\n' "$*" >&3
   case "$1 $2 $3" in
+    "account show --query") echo sub ;;
     "resource list --resource-group")
-      group=''
-      for ((i=1; i<=$#; i++)); do
-        if [ "${!i}" = --resource-group ]; then j=$((i + 1)); group="${!j}"; fi
-      done
-      if [ "$group" = rg-site ]; then
-        cat <<'JSON'
-[{"id":"/subscriptions/sub/resourceGroups/rg-site/providers/Microsoft.Compute/disks/osdisk-cp-site-r1a2b3c-0","type":"Microsoft.Compute/disks","name":"osdisk-cp-site-r1a2b3c-0","tags":{"run":"r1a2b3c","layer":"site"}}]
-JSON
-      elif [ "$group" = rg-platform ]; then
-        cat <<'JSON'
-[{"id":"/subscriptions/sub/resourceGroups/rg-platform/providers/Microsoft.KeyVault/vaults/kv-test","type":"Microsoft.KeyVault/vaults","name":"kv-test","tags":{"layer":"platform"}},{"id":"/subscriptions/sub/resourceGroups/rg-platform/providers/Microsoft.OperationalInsights/workspaces/logs","type":"Microsoft.OperationalInsights/workspaces","name":"logs","tags":{"layer":"platform"}},{"id":"/subscriptions/sub/resourceGroups/rg-platform/providers/Microsoft.Network/virtualNetworks/hub","type":"Microsoft.Network/virtualNetworks","name":"hub","tags":{"layer":"platform"}}]
-JSON
-      else
-        echo '[]'
-      fi
-      ;;
-    "identity list "*) echo '[{"name":"id-cp-site-r1a2b3c","principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","tags":{"run":"r1a2b3c"}}]' ;;
+      echo '[{"id":"/disk","type":"Microsoft.Compute/disks",
+        "name":"osdisk-cp-site-r1a2b3c-0","tags":{"run":"r1a2b3c"}},
+        {"id":"/hub","type":"Microsoft.Network/virtualNetworks",
+        "name":"hub","tags":{"layer":"platform"}}]' ;;
+    "identity list --resource-group")
+      echo '[{"name":"id-cp-site-r1a2b3c",
+        "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","tags":{"run":"r1a2b3c"}}]' ;;
     "role assignment list")
-      echo '[{"id":"/assignments/run","principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","principalName":"site","roleDefinitionName":"Contributor"},{"id":"/assignments/unknown","principalId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","principalName":"Unknown","roleDefinitionName":"Contributor"}]'
-      ;;
+      echo '[{"id":"/assignments/run","scope":"/subscriptions/sub/resourceGroups/rg-site",
+        "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+        {"id":"/assignments/unknown","scope":"/subscriptions/sub/resourceGroups/rg-site",
+        "principalId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "principalType":"Unknown","description":"cp-run=r1a2b3c/t123456"},
+        {"id":"/assignments/unrelated","scope":"/subscriptions/sub/resourceGroups/rg-site",
+        "principalId":"cccccccc-cccc-cccc-cccc-cccccccccccc","principalType":"Unknown"}]' ;;
     "identity federated-credential list") echo '[{"name":"boundary-gateway-r1a2b3c"}]' ;;
-    "identity federated-credential delete"*|"role assignment delete"*|"resource delete "*|"rest --method delete") ;;
-    "network vnet peering"*)
-      echo '[{"id":"/subscriptions/sub/resourceGroups/rg-platform/providers/Microsoft.Network/virtualNetworks/hub/virtualNetworkPeerings/to-old-site","name":"to-old-site","properties":{"remoteVirtualNetwork":{"id":"/subscriptions/sub/resourceGroups/rg-site/providers/Microsoft.Network/virtualNetworks/deleted"}}}]'
-      ;;
-    "resource show "*)
-      echo 'ERROR: (ResourceNotFound) remote VNet not found' >&2
-      return 1
-      ;;
+    "network vnet peering")
+      echo '[{"id":"/hub/peer-platform-to-site-r1a2b3c",
+        "name":"peer-platform-to-site-r1a2b3c",
+        "properties":{"remoteVirtualNetwork":{"id":"/site-r1a2b3c"}}}]' ;;
     *) echo '{}' ;;
   esac
 }
@@ -129,31 +130,29 @@ site_tagged_resources
 """,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    commands = result.stdout.splitlines()
+    lines = result.stdout.splitlines()
     assert any(
         line.startswith("/assignments/run\tMicrosoft.Authorization/roleAssignments")
-        for line in commands
+        for line in lines
     )
     assert any(
         line.startswith("/assignments/unknown\tMicrosoft.Authorization/roleAssignments")
-        for line in commands
+        for line in lines
     )
-    assert any(line.startswith("boundary-gateway-r1a2b3c\t") for line in commands)
-    assert any(line.startswith("osdisk-cp-site-r1a2b3c-0\t") for line in commands)
-    assert any(
-        line.startswith(
-            "/subscriptions/sub/resourceGroups/rg-platform/providers/Microsoft.Network/"
-            "virtualNetworks/hub/virtualNetworkPeerings/to-old-site\t"
-        )
-        for line in commands
-    )
-    assert not any(" delete " in line for line in commands)
-    assert not any(line.startswith("rest --method delete") for line in commands)
+    assert not any(line.startswith("/assignments/unrelated\t") for line in lines)
+    assert any(line.startswith("boundary-gateway-r1a2b3c\t") for line in lines)
+    assert any(line.startswith("osdisk-cp-site-r1a2b3c-0\t") for line in lines)
+    assert any(line.startswith("/hub/peer-platform-to-site-r1a2b3c\t") for line in lines)
+    assert not any(" delete " in line for line in lines)
+    assert not any(line.startswith("rest --method delete") for line in lines)
 
 
+@pytest.mark.parametrize("vault_group", ["rg-site", "rg-other"])
 def test_site_run_cleanup_removes_assignments_before_stack_and_secrets_after(
     tmp_path: Path,
+    vault_group: str,
 ) -> None:
+    # Direct cleanup replaces redeployment and is confined to the shared resource group.
     result = run_shell(
         r"""
 source "$1"
@@ -161,88 +160,109 @@ exec 3>&1
 CP_RUN_ID=r1a2b3c
 SITE_STACK=cp-site-r1a2b3c
 RG_SITE=rg-site
-RG_PLATFORM=rg-platform
-RG_CLOUD=rg-cloud
-CP_WAIT_INTERVAL=0
+RG_PLATFORM=rg-site
+RG_CLOUD=rg-site
 cp_stack_state() { echo succeeded; }
 cp_stack_settle() { :; }
-site_remove_cluster() { printf '%s\n' 'cluster delete' >&3; }
-cp_stack_down() { : > "$STACK_DELETED"; printf '%s\n' 'stack delete' >&3; }
+site_stack_setting() {
+  echo "\"/subscriptions/sub/resourceGroups/$VAULT_GROUP/providers/"\
+"Microsoft.KeyVault/vaults/kv-test\""
+}
+site_remove_cluster() { echo 'cluster delete' >&3; }
+cp_stack_down() {
+  [ "$CP_STACK_NO_WAIT" = true ] || return 1
+  : > "$STATE_DIR/stack-deleted"; echo 'stack delete' >&3
+}
 az() {
   printf '%s\n' "$*" >&3
   case "$1 $2 $3" in
-    "account show --query") echo test-subscription ;;
+    "account show --query") echo sub ;;
     "resource list --resource-group")
-      group=''
-      for ((i=1; i<=$#; i++)); do
-        if [ "${!i}" = --resource-group ]; then j=$((i + 1)); group="${!j}"; fi
-      done
-      if [ "$group" = rg-site ] && [ -f "$STACK_DELETED" ] && [ ! -f "$DISK_DELETED" ]; then
-        echo '[{"id":"/subscriptions/sub/resourceGroups/rg-site/providers/Microsoft.Compute/disks/osdisk-cp-site-r1a2b3c-0","type":"Microsoft.Compute/disks","name":"osdisk-cp-site-r1a2b3c-0","tags":{"run":"r1a2b3c","layer":"site"}}]'
-      elif [ "$group" = rg-platform ]; then
-        echo '[{"id":"/subscriptions/sub/resourceGroups/rg-platform/providers/Microsoft.KeyVault/vaults/kv-test","type":"Microsoft.KeyVault/vaults","name":"kv-test","tags":{"layer":"platform"}},{"id":"/subscriptions/sub/resourceGroups/rg-platform/providers/Microsoft.Network/virtualNetworks/hub","type":"Microsoft.Network/virtualNetworks","name":"hub","tags":{"layer":"platform"}}]'
-      else
-        echo '[]'
-      fi
-      ;;
+      if [ -f "$STATE_DIR/stack-deleted" ] && [ ! -f "$STATE_DIR/disk-deleted" ]; then
+        disk='{"id":"/disk","type":"Microsoft.Compute/disks","name":"disk-r1a2b3c","tags":{"run":"r1a2b3c"}},'
+      else disk=''; fi
+      vault=/subscriptions/sub/resourceGroups/rg-site/providers/Microsoft.KeyVault/vaults/kv-test
+      workspace=/subscriptions/sub/resourceGroups/rg-site/providers/Microsoft.OperationalInsights
+      workspace+=/workspaces/logs
+      echo "[$disk{\"id\":\"/hub\",\"type\":\"Microsoft.Network/virtualNetworks\",
+        \"name\":\"hub\",\"tags\":{\"layer\":\"platform\"}},
+        {\"id\":\"$vault\",\"type\":\"Microsoft.KeyVault/vaults\",
+        \"name\":\"kv-test\",\"tags\":{\"layer\":\"platform\"}},
+        {\"id\":\"$workspace\",\"type\":\"Microsoft.OperationalInsights/workspaces\",
+        \"name\":\"logs\",\"tags\":{\"layer\":\"platform\"}}]" ;;
     "identity list --resource-group")
-      if [ -f "$STACK_DELETED" ]; then echo '[]'
-      else echo '[{"name":"id-cp-site-r1a2b3c","principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","tags":{"run":"r1a2b3c"}}'; fi
-      ;;
+      if [ -f "$STATE_DIR/stack-deleted" ]; then echo '[]'; else
+        echo '[{"name":"id-cp-site-r1a2b3c",
+          "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","tags":{"run":"r1a2b3c"}}]'
+      fi ;;
     "role assignment list")
-      if [ -f "$STACK_DELETED" ]; then echo '[]'
-      else echo '[{"id":"/assignments/run","principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","principalName":"site"},{"id":"/assignments/unknown","principalId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","principalName":"Unknown"}]'; fi
-      ;;
-    "role assignment delete --ids") ;;
+      if [ -f "$STATE_DIR/stack-deleted" ]; then echo '[]'; else
+        echo '[{"id":"/assignments/run","scope":"/subscriptions/sub/resourceGroups/rg-site",
+          "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+          {"id":"/assignments/unknown","scope":"/subscriptions/sub/resourceGroups/rg-site",
+          "principalId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","principalType":"Unknown",
+          "description":"cp-run=r1a2b3c/t123456"},
+          {"id":"/assignments/unrelated","scope":"/subscriptions/sub/resourceGroups/rg-site",
+          "principalId":"cccccccc-cccc-cccc-cccc-cccccccccccc","principalType":"Unknown"}]'
+      fi ;;
     "identity federated-credential list")
-      if [ -f "$STACK_DELETED" ]; then echo '[]'
-      else echo '[{"name":"boundary-gateway-r1a2b3c"}]'; fi
-      ;;
-    "identity federated-credential delete") ;;
-    "resource delete --ids"*)
-      if [[ "$*" == *"Microsoft.Compute/disks"* ]]; then : > "$DISK_DELETED"; fi
-      if [[ "$*" == *"virtualNetworkPeerings"* ]]; then : > "$PEERING_DELETED"; fi
-      ;;
-    "network vnet peering list")
-      if [ -f "$PEERING_DELETED" ]; then echo '[]'
-      else echo '[{"id":"/subscriptions/sub/resourceGroups/rg-platform/providers/Microsoft.Network/virtualNetworks/hub/virtualNetworkPeerings/to-old-site","name":"to-old-site","properties":{"remoteVirtualNetwork":{"id":"/subscriptions/sub/resourceGroups/rg-site/providers/Microsoft.Network/virtualNetworks/deleted"}}}]'; fi
-      ;;
-    "resource show --ids")
-      echo 'ERROR: (ResourceNotFound) remote VNet not found' >&2
-      return 1
-      ;;
-    "rest --method delete") ;;
-    *) echo '{}' ;;
+      if [ -f "$STATE_DIR/stack-deleted" ]; then echo '[]'
+      else echo '[{"name":"boundary-gateway-r1a2b3c"}]'; fi ;;
+    "network vnet peering")
+      if [ -f "$STATE_DIR/peering-deleted" ]; then echo '[]'; else
+        echo '[{"id":"/peer-old","name":"peer-platform-to-site-r333333",
+          "properties":{"remoteVirtualNetwork":{"id":"/deleted"}}},
+          {"id":"/peer-unrelated","name":"unrelated","properties":
+          {"remoteVirtualNetwork":{"id":"/deleted"}}}]'
+      fi ;;
+    "resource show --ids") echo 'ERROR: (ResourceNotFound) not found' >&2; return 1 ;;
+    "resource delete --ids")
+      case "$4" in
+        /disk) : > "$STATE_DIR/disk-deleted" ;;
+        /peer-old) : > "$STATE_DIR/peering-deleted" ;;
+      esac ;;
+    *) ;;
   esac
 }
 site_remove_run
 """,
-        {
-            "STACK_DELETED": str(tmp_path / "stack-deleted"),
-            "DISK_DELETED": str(tmp_path / "disk-deleted"),
-            "PEERING_DELETED": str(tmp_path / "peering-deleted"),
-        },
+        {"STATE_DIR": str(tmp_path), "VAULT_GROUP": vault_group},
     )
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == (0 if vault_group == "rg-site" else 1), (
+        result.stdout + result.stderr
+    )
     commands = result.stdout.splitlines()
-    role_delete = next(
-        index for index, line in enumerate(commands) if line.startswith("role assignment delete")
-    )
-    stack_delete = commands.index("stack delete")
-    disk_delete = next(
-        index for index, line in enumerate(commands) if "Microsoft.Compute/disks" in line
+    role_deletes = [
+        i for i, line in enumerate(commands) if line.startswith("role assignment delete")
+    ]
+    stack = commands.index("stack delete")
+    disk = next(
+        i for i, line in enumerate(commands) if line.startswith("resource delete --ids /disk")
     )
     secret_deletes = [
-        index for index, line in enumerate(commands) if line.startswith("rest --method delete")
+        i for i, line in enumerate(commands) if line.startswith("rest --method delete")
     ]
-    assert role_delete < stack_delete < disk_delete
-    assert len(secret_deletes) == 3
-    assert all(index > stack_delete for index in secret_deletes)
-    assert commands.index("identity federated-credential delete") < stack_delete
+    assert len(role_deletes) == 2 and max(role_deletes) < stack < disk
     assert not any(
-        "resource delete --ids /subscriptions/sub/resourceGroups/rg-platform/providers/Microsoft.KeyVault"
-        in line
-        or "resource delete --ids /subscriptions/sub/resourceGroups/rg-platform/providers/Microsoft.OperationalInsights"
-        in line
+        "role assignment delete --ids /assignments/unrelated" in line for line in commands
+    )
+    assert any("resource delete --ids /peer-old" in line for line in commands)
+    assert not any("resource delete --ids /peer-unrelated" in line for line in commands)
+    assert not any(
+        line.startswith("resource delete --ids ")
+        and ("Microsoft.KeyVault/vaults" in line or "Microsoft.OperationalInsights" in line)
         for line in commands
+    )
+    if vault_group == "rg-site":
+        assert len(secret_deletes) == 3 and all(i > stack for i in secret_deletes)
+    else:
+        assert not secret_deletes
+        assert "vault is outside the resource group" in result.stderr + result.stdout
+    assert (
+        next(
+            i
+            for i, line in enumerate(commands)
+            if line.startswith("identity federated-credential delete")
+        )
+        < stack
     )

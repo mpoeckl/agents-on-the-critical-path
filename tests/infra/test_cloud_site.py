@@ -784,6 +784,10 @@ case "$1 $2 $3" in
     ;;
   "stack group list") printf '%s\\n' "${AZ_SITE_STACKS:-[]}" ;;
   "stack group show")
+    if [ -f "$AZ_LOG.deleted.$name" ]; then
+      echo 'ERROR: (ResourceNotFound) stack not found' >&2
+      exit 1
+    fi
     case "$query" in
       tags.generation) echo g123abc ;;
       tags.createdAt) echo "${AZ_CREATED_AT:-2026-12-01T00:00:00Z}" ;;
@@ -800,6 +804,7 @@ case "$1 $2 $3" in
       outputs.resolverInboundIp.value) echo '"10.40.1.34"' ;;
       outputs.privateEndpointPrefix.value) echo '"10.40.2.0/24"' ;;
       outputs.keyVaultId.value) printf '"%s"\\n' "$AZ_KEY_VAULT_ID" ;;
+      parameters.keyVaultId.value) printf '"%s"\\n' "$AZ_KEY_VAULT_ID" ;;
       outputs.keyVaultName.value) echo '"kv-test"' ;;
       outputs.logAnalyticsWorkspaceId.value) printf '"%s"\\n' "$AZ_WORKSPACE_ID" ;;
       outputs.telemetryDataCollectionEndpointId.value)
@@ -901,7 +906,10 @@ case "$1 $2 $3" in
   "vm list-usage "*)
     printf '%s\\n' "${AZ_VM_USAGE:-}"
     ;;
-  "stack group delete") ;;
+  "stack group delete") touch "$AZ_LOG.deleted.$name" ;;
+  "identity list "*|"identity federated-credential list"|"role assignment list")
+    echo '[]'
+    ;;
   "connectedk8s list "*)
     if [ -f "$AZ_STATE_FILE" ]; then echo '[]'
     elif [ "${AZ_CLUSTER_EXISTS:-0}" = "1" ]; then
@@ -925,6 +933,7 @@ case "$1 $2 $3" in
   "k8s-configuration flux list")
     printf '%s\\n' "$AZ_FLUX_CONFIGURATIONS"
     ;;
+  "k8s-extension list "*) echo '[{"name":"flux"}]' ;;
   "vm boot-diagnostics get-boot-log") echo "${AZ_BOOT_LOG:-first-boot: ready}" ;;
   "vm get-instance-view "*) echo "${AZ_NODE_POWER_STATE:-PowerState/running}" ;;
   "vm run-command show")
@@ -1003,7 +1012,7 @@ printf '#cloud-config\\nwrite_files: []\\n'
             "providers/Microsoft.Network/virtualNetworks/cloud"
         ),
         "AZ_KEY_VAULT_ID": (
-            "/subscriptions/sub/resourceGroups/rg-platform/"
+            "/subscriptions/test-subscription/resourceGroups/rg-site/"
             "providers/Microsoft.KeyVault/vaults/kv-test"
         ),
         "AZ_WORKSPACE_ID": (
@@ -1045,6 +1054,7 @@ printf '#cloud-config\\nwrite_files: []\\n'
             ]
         ),
         "CP_WAIT_INTERVAL": "0",
+        "CP_STALL_SECONDS": "1",
         "CP_FIRST_BOOT_RENDERER": str(renderer),
         "AZURE_RESOURCE_GROUP": "rg-site",
         "AZURE_LOCATION": "swedencentral",
@@ -1065,6 +1075,7 @@ def run_command(
         text=True,
         env=env,
         cwd=ROOT,
+        timeout=30,
     )
 
 
@@ -1861,6 +1872,7 @@ cp_stack_settle_probe() {
   fi
   echo "$FINAL_STATE|0"
 }
+site_stack_setting() { :; }
 az() {
   case "$1 $2" in
     "account show") echo test-subscription ;;
@@ -1905,7 +1917,7 @@ site_remove_run
     else:
         assert result.returncode == 0, result.stdout + result.stderr
         assert int((tmp_path / "polled").read_text(encoding="utf-8")) >= 3
-        assert "Waiting for site stack operation" not in result.stdout
+        assert "Waiting for site stack operation" in result.stdout
         assert "cluster-removed\nstack-removed" in result.stdout
         assert "configuration-removed" not in result.stdout
         assert "verified" in result.stderr
@@ -1914,6 +1926,7 @@ site_remove_run
 def test_site_down_orders_configuration_cluster_and_stack_cleanup(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
+    # Direct removal replaces the former configuration redeployment.
     env, log = fake_az
     env["AZ_SITE_CONFIGURED"] = "true"
     env["AZ_CLUSTER_EXISTS"] = "1"
@@ -1931,23 +1944,22 @@ def test_site_down_orders_configuration_cluster_and_stack_cleanup(
         index for index, line in enumerate(commands) if line.startswith("stack group delete")
     )
     assert extension_delete < cluster_delete < stack_delete
+    flux_deletes = [line for line in commands if line.startswith("k8s-configuration flux delete")]
+    assert flux_deletes and all("--force" in line for line in flux_deletes)
+    assert all(commands.index(line) < extension_delete for line in flux_deletes)
+    assert "--force" in commands[extension_delete]
     secret_deletes = [
         index for index, line in enumerate(commands) if line.startswith("rest --method delete")
     ]
     assert len(secret_deletes) == 3
     assert all(index > stack_delete for index in secret_deletes)
-    assert (
-        "telemetry-platform-values:"
-        "/subscriptions/sub/resourceGroups/rg-platform/providers/"
-        "Microsoft.Insights/dataCollectionRules/telemetry:"
-        "https://logs.monitor.azure.com:https://traces.monitor.azure.com:"
-        "https://metrics.monitor.azure.com"
-    ) in commands
+    assert "--no-wait" in commands[stack_delete]
 
 
 def test_site_down_allows_absent_telemetry_outputs(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
+    # Direct removal does not need telemetry outputs for a redeployment.
     env, log = fake_az
     env["AZ_SITE_CONFIGURED"] = "true"
     env["AZ_CLUSTER_EXISTS"] = "1"
@@ -1960,12 +1972,15 @@ def test_site_down_allows_absent_telemetry_outputs(
         env[output] = "1"
     result = run_command(DOWN, env, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "telemetry-platform-values::::" in log.read_text(encoding="utf-8")
+    commands = log.read_text(encoding="utf-8")
+    assert "stack group create" not in commands
+    assert "stack group delete" in commands
 
 
 def test_site_down_reads_a_failed_stack_from_its_parameters(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
+    # Direct removal also handles failed stacks without redeploying their parameters.
     env, log = fake_az
     # A failed deployment leaves the stack without outputs; the parameters of that deployment
     # still hold the identity mode, the issuer and whether the configuration was applied.
@@ -1976,31 +1991,28 @@ def test_site_down_reads_a_failed_stack_from_its_parameters(
     result = run_command(DOWN, env, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
     commands = log.read_text(encoding="utf-8").splitlines()
-    assert any("--query parameters.identityMode.value" in line for line in commands)
-    assert "build-params:false:https://issuer-parameter.test:false:{}" in commands
-    update = next(
-        index for index, line in enumerate(commands) if line.startswith("stack group create")
-    )
+    assert not any(line.startswith("stack group create") for line in commands)
     cluster_delete = next(
         index for index, line in enumerate(commands) if line.startswith("resource delete --ids")
     )
     stack_delete = next(
         index for index, line in enumerate(commands) if line.startswith("stack group delete")
     )
-    assert update < cluster_delete < stack_delete
+    assert cluster_delete < stack_delete
 
 
 def test_site_down_continues_when_the_configuration_update_fails(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
+    # A failing create is irrelevant because direct cleanup no longer redeploys.
     env, log = fake_az
     env["AZ_SITE_CONFIGURED"] = "true"
     env["AZ_CLUSTER_EXISTS"] = "1"
     env["AZ_CREATE_FAIL"] = "1"
     result = run_command(DOWN, env, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "The cluster configuration could not be removed first" in result.stdout
     commands = log.read_text(encoding="utf-8")
+    assert "stack group create" not in commands
     assert "resource delete --ids" in commands
     assert "stack group delete" in commands
 
@@ -2011,9 +2023,19 @@ def test_site_down_fails_when_a_tagged_resource_remains(
     env, _ = fake_az
     env["AZ_REMAINING_RESOURCES"] = json.dumps(
         [
-            {"name": "leftover", "type": "Example/resource", "tags": {"run": RUN}},
-            {"name": "other-run", "type": "Example/resource", "tags": {"run": "r999999"}},
-            {"name": "untagged", "type": "Example/resource", "tags": None},
+            {
+                "id": "/leftover",
+                "name": "leftover",
+                "type": "Example/resource",
+                "tags": {"run": RUN},
+            },
+            {
+                "id": "/other-run",
+                "name": "other-run",
+                "type": "Example/resource",
+                "tags": {"run": "r999999"},
+            },
+            {"id": "/untagged", "name": "untagged", "type": "Example/resource", "tags": None},
         ]
     )
     result = run_command(DOWN, env, RUN)
@@ -2102,17 +2124,32 @@ az() {
     "connectedk8s list "*)
       echo '[{"id":"other","tags":{"run":"r333333","layer":"site"}}]'
       ;;
+    "account show "*) echo test-subscription ;;
+    "identity list "*|"role assignment list"|"resource list "*) echo '[]' ;;
     *) echo unexpected; return 1 ;;
   esac
 }
 cp_stack_state() {
-  if [ -f "$AZ_STATE_FILE" ]; then echo succeeded
-  else touch "$AZ_STATE_FILE"; echo deploying; fi
+  if [ -f "$AZ_STATE_FILE.settled" ]; then echo succeeded
+  else echo deploying; fi
+}
+cp_stack_settle_probe() {
+  local polls=0
+  [ ! -f "$AZ_STATE_FILE.polls" ] || read -r polls < "$AZ_STATE_FILE.polls"
+  polls=$((polls + 1))
+  echo "$polls" > "$AZ_STATE_FILE.polls"
+  if [ "$polls" -lt 3 ]; then echo "deploying|$polls"; return 1; fi
+  touch "$AZ_STATE_FILE.settled"
+  echo 'succeeded|0'
 }
 site_load_stack_settings() { :; }
+site_stack_setting() { :; }
 cp_stack_output() { echo false; }
 site_remove_cluster() { :; }
-cp_stack_down() { echo "removed:$CP_RUN_ID"; }
+cp_stack_down() {
+  [ "$(cat "$AZ_STATE_FILE.polls")" -ge 3 ] || return 1
+  echo "removed:$CP_RUN_ID"
+}
 site_tagged_resources() { :; }
 site_sweep false r111111
 """,
@@ -2122,6 +2159,7 @@ site_sweep false r111111
         capture_output=True,
         text=True,
         check=False,
+        timeout=10,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Waiting for site stack operation in state deploying." in result.stdout

@@ -15,9 +15,6 @@ TIER_LOG_LINES=""
 TIER_SUMMARY=""
 TIER_QUERY_BODY=""
 TIER_CONFIGURATION_STATE=""
-# Time kept for the failure report within the deadline; the removal of the test configuration
-# runs after it.
-TIER_REPORT_RESERVE_SECONDS=420
 
 tier_new_run_id() {
   printf 't%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
@@ -39,7 +36,15 @@ tier_configuration_terminal() {
       TIER_JOB_STATE="passed"
       return 0
       ;;
-    non-compliant|failed)
+    non-compliant)
+      if tier_query_logs && jq -e '.failed > 0' <<<"$TIER_SUMMARY" >/dev/null; then
+        TIER_JOB_STATE="failed"
+        return 0
+      fi
+      printf '%s\n' "$state"
+      return 1
+      ;;
+    failed)
       TIER_JOB_STATE="failed"
       return 0
       ;;
@@ -275,48 +280,23 @@ main() {
   cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" none ||
     return 1
 
-  local job_wait=900 remaining wait_status
-  remaining="$(cp_remaining)"
-  if (( remaining > TIER_REPORT_RESERVE_SECONDS )); then
-    (( job_wait <= remaining - TIER_REPORT_RESERVE_SECONDS )) ||
-      job_wait=$((remaining - TIER_REPORT_RESERVE_SECONDS))
-  else
-    job_wait=0
-  fi
-  local CP_WAIT_LIMIT_END=$((SECONDS + job_wait))
-  if cp_wait_progress "Tier A test Job" 900 tier_configuration_terminal; then
+  local wait_stall="${CP_STALL_SECONDS:-1200}" wait_status
+  if cp_wait_progress "Tier A test Job" "$wait_stall" tier_configuration_terminal; then
     :
   else
     wait_status=$?
-    if (( wait_status == 1 && SECONDS >= CP_WAIT_LIMIT_END )); then
-      printf 'Timed out waiting for Tier A test Job after %ss.\n' "$job_wait"
-    fi
-    tier_report_failure
+    tier_report_failure || true
     case "$wait_status" in
       4|75) return "$wait_status" ;;
       *) return 1 ;;
     esac
   fi
   echo "Tier A test configuration: ${TIER_CONFIGURATION_STATE}"
-  local log_wait
-  log_wait="${TIER_A_LOG_WAIT_SECONDS:-900}"
-  [[ "$log_wait" =~ ^[0-9]+$ ]] || log_wait=900
-  remaining="$(cp_remaining)"
-  if (( remaining > TIER_REPORT_RESERVE_SECONDS )); then
-    (( log_wait <= remaining - TIER_REPORT_RESERVE_SECONDS )) ||
-      log_wait=$((remaining - TIER_REPORT_RESERVE_SECONDS))
-  else
-    log_wait=0
-  fi
-  CP_WAIT_LIMIT_END=$((SECONDS + log_wait))
-  if cp_wait_progress "Tier A result logs" 900 tier_logs_ready; then
+  if cp_wait_progress "Tier A result logs" "$wait_stall" tier_logs_ready; then
     :
   else
     wait_status=$?
-    if (( wait_status == 1 && SECONDS >= CP_WAIT_LIMIT_END )); then
-      printf 'Timed out waiting for Tier A result logs after %ss.\n' "$log_wait"
-    fi
-    tier_report_failure
+    tier_report_failure || true
     case "$wait_status" in
       4|75) return "$wait_status" ;;
       *) return 1 ;;

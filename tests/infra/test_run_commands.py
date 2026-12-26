@@ -6,12 +6,32 @@ import re
 import signal
 import subprocess  # noqa: S404
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMANDS = ROOT / "scripts/azure-ops.d"
+
+
+@contextmanager
+def process_group(
+    args: list[str], env: dict[str, str], **kwargs: object
+) -> Iterator[subprocess.Popen[str]]:
+    process = subprocess.Popen(  # noqa: S603
+        args, env=env, start_new_session=True, **kwargs
+    )
+    try:
+        yield process
+    finally:
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
 
 
 @pytest.fixture
@@ -33,6 +53,7 @@ touch "$STATE/ready"
 wait
 """
     )
+    (fake / "sweep.sh").write_text("exit 0\n")
     az = tmp_path / "az"
     az.write_text(
         """#!/usr/bin/env python3
@@ -51,8 +72,14 @@ def output(value):
 if a[:3] == ["stack", "group", "list"]:
     (s / "sweeping").touch()
     output([] if (s / "removed").exists() or not run else [
-        {"name": "cp-site-" + run, "tags": {"run": run}, "provisioningState": "deploying"}])
+        {"name": "cp-site-" + run, "tags": {"run": run},
+         "provisioningState": "succeeded"}])
 elif a[:3] == ["stack", "group", "show"]:
+    if "--query" not in a:
+        output({"properties": {"provisioningState": "succeeded" if
+               (s / "sweeping").exists() else "deploying" if (s / "ready").exists()
+               else "not-found", "resources": []}})
+        raise SystemExit(0)
     q = a[a.index("--query") + 1]
     if q == "provisioningState":
         if (s / "removed").exists():
@@ -72,6 +99,10 @@ elif a[:3] == ["stack", "group", "delete"]:
     (s / "removed").touch()
 elif a[:2] == ["connectedk8s", "list"]:
     output([])
+elif a[:2] == ["identity", "list"]:
+    output([])
+elif a[:2] == ["role", "assignment"] and a[2:3] == ["list"]:
+    output([])
 elif a[:2] == ["resource", "list"]:
     output([{"name": "resource-" + run, "type": "test", "tags": {"run": run}}]
            if (s / "ready").exists() and
@@ -85,6 +116,7 @@ elif a[:2] == ["extension", "show"]:
         "STATE": str(state),
         "CP_COMMAND_DIR": str(fake),
         "CP_WAIT_INTERVAL": "0",
+        "CP_STALL_SECONDS": "5",
         "AZURE_RESOURCE_GROUP": "test-group",
         "AZURE_LOCATION": "swedencentral",
         "AZURE_SUBSCRIPTION_ID": "test-subscription",
@@ -93,14 +125,12 @@ elif a[:2] == ["extension", "show"]:
 
 
 def run(name: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603
-        ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42"],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=15,
-    )
+    args = ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42"]
+    with process_group(
+        args, env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as process:
+        stdout, stderr = process.communicate(timeout=15)
+        return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
 def assert_private(result: subprocess.CompletedProcess[str]) -> None:
@@ -178,7 +208,14 @@ echo "result $1 11111111-2222-3333-4444-555555555555"
     assert len(runs) == 1
     assert "| Step | Result | Minutes |" in result.stdout
     assert f"| {failure or 'site-down'} | {'failed' if failure else 'passed'} |" in result.stdout
-    assert_private(result)
+    assert_private(
+        subprocess.CompletedProcess(
+            result.args,
+            result.returncode,
+            re.sub(r"r[0-9a-f]{6}", "<run>", result.stdout),
+            result.stderr,
+        )
+    )
 
 
 def test_tier_a_run_reuses_supplied_run(
@@ -404,7 +441,7 @@ def test_tier_a_run_leaves_run_after_term(commands: tuple[dict[str, str], Path])
         'read -r _ < "$STATE/block-pipe"\n'
     )
     (fake / "site-down.sh").write_text('echo "$1" > "$STATE/down"\n')
-    with subprocess.Popen(  # noqa: S603
+    with process_group(
         ["/bin/bash", str(COMMANDS / "tier-a-run.sh"), "0123456-42"],
         env=env | {"CP_RUN_ID": "r123abc", "CP_TIER_A_STEP_GRACE_SECONDS": "1"},
         stdout=subprocess.PIPE,
@@ -436,7 +473,7 @@ def test_dispatcher_stops_tier_a_step(
         "while :; do read -r -t 0.1 -u 3 _ || :; done\n"
     )
     (fake / "site-down.sh").write_text('touch "$STATE/down"\n')
-    with subprocess.Popen(  # noqa: S603
+    with process_group(
         [
             "/bin/bash",
             str(ROOT / "deploy.sh"),
@@ -460,7 +497,6 @@ def test_dispatcher_stops_tier_a_step(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        start_new_session=True,
     ) as process:
         deadline = time.monotonic() + 10
         while not (state / "ready").exists() and time.monotonic() < deadline:
@@ -507,7 +543,7 @@ def test_cancel_check_sweeps_after_term(commands: tuple[dict[str, str], Path]) -
         'echo "$1" > "$STATE/run"\ntrap \'touch "$STATE/trapped"\' EXIT\n'
         'echo ready > "$STATE/ready-pipe"\nread -r _ < "$STATE/block-pipe"\n'
     )
-    with subprocess.Popen(  # noqa: S603
+    with process_group(
         ["/bin/bash", str(COMMANDS / "cancel-check.sh"), "0123456-42"],
         env=env,
         stdout=subprocess.PIPE,
@@ -563,7 +599,7 @@ def test_signal_before_child_process_group_exists_does_not_block_cleanup(
     )
     wrapper.chmod(0o755)
     (Path(env["CP_COMMAND_DIR"]) / "site-down.sh").write_text('touch "$STATE/down"\n')
-    with subprocess.Popen(  # noqa: S603
+    with process_group(
         ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42"],
         env=env | {"CP_TIER_A_STEP_GRACE_SECONDS": "1"},
         stdout=subprocess.PIPE,

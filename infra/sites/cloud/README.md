@@ -333,7 +333,7 @@ sweep <run>` targets one run, and `./deploy.sh sweep --all` selects every
 `cp-site-*` stack. The site-up command performs the stale sweep before creating
 a new run.
 
-Neither `site-down` nor `sweep` deletes the join secret; it is left to expire.
+Removal deletes the run's join, SQL and VPN secrets after deleting the stack.
 On a retry of an existing run, `site-up` retains its unexpired run secrets so
 that they still match the running resources. If a required secret is missing or
 expired, remove the run before creating it again.
@@ -377,7 +377,7 @@ separate commands.
 A real job cancellation can kill the runner before its cleanup finishes.
 After such a cancellation, `./deploy.sh sweep` or the stale-run sweep of the
 next deploying command removes the remains when eligible under the age limits
-above; `./deploy.sh sweep --all` selects them immediately. The supervisor runs
+above; `./deploy.sh sweep --all` selects them immediately. Operators can run
 `sweep` and `status` at the end of each test session; there is no scheduled
 sweep. Run IDs are unmasked for `tier-a-run`; `cancel-check` and other
 identifiers remain sanitised.

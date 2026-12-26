@@ -641,11 +641,24 @@ site_cluster_connected() {
 }
 
 site_cluster_absent() {
-  local clusters cluster_id
+  local clusters cluster_state
   clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  cluster_id="$(jq -er --arg name "$(site_cluster_name)" --arg run "$CP_RUN_ID" \
-    '.[] | select(.name == $name and .tags.run == $run) | .id' <<<"$clusters" | head -n 1 || true)"
-  [ -z "$cluster_id" ]
+  jq -e 'type == "array"' <<<"$clusters" >/dev/null 2>&1 || {
+    echo "The site connected cluster list is invalid." >&2
+    return 2
+  }
+  cluster_state="$(jq -r --arg name "$(site_cluster_name)" --arg run "$CP_RUN_ID" \
+    '.[] | select(.name == $name and .tags.run == $run) |
+    (.provisioningState // .properties.provisioningState // "unknown") | ascii_downcase' \
+    <<<"$clusters" | head -n 1)"
+  [ -n "$cluster_state" ] || return 0
+  case "$cluster_state" in
+    deleting|deletingresources|running)
+      # shellcheck disable=SC2034
+      CP_WAIT_ACTIVE=true ;;
+  esac
+  printf '%s\n' "$cluster_state"
+  return 1
 }
 
 site_flux_compliant() {
@@ -886,10 +899,14 @@ site_node_diagnostics() {
 }
 
 site_remove_cluster() {
-  local cluster_name clusters cluster_id configurations extensions output name message status=0
+  local cluster_name clusters cluster_id configurations extensions output name message status=0 failed=0
   cluster_name="$(site_cluster_name)"
-  if ! clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json \
+  if clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json \
     --only-show-errors 2>&1)"; then
+    :
+  else
+    status=$?
+    [ "$status" -ne 75 ] || return 75
     cp_is_not_found "$clusters" && return 0
     message="$(cp_wait_error_message "$clusters")"
     printf 'Could not list the site connected cluster (code %s).\n' \
@@ -897,14 +914,21 @@ site_remove_cluster() {
     [ -z "$message" ] || printf '%s\n' "$message" >&2
     return 1
   fi
+  jq -e 'type == "array"' <<<"$clusters" >/dev/null 2>&1 || {
+    echo "The site connected cluster list is invalid." >&2
+    return 1
+  }
   cluster_id="$(jq -er --arg name "$cluster_name" --arg run "$CP_RUN_ID" \
     '.[] | select(.name == $name and (.tags.run // $run) == $run) | .id' \
     <<<"$clusters" 2>/dev/null | head -n 1 || true)"
   [ -z "$cluster_id" ] && return 0
 
+  status=0
   configurations="$(az k8s-configuration flux list --cluster-name "$cluster_name" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
-    --only-show-errors 2>&1)" || {
+    --only-show-errors 2>&1)" || status=$?
+  if (( status != 0 )); then
+    [ "$status" -ne 75 ] || return 75
     if cp_is_not_found "$configurations"; then
       configurations='[]'
     else
@@ -912,50 +936,65 @@ site_remove_cluster() {
       printf 'Could not list site Flux configurations (code %s).\n' \
         "$(cp_az_error_code "$configurations")" >&2
       [ -z "$message" ] || printf '%s\n' "$message" >&2
+      failed=1
       configurations='[]'
     fi
-  }
+  fi
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     if output="$(az k8s-configuration flux delete --name "$name" \
       --cluster-name "$cluster_name" --resource-group "$RG_SITE" \
       --cluster-type connectedClusters --force --yes --only-show-errors 2>&1)"; then
       :
-    elif ! cp_is_not_found "$output"; then
+    else
+      status=$?
+      [ "$status" -ne 75 ] || return 75
+      cp_is_not_found "$output" && continue
       message="$(cp_wait_error_message "$output")"
       printf 'Could not remove site Flux configuration (code %s).\n' \
         "$(cp_az_error_code "$output")" >&2
       [ -z "$message" ] || printf '%s\n' "$message" >&2
+      failed=1
     fi
   done < <(jq -r '.[]? | .name // empty' <<<"$configurations" 2>/dev/null)
 
+  status=0
   extensions="$(az k8s-extension list --cluster-name "$cluster_name" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
-    --only-show-errors 2>&1)" || {
+    --only-show-errors 2>&1)" || status=$?
+  if (( status != 0 )); then
+    [ "$status" -ne 75 ] || return 75
     if cp_is_not_found "$extensions"; then extensions='[]'
     else
       message="$(cp_wait_error_message "$extensions")"
       printf 'Could not list site extensions (code %s).\n' \
         "$(cp_az_error_code "$extensions")" >&2
       [ -z "$message" ] || printf '%s\n' "$message" >&2
+      failed=1
       extensions='[]'
     fi
-  }
+  fi
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     if output="$(az k8s-extension delete --cluster-name "$cluster_name" \
       --resource-group "$RG_SITE" --cluster-type connectedClusters --name "$name" \
       --force --yes --no-wait --only-show-errors 2>&1)"; then
       :
-    elif ! cp_is_not_found "$output"; then
+    else
+      status=$?
+      [ "$status" -ne 75 ] || return 75
+      cp_is_not_found "$output" && continue
       message="$(cp_wait_error_message "$output")"
       printf 'Could not remove site extension (code %s).\n' \
         "$(cp_az_error_code "$output")" >&2
       [ -z "$message" ] || printf '%s\n' "$message" >&2
+      failed=1
     fi
   done < <(jq -r '.[]? | .name // empty' <<<"$extensions" 2>/dev/null)
 
-  output="$(az resource delete --ids "$cluster_id" --only-show-errors 2>&1)" || status=$?
+  status=0
+  output="$(az resource delete --ids "$cluster_id" --no-wait --only-show-errors 2>&1)" || status=$?
+  [ "$status" -ne 75 ] || return 75
   if (( status != 0 )) && ! cp_is_not_found "$output"; then
     message="$(cp_wait_error_message "$output")"
     printf 'Could not remove the site connected cluster (code %s).\n' \
@@ -965,11 +1004,12 @@ site_remove_cluster() {
   fi
   cp_wait_progress "connected cluster deletion" "${CP_STALL_SECONDS:-1200}" \
     site_cluster_absent || return $?
+  [ "$failed" -eq 0 ]
 }
 
 site_tagged_resources() {
   local resources identities assignments id type name run_tag remote peerings principal_id scope_id
-  local identity response row
+  local identity row
   local -A principals=()
   local -a identity_names=()
   resources="$(az resource list --resource-group "$RG_SITE" -o json \
@@ -977,6 +1017,7 @@ site_tagged_resources() {
     if cp_is_not_found "$resources"; then return 0; fi
     printf 'Could not verify run resources (code %s).\n' \
       "$(cp_az_error_code "$resources")" >&2
+    cp_wait_error_message "$resources" >&2
     return 1
   }
   jq -e 'type == "array"' <<<"$resources" >/dev/null 2>&1 || {
@@ -999,6 +1040,7 @@ site_tagged_resources() {
     if ! cp_is_not_found "$identities"; then
       printf 'Could not verify run identities (code %s).\n' \
         "$(cp_az_error_code "$identities")" >&2
+      cp_wait_error_message "$identities" >&2
       return 1
     fi
     identities='[]'
@@ -1021,6 +1063,7 @@ site_tagged_resources() {
       if cp_is_not_found "$assignments"; then continue; fi
       printf 'Could not verify run federated credentials (code %s).\n' \
         "$(cp_az_error_code "$assignments")" >&2
+      cp_wait_error_message "$assignments" >&2
       return 1
     fi
     jq -r --arg run "$CP_RUN_ID" '
@@ -1038,6 +1081,7 @@ site_tagged_resources() {
     --fill-principal-name false -o json --only-show-errors 2>&1)" || {
     printf 'Could not verify run role assignments (code %s).\n' \
       "$(cp_az_error_code "$assignments")" >&2
+    cp_wait_error_message "$assignments" >&2
     return 1
   }
   jq -e 'type == "array"' <<<"$assignments" >/dev/null 2>&1 || {
@@ -1047,12 +1091,9 @@ site_tagged_resources() {
   jq -r --arg prefix "$scope_id" --arg run "$CP_RUN_ID" \
     --argjson principals "$(printf '%s\n' "${!principals[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')" '
     .[] | ((.principalId // "") | ascii_downcase) as $principal |
-    ((.principalName // "") | ascii_downcase) as $principal_name |
-    ((.principalType // "") | ascii_downcase) as $principal_type |
     ((.description // "") | startswith("cp-run=" + $run + "/")) as $run_description |
     select(((.scope // "") == $prefix or (.scope // "" | startswith($prefix + "/"))) and
-      (($principals | index($principal)) != null or $run_description or
-       $principal_name == "unknown" or $principal_type == "unknown"))
+      (($principals | index($principal)) != null or $run_description))
     | [(.id // ""), "Microsoft.Authorization/roleAssignments"] | @tsv
   ' <<<"$assignments"
 
@@ -1062,22 +1103,13 @@ site_tagged_resources() {
       --vnet-name "$name" -o json --only-show-errors 2>&1)" || {
       printf 'Could not verify site peerings (code %s).\n' \
         "$(cp_az_error_code "$peerings")" >&2
+      cp_wait_error_message "$peerings" >&2
       return 1
     }
     while IFS=$'\t' read -r remote row; do
       [ -n "$row" ] || continue
       if [[ "$row" == *"$CP_RUN_ID"* ]] || [[ "$remote" == *"$CP_RUN_ID"* ]]; then
         printf '%s\t%s\n' "$row" "Microsoft.Network/virtualNetworks/virtualNetworkPeerings"
-      elif [ -n "$remote" ]; then
-        if response="$(az resource show --ids "$remote" -o json --only-show-errors 2>&1)"; then
-          :
-        elif cp_is_not_found "$response"; then
-          printf '%s\t%s\n' "$row" "Microsoft.Network/virtualNetworks/virtualNetworkPeerings"
-        else
-          printf 'Could not verify a peering remote VNet (code %s).\n' \
-            "$(cp_az_error_code "$response")" >&2
-          return 1
-        fi
       fi
     done < <(jq -r '.[]? | [(.properties.remoteVirtualNetwork.id // .remoteVirtualNetwork.id // ""),
       (.id // "")] | @tsv' <<<"$peerings")
@@ -1148,12 +1180,9 @@ site_remove_run() {
     done < <(jq -r --arg prefix "$scope_id" --arg run "$CP_RUN_ID" \
       --argjson principals "$principal_json" '
       .[] | ((.principalId // "") | ascii_downcase) as $principal |
-      ((.principalName // "") | ascii_downcase) as $name |
-      ((.principalType // "") | ascii_downcase) as $principal_type |
       ((.description // "") | startswith("cp-run=" + $run + "/")) as $run_description |
       select(((.scope // "") == $prefix or (.scope // "" | startswith($prefix + "/"))) and
-        (($principals | index($principal)) != null or $run_description or
-         $name == "unknown" or $principal_type == "unknown"))
+        (($principals | index($principal)) != null or $run_description))
       | .id // empty
     ' <<<"$assignments")
   elif ! cp_is_not_found "$assignments"; then
@@ -1197,9 +1226,12 @@ site_remove_run() {
   fi
 
   SITE_PHASE="delete connected cluster"
-  site_remove_cluster || cleanup_failed=1
+  local cluster_status=0
+  site_remove_cluster || cluster_status=$?
+  [ "$cluster_status" -ne 75 ] || return 75
+  [ "$cluster_status" -eq 0 ] || cleanup_failed=1
   SITE_PHASE="delete site stack"
-  cp_stack_down "$SITE_STACK" "$RG_SITE" || return $?
+  CP_STACK_NO_WAIT=true cp_stack_down "$SITE_STACK" "$RG_SITE" || return $?
 
   if ! resources="$(az resource list --resource-group "$RG_SITE" -o json \
     --only-show-errors 2>&1)"; then
@@ -1244,8 +1276,11 @@ site_remove_run() {
     fi
     while IFS=$'\t' read -r peering_id name remote; do
       [ -n "$peering_id" ] || continue
-      if [[ "$name" == *"$CP_RUN_ID"* ]] || [[ "$peering_id" == *"$CP_RUN_ID"* ]]; then
+      if [[ "$name" == "peer-platform-to-site-$CP_RUN_ID" ||
+            "$name" == "peer-cloud-to-site-$CP_RUN_ID" ]]; then
         :
+      elif [[ ! "$name" =~ ^peer-(platform|cloud)-to-site-r[0-9a-f]{6}$ ]]; then
+        continue
       elif [ -z "$remote" ]; then
         continue
       elif response="$(az resource show --ids "$remote" -o json --only-show-errors 2>&1)"; then
@@ -1268,6 +1303,17 @@ site_remove_run() {
   done < <(jq -r '.[] | select((.type // "" | ascii_downcase) == "microsoft.network/virtualnetworks"
     and ((.tags.layer // "") == "platform" or (.tags.layer // "") == "cloud"))
     | [(.id // ""), (.name // "")] | @tsv' <<<"$resources")
+  if [ -n "${vault_id:-}" ] && ! jq -en --arg scope "$scope_id" --arg vault "$vault_id" '
+      ($scope | ascii_downcase) as $scope |
+      ($vault | ascii_downcase) as $vault |
+      ($scope + "/providers/microsoft.keyvault/vaults/") as $prefix |
+      ($vault | startswith($prefix)) and
+      (($vault | ltrimstr($prefix)) | length > 0 and (contains("/") | not))
+    ' >/dev/null; then
+    echo "The site run vault is outside the resource group or has an invalid ID." >&2
+    cleanup_failed=1
+    vault_id=""
+  fi
   if [ -n "${vault_id:-}" ]; then
     for name in "site-${CP_RUN_ID}-join" "site-${CP_RUN_ID}-sql" \
       "site-${CP_RUN_ID}-vpn"; do
