@@ -195,12 +195,21 @@ tier_remove_configuration() {
     infra/sites/cloud/main.bicep "$SITE_PARAMETERS" none
 }
 
+tier_deadline_expired() {
+  (( $(cp_remaining) <= 0 )) ||
+    { [ -n "${CP_MAX_END_EPOCH:-}" ] && (( $(date +%s) >= 10#$CP_MAX_END_EPOCH )); }
+}
+
 tier_on_exit() {
   local status=$? cleanup_status
   trap - EXIT
+  if [ "$status" -eq 0 ] && tier_deadline_expired; then status=75; fi
   if [ "$TIER_CONFIGURATION_UPDATE_STARTED" = true ] &&
     [ "$TIER_KEEP_CONFIGURATION" != true ]; then
-    if tier_remove_configuration; then
+    if [ "$status" -eq 75 ] || tier_deadline_expired; then
+      echo "Tier A test configuration retained; resume the test or remove the site."
+      if [ "$status" -eq 0 ]; then status=75; fi
+    elif tier_remove_configuration; then
       :
     else
       cleanup_status=$?
@@ -224,13 +233,24 @@ main() {
   }
   cp_init || return 1
   cp_deadline 30 || return 1
-  if [ -n "${CP_MAX_MINUTES:-}" ] && [ -n "${CP_TIER_A_TEST_BUDGET_SECONDS:-}" ]; then
+  if [ -n "${CP_MAX_END_EPOCH:-}" ] && [[ ! "$CP_MAX_END_EPOCH" =~ ^[0-9]{1,12}$ ]]; then
+    echo "Invalid command deadline."
+    return 2
+  fi
+  if [ -n "${CP_TIER_A_TEST_BUDGET_SECONDS:-}" ]; then
     [[ "$CP_TIER_A_TEST_BUDGET_SECONDS" =~ ^[0-9]{1,6}$ ]] || {
       echo "Invalid Tier A test budget."
       return 2
     }
     local budget_deadline=$((SECONDS + 10#$CP_TIER_A_TEST_BUDGET_SECONDS))
-    (( CP_DEADLINE <= budget_deadline )) || CP_DEADLINE="$budget_deadline"
+    local budget_epoch=$(($(date +%s) + 10#$CP_TIER_A_TEST_BUDGET_SECONDS))
+    if (( CP_DEADLINE == 0 || CP_DEADLINE > budget_deadline )); then
+      CP_DEADLINE="$budget_deadline"
+    fi
+    if [ -z "${CP_MAX_END_EPOCH:-}" ] || (( budget_epoch < 10#$CP_MAX_END_EPOCH )); then
+      CP_MAX_END_EPOCH="$budget_epoch"
+      export CP_MAX_END_EPOCH
+    fi
   fi
   CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
   export CP_NAME_PREFIX
@@ -241,6 +261,8 @@ main() {
   trap tier_on_exit EXIT
 
   local state configured customer_id
+  if tier_deadline_expired; then return 75; fi
+  cp_stack_settle "$SITE_STACK" "$RG_SITE" || return $?
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
   [ "$state" = succeeded ] || {
     echo "The site stack must have succeeded before a Tier A test."
@@ -289,7 +311,9 @@ main() {
     :
   else
     wait_status=$?
-    tier_report_failure || true
+    if [ "$wait_status" -ne 75 ] && ! tier_deadline_expired; then
+      tier_report_failure || true
+    fi
     case "$wait_status" in
       4|75) return "$wait_status" ;;
       *) return 1 ;;
@@ -300,7 +324,9 @@ main() {
     :
   else
     wait_status=$?
-    tier_report_failure || true
+    if [ "$wait_status" -ne 75 ] && ! tier_deadline_expired; then
+      tier_report_failure || true
+    fi
     case "$wait_status" in
       4|75) return "$wait_status" ;;
       *) return 1 ;;
