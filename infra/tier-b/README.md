@@ -127,7 +127,9 @@ repeats the apply. At the maximum run time, the command exits 75 and prints the
 resume command in its `RESULT` line; the operator reruns it.
 
 The SQL Server extension wait reports state changes with elapsed seconds, for
-example `Creating (elapsed 60s)` and `Succeeded (elapsed 120s)`. Azure CLI
+example `Creating (elapsed 60s)` and `Succeeded (elapsed 120s)`. It stalls after
+3600 seconds without a state change; `CP_SQL_EXTENSION_STALL_SECONDS` overrides
+that limit. Azure CLI
 privacy notices and ordinary output are filtered out, settings are not printed,
 and the same first-deployment JSON privacy filtering is used for aksarc reads.
 

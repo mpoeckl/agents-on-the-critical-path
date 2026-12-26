@@ -63,7 +63,9 @@ the same 1200-second default and override. The SQL gallery image import wait tra
 increasing progress percentage or downloaded size and treats 1800 seconds without
 progress as stalled; `CP_IMAGE_STALL_SECONDS` overrides that limit. The Kubernetes
 node image readiness wait treats 3600 seconds without change as stalled;
-`CP_KUBERNETES_IMAGE_STALL_SECONDS` overrides that limit. An optional
+`CP_KUBERNETES_IMAGE_STALL_SECONDS` overrides that limit. The SQL extension
+wait also uses a 3600-second window, overridden by
+`CP_SQL_EXTENSION_STALL_SECONDS`. An optional
 maximum run time can end a wait before its stall limit. At that limit, a resumable
 command exits 75 and prints its continuation in the `RESULT` line.
 `./deploy.sh --max-minutes` accepts a positive number of minutes; zero is invalid

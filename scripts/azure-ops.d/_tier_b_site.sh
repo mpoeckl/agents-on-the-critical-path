@@ -1726,8 +1726,8 @@ tier_b_site_sql_extension_state() {
 }
 
 tier_b_site_wait_sql_extension() {
-  local state previous="" started="$SECONDS" changed="$SECONDS" elapsed remaining delay active status
-  local stall="${CP_STALL_SECONDS:-1200}"
+  local state previous="" started="$SECONDS" changed="$SECONDS" elapsed remaining delay status
+  local stall="${CP_SQL_EXTENSION_STALL_SECONDS:-3600}"
   [[ "$stall" =~ ^[1-9][0-9]*$ ]] || return 1
   while true; do
     status=0
@@ -1739,11 +1739,8 @@ tier_b_site_wait_sql_extension() {
       previous="$state"
       changed=$SECONDS
     fi
-    active=false
     case "${state,,}" in
       not-found|succeeded|failed|canceled|cancelled) return 0 ;;
-      creating|updating|installing|running|accepted|inprogress|provisioning|pending|notstarted)
-        changed=$SECONDS; active=true ;;
     esac
     remaining="$(cp_remaining)"
     (( remaining > 1 )) || return 2
@@ -1752,7 +1749,7 @@ tier_b_site_wait_sql_extension() {
       return 4
     fi
     delay=60
-    if [ "$active" = false ] && (( delay > stall - (SECONDS - changed) )); then
+    if (( delay > stall - (SECONDS - changed) )); then
       delay=$((stall - (SECONDS - changed)))
     fi
     (( delay <= remaining )) || delay="$remaining"

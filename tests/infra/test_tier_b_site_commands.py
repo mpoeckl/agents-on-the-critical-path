@@ -4850,7 +4850,7 @@ else:
     assert "settings" not in result.stdout + result.stderr
 
 
-def test_site_sql_extension_wait_continues_to_deadline_and_renews_sign_in(tmp_path: Path) -> None:
+def test_site_sql_extension_wait_deadline_before_stall_renews_sign_in(tmp_path: Path) -> None:
     env = _environment(
         tmp_path,
         """#!/usr/bin/env python3
@@ -4934,7 +4934,7 @@ def test_site_sql_extension_stalls_without_an_active_operation() -> None:
     command = """
 source scripts/azure-ops.d/_tier_b_site.sh
 unset SECONDS; SECONDS=0
-CP_DEADLINE=60; CP_STALL_SECONDS=2
+CP_DEADLINE=60; CP_SQL_EXTENSION_STALL_SECONDS=2
 cp_sleep() { SECONDS=$((SECONDS + $1)); }
 tier_b_site_sql_extension_state() { echo unknown; }
 tier_b_site_wait_sql_extension
@@ -4944,6 +4944,22 @@ tier_b_site_wait_sql_extension
     )
     assert result.returncode == 4, result.stdout + result.stderr
     assert "SQL Server extension stalled" in result.stderr
+
+
+def test_site_sql_extension_stalls_if_creating_does_not_change() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+unset SECONDS; SECONDS=0
+CP_DEADLINE=7200
+cp_sleep() { SECONDS=$((SECONDS + $1)); }
+tier_b_site_sql_extension_state() { echo Creating; }
+tier_b_site_wait_sql_extension
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False, timeout=10
+    )
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert "SQL Server extension stalled in state Creating." in result.stderr
 
 
 @pytest.mark.parametrize(
