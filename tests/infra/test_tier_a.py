@@ -494,6 +494,10 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                     rows = json.loads(os.environ.get("AZ_WORKSPACE_ROWS", "[]"))
                     print(json.dumps({"tables": [{"rows": rows}]}))
                     raise SystemExit(0)
+                if "AZ_EXPIRE_AFTER_RESULTS" in os.environ and "Line has" in query:
+                    calls_file = Path(os.environ["AZ_TEST_DATE_CALLS"])
+                    calls = int(calls_file.read_text()) if calls_file.exists() else 0
+                    Path(os.environ["AZ_TEST_EXPIRE_AT_DATE_CALL"]).write_text(str(calls + 2))
                 test_run = re.search(r"t[0-9a-f]{6}", query).group()
                 records = json.loads(os.environ["AZ_RESULT_RECORDS"])
                 rows = []
@@ -544,7 +548,18 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
             elif args[:4] == ["deployment", "operation", "group", "list"]:
                 print("[]")
             elif args[:3] == ["stack", "group", "create"]:
-                if os.environ.get("AZ_FAIL_CREATE_EXPIRED"):
+                calls = Path(os.environ["AZ_LOG"]).read_text().splitlines()
+                create_count = sum(
+                    json.loads(call)[:3] == ["stack", "group", "create"] for call in calls
+                )
+                if os.environ.get("AZ_FAIL_CLEANUP_CREATE") and create_count >= 2:
+                    print(
+                        "ERROR: (Conflict) simulated cleanup failure "
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+                        file=sys.stderr,
+                    )
+                    raise SystemExit(1)
+                if os.environ.get("AZ_FAIL_CREATE_EXPIRED") and create_count == 1:
                     clock = Path(os.environ["AZ_TEST_CLOCK"])
                     clock.write_text(str(int(clock.read_text()) + 120))
                     print("ERROR: (InvalidInput) simulated failure", file=sys.stderr)
@@ -568,6 +583,15 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
     date.write_text(
         """#!/usr/bin/env bash
 if [ "$*" = "+%s" ] && [ -n "${AZ_TEST_CLOCK:-}" ]; then
+  calls=0
+  if [ -f "$AZ_TEST_DATE_CALLS" ]; then calls="$(cat "$AZ_TEST_DATE_CALLS")"; fi
+  calls=$((calls + 1))
+  printf '%s\\n' "$calls" > "$AZ_TEST_DATE_CALLS"
+  if [ -f "$AZ_TEST_EXPIRE_AT_DATE_CALL" ] &&
+    (( calls >= $(cat "$AZ_TEST_EXPIRE_AT_DATE_CALL") )); then
+    printf '%s\\n' "$(( $(cat "$AZ_TEST_CLOCK") + 120 ))" > "$AZ_TEST_CLOCK"
+    rm -f "$AZ_TEST_EXPIRE_AT_DATE_CALL"
+  fi
   cat "$AZ_TEST_CLOCK"
 else
   exec /usr/bin/date "$@"
@@ -593,6 +617,8 @@ printf '{"parametersJson":"{}","templateSpecId":null}\\n'
         "PATH": f"{fake_bin}:{ROOT / '.tools/bin'}:{os.environ['PATH']}",
         "AZ_LOG": str(log),
         "AZ_RUN_COMMAND_STATE": str(tmp_path / "run-command.json"),
+        "AZ_TEST_DATE_CALLS": str(tmp_path / "date-calls"),
+        "AZ_TEST_EXPIRE_AT_DATE_CALL": str(tmp_path / "expire-at-date-call"),
         "BICEP_LOG": str(bicep_log),
         "RELEASE_LOG": str(release_log),
         "AZ_REST_LOG": str(rest_log),
@@ -881,7 +907,7 @@ def test_tier_a_test_resumes_only_after_prior_stack_settles(
         assert substitutions[-1] == "{}"
 
 
-def test_tier_a_test_preserves_failure_when_deadline_expires(
+def test_tier_a_test_cleans_up_after_create_failure_and_deadline_expiry(
     tier_command_environment: dict[str, str],
 ) -> None:
     environment = tier_command_environment
@@ -894,10 +920,65 @@ def test_tier_a_test_preserves_failure_when_deadline_expires(
     )
     result = _run_command(environment, SITE_RUN, timeout=10)
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "configuration retained" in result.stdout
+    assert "configuration retained" not in result.stdout
     calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
-    assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 1
-    assert len(Path(environment["BICEP_LOG"]).read_text().splitlines()) == 1
+    assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 2
+    substitutions = Path(environment["BICEP_LOG"]).read_text().splitlines()
+    assert len(substitutions) == 2
+    assert substitutions[-1] == "{}"
+
+
+def test_tier_a_test_cleans_up_after_success_deadline_expires(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    clock = Path(environment["AZ_RUN_COMMAND_STATE"] + ".clock")
+    clock.write_text("1800000000")
+    environment.update(
+        AZ_EXPIRE_AFTER_RESULTS="true",
+        AZ_TEST_CLOCK=str(clock),
+        CP_TIER_A_TEST_BUDGET_SECONDS="30",
+    )
+
+    result = _run_command(environment, SITE_RUN, timeout=10)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Passed: 1  Failed: 0" in result.stdout
+    assert "configuration retained" not in result.stdout
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    configurations = [call for call in calls if call[:3] == ["stack", "group", "create"]]
+    assert len(configurations) == 2
+    assert all("--no-wait" in call for call in configurations)
+    substitutions = Path(environment["BICEP_LOG"]).read_text(encoding="utf-8").splitlines()
+    assert len(substitutions) == 2
+    assert substitutions[-1] == "{}"
+
+
+def test_tier_a_test_preserves_pass_and_reports_cleanup_failure_without_untrusted_diagnostic(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    clock = Path(environment["AZ_RUN_COMMAND_STATE"] + ".clock")
+    clock.write_text("1800000000")
+    environment.update(
+        AZ_EXPIRE_AFTER_RESULTS="true",
+        AZ_FAIL_CLEANUP_CREATE="true",
+        AZ_TEST_CLOCK=str(clock),
+        CP_TIER_A_TEST_BUDGET_SECONDS="30",
+    )
+
+    result = _run_command(environment, SITE_RUN, timeout=10)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Tier A tests passed, but the Flux configuration cleanup failed." in result.stdout
+    assert "ERROR: (Conflict) simulated cleanup failure <redacted>" in result.stdout
+    assert "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" not in (
+        result.stdout + result.stderr
+    )
+    assert "<redacted>" in result.stdout + result.stderr
+    assert "removed" not in result.stdout.lower()
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 2
 
 
 def test_tier_a_test_command_has_no_direct_azure_resources_or_domain_behavior() -> None:

@@ -201,20 +201,33 @@ tier_deadline_expired() {
 }
 
 tier_on_exit() {
-  local status=$? cleanup_status
+  local status=$? cleanup_deadline
+  local previous_deadline="${CP_DEADLINE:-0}" previous_max_end="${CP_MAX_END_EPOCH:-}"
   trap - EXIT
-  if [ "$status" -eq 0 ] && tier_deadline_expired; then status=75; fi
   if [ "$TIER_CONFIGURATION_UPDATE_STARTED" = true ] &&
     [ "$TIER_KEEP_CONFIGURATION" != true ]; then
-    if [ "$status" -eq 75 ] || tier_deadline_expired; then
+    if [ "$status" -eq 75 ]; then
       echo "Tier A test configuration retained; resume the test or remove the site."
-      if [ "$status" -eq 0 ]; then status=75; fi
-    elif tier_remove_configuration; then
-      :
     else
-      cleanup_status=$?
-      echo "The Tier A Flux configuration could not be removed."
-      if [ "$status" -eq 75 ] || [ "$cleanup_status" -eq 75 ]; then status=75; else status=1; fi
+      cleanup_deadline=$((SECONDS + 1800))
+      CP_DEADLINE="$cleanup_deadline"
+      CP_MAX_END_EPOCH=$(($(date +%s) + 1800))
+      export CP_DEADLINE CP_MAX_END_EPOCH
+      if tier_remove_configuration 2>&1 | PYTHONUNBUFFERED=1 cp_mask_text; then
+        :
+      else
+        if [ "$status" -eq 0 ]; then
+          echo "Tier A tests passed, but the Flux configuration cleanup failed."
+        else
+          echo "The Tier A Flux configuration cleanup failed."
+        fi
+      fi
+      CP_DEADLINE="$previous_deadline"
+      if [ -n "$previous_max_end" ]; then
+        CP_MAX_END_EPOCH="$previous_max_end"
+      else
+        unset CP_MAX_END_EPOCH
+      fi
     fi
   fi
   rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}" "${TIER_QUERY_BODY:-}"
