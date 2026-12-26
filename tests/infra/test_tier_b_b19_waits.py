@@ -182,7 +182,10 @@ upgrade_read_cluster() {{
 version=1.33.5
 kubectl() {{
   [ "$version" != unavailable ] || return 1
-  printf '%s\\n' '{{"items":[{{"metadata":{{"name":"node1"}},"status":{{"nodeInfo":{{"kubeletVersion":"v'$version'"}},"conditions":[{{"type":"Ready","status":"True"}}]}}}}]}}'
+  printf '%s%s%s\\n' \\
+    '{{"items":[{{"metadata":{{"name":"node1"}},"status":' \\
+    '{{"nodeInfo":{{"kubeletVersion":"v'$version'"}},' \\
+    '"conditions":[{{"type":"Ready","status":"True"}}]}}}}]}}'
 }}
 set +e
 upgrade_progress
