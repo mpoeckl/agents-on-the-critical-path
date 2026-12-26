@@ -438,9 +438,65 @@ tier_b_require_empty_environment() {
   fi
 }
 
+tier_b_require_bootstrap_reapply_safe() {
+  local run="$1" extension_state resources cluster_id settings_id response
+  extension_state="$(az vm extension show --resource-group "$RG_SITE" \
+    --vm-name "$(tier_b_vm_name "$run")" --name Bootstrap \
+    --query provisioningState -o tsv --only-show-errors 2>&1)" || {
+    echo "Could not verify the failed bootstrap extension; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  }
+  if [ "${extension_state,,}" != failed ]; then
+    echo "The bootstrap extension is not confirmed failed; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  fi
+  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)" || {
+    echo "Could not verify LocalBox resources; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  }
+  jq -e 'type == "array" and all(.[]; type == "object"
+      and (.type | type) == "string" and (.name | type) == "string"
+      and (.id | type) == "string")' <<<"$resources" >/dev/null 2>&1 || {
+    echo "Could not verify LocalBox resources; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  }
+  if jq -e 'any(.[]; (.type // "" | ascii_downcase) == "microsoft.hybridcompute/machines"
+      and ((.name // "" | ascii_downcase) == "azlhost1"
+        or (.name // "" | ascii_downcase) == "azlhost2"))' \
+    <<<"$resources" >/dev/null; then
+    echo "Azure Arc host machines exist; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  fi
+  if jq -e 'any(.[]; (.type // "" | ascii_downcase) == "microsoft.azurestackhci/deploymentsettings"
+      or ((.id // "" | ascii_downcase) | contains("/localboxcluster/deploymentsettings/")))' \
+    <<<"$resources" >/dev/null; then
+    echo "LocalBox deployment settings exist; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  fi
+  cluster_id="$(jq -r '[.[] | select((.type // "" | ascii_downcase)
+      == "microsoft.azurestackhci/clusters")
+      | select((.name // "" | ascii_downcase) == "localboxcluster")
+      | .id | strings] | first // ""' <<<"$resources")" || {
+    echo "Could not verify LocalBox resources; remove the run with ./deploy.sh tier-b-down $run."
+    return 1
+  }
+  if [ -n "$cluster_id" ]; then
+    settings_id="${cluster_id%/}/deploymentSettings/default"
+    if response="$(az resource show --ids "$settings_id" -o json --only-show-errors 2>&1)"; then
+      echo "LocalBox deployment settings exist; remove the run with ./deploy.sh tier-b-down $run."
+      return 1
+    elif ! cp_is_not_found "$response"; then
+      echo "Could not verify LocalBox deployment settings; remove the run with ./deploy.sh tier-b-down $run."
+      return 1
+    fi
+  fi
+}
+
 tier_b_write_admin_secret() (
+  set -o pipefail
   umask 077
-  local secret_name="$1" expiry="$2" output_file="${3:-}" directory
+  local secret_name="$1" expiry="$2" output_file="${3:-}" capture_version="${4:-false}"
+  local directory version
   directory="$(mktemp -d)" || return 1
   trap 'rm -rf -- "$directory"' EXIT
   python3 - "$directory/value" <<'PY' || return 1
@@ -464,7 +520,22 @@ PY
   jq -n --rawfile value "$directory/value" --argjson expiry "$expiry" \
     '{properties:{value:$value,contentType:"text/plain",attributes:{enabled:true,exp:$expiry}}}' \
     >"$directory/body" || return 1
-  if ! az rest --method put \
+  if [ "$capture_version" = true ]; then
+    version="$(az rest --method put \
+      --url "https://management.azure.com${TIER_B_KEY_VAULT_ID}/secrets/${secret_name}?api-version=2023-07-01" \
+      --headers Content-Type=application/json --body "@$directory/body" \
+      --output json --only-show-errors 2>/dev/null | jq -er --arg secret "$secret_name" '
+        .properties.secretUriWithVersion
+        | strings
+        | capture("^https://[^/]+/secrets/(?<name>[A-Za-z0-9-]+)/(?<version>[A-Fa-f0-9]{32})$")
+        | select(.name == $secret)
+        | .version
+      ')" || {
+      echo "Could not capture the Tier B administrator secret version."
+      return 1
+    }
+    printf '%s\n' "$version"
+  elif ! az rest --method put \
     --url "https://management.azure.com${TIER_B_KEY_VAULT_ID}/secrets/${secret_name}?api-version=2023-07-01" \
     --headers Content-Type=application/json --body "@$directory/body" \
     --output none --only-show-errors >/dev/null 2>&1; then
@@ -526,7 +597,7 @@ tier_b_require_template_deployment() {
 }
 
 tier_b_parameter_file() {
-  local path="$1" run="$2" instance_region="$3" vm_size="$4" secret_name="$5"
+  local path="$1" run="$2" instance_region="$3" vm_size="$4" secret_name="$5" secret_version="$6"
   jq -n \
     --arg run "$run" \
     --arg location "$CP_LOCATION" \
@@ -538,7 +609,8 @@ tier_b_parameter_file() {
     --arg workspace "$TIER_B_WORKSPACE_NAME" \
     --arg commit "$TIER_B_LOCALBOX_COMMIT" \
     --arg keyVaultId "$TIER_B_KEY_VAULT_ID" \
-    --arg secretName "$secret_name" '
+    --arg secretName "$secret_name" \
+    --arg secretVersion "$secret_version" '
     {
       "$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
       contentVersion:"1.0.0.0",
@@ -548,7 +620,8 @@ tier_b_parameter_file() {
         azureLocalInstanceLocation:{value:$instanceRegion},
         vmSize:{value:$vmSize},
         adminUsername:{value:"cpadmin"},
-        adminPassword:{reference:{keyVault:{id:$keyVaultId},secretName:$secretName}},
+        adminPassword:{reference:{keyVault:{id:$keyVaultId},secretName:$secretName,
+          secretVersion:$secretVersion}},
         azureLocalProviderObjectId:{value:$providerId},
         platformVnetId:{value:$platformVnetId},
         resolverInboundIp:{value:$resolverIp},

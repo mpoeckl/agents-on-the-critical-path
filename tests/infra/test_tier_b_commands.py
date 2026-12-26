@@ -20,6 +20,7 @@ DEPLOY = ROOT / "deploy.sh"
 RUN = "r1a2b3c"
 PROVIDER_ID = "11111111-2222-4333-8444-555555555555"
 RUNTIME_ID = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+SECRET_VERSION = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 CUSTOM_LOCATION_ID = (
     "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.ExtendedLocation/"
     "customLocations/jumpstart"
@@ -40,6 +41,10 @@ def _environment(
     steps: list[dict[str, Any]] | None = None,
     validation_steps: list[dict[str, Any]] | None = None,
     deployment_state: str = "Succeeded",
+    bootstrap_extension_state: str = "Succeeded",
+    stack_tags: dict[str, str] | None = None,
+    deployment_settings_present: bool = True,
+    resource_show_fail: bool = False,
     vm_message: str | None = None,
     vm_progress: str = "Preparing Hyper-V host",
     quota_free: bool = True,
@@ -171,6 +176,11 @@ elif args[:3] == ["stack", "group", "create"]:
             Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
         raise SystemExit(1)
     Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
+    extension_state_after_create = os.environ.get("AZ_EXTENSION_STATE_AFTER_CREATE", "")
+    if extension_state_after_create:
+        Path(os.environ["AZ_EXTENSION_STATE"]).write_text(
+            extension_state_after_create, encoding="utf-8"
+        )
 elif args[:2] == ["tag", "update"]:
     if os.environ.get("AZ_TAG_UPDATE_FAIL") == "true":
         print("ERROR: (ServiceUnavailable) canary", file=sys.stderr)
@@ -226,6 +236,12 @@ elif args[:2] == ["resource", "list"]:
 elif args[:2] == ["resource", "show"]:
     resource_id = option("--ids").lower()
     if resource_id.endswith("/deploymentsettings/default"):
+        if os.environ["AZ_RESOURCE_SHOW_FAIL"] == "true":
+            print("ERROR: (AuthorizationFailed) cannot read deployment settings", file=sys.stderr)
+            raise SystemExit(3)
+        if os.environ["AZ_DEPLOYMENT_SETTINGS_PRESENT"] != "true":
+            print("ERROR: (ResourceNotFound) deployment settings do not exist", file=sys.stderr)
+            raise SystemExit(3)
         print(json.dumps({"properties": {"reportedProperties": {
             "deploymentStatus": {
                 "status": os.environ["AZ_DEPLOYMENT_STATE"],
@@ -273,7 +289,7 @@ elif args[:2] == ["vm", "show"]:
     print(os.environ["AZ_VM_PROGRESS"])
 elif args[:2] == ["vm", "extension"] and args[2] == "show":
     if option("--query") == "provisioningState":
-        print("Succeeded")
+        print(Path(os.environ["AZ_EXTENSION_STATE"]).read_text(encoding="utf-8"))
     else:
         print(json.dumps({"instanceView": {"statuses": [{"code": "ProvisioningState/succeeded"}]}}))
 elif args[:3] == ["vm", "extension", "list"]:
@@ -323,6 +339,11 @@ elif args[:1] == ["rest"]:
             if attributes.get("enabled") is False:
                 state = "disabled"
         Path(os.environ["AZ_SECRET_STATE"]).write_text(state, encoding="utf-8")
+        secret_name = option("--url").split("/secrets/", 1)[1].split("?", 1)[0]
+        print(json.dumps({"properties": {"secretUriWithVersion": (
+            "https://kv-cp-platform.vault.azure.net/secrets/"
+            + secret_name + "/" + os.environ["AZ_SECRET_VERSION"]
+        )}}))
     elif option("--method").lower() == "patch":
         if os.environ["AZ_SECRET_PATCH_FAIL"] == "true":
             print("ERROR: (Forbidden) 403", file=sys.stderr)
@@ -381,6 +402,10 @@ else:
     resource_file.write_text(json.dumps(resources or []), encoding="utf-8")
     vm_run_command_state = tmp_path / "vm-run-command.json"
     secret_state = tmp_path / "secret-state"
+    extension_state = tmp_path / "extension-state"
+    extension_state.write_text(bootstrap_extension_state, encoding="utf-8")
+    if stack_tags is not None:
+        (tmp_path / "stack-tags.json").write_text(json.dumps(stack_tags), encoding="utf-8")
     if secret_exists:
         secret_state.write_text("present", encoding="utf-8")
     return {
@@ -399,6 +424,11 @@ else:
         "AZ_STACK_CREATED": str(tmp_path / "stack-created"),
         "AZ_STACK_TAGS": str(tmp_path / "stack-tags.json"),
         "AZ_EXTENSION_REMOVED": str(tmp_path / "extension-removed"),
+        "AZ_EXTENSION_STATE": str(extension_state),
+        "AZ_EXTENSION_STATE_AFTER_CREATE": "",
+        "AZ_DEPLOYMENT_SETTINGS_PRESENT": str(deployment_settings_present).lower(),
+        "AZ_RESOURCE_SHOW_FAIL": str(resource_show_fail).lower(),
+        "AZ_SECRET_VERSION": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
         "AZ_SECRET_STATE": str(secret_state),
         "AZ_SECRET_BODY": str(tmp_path / "secret-body.json"),
         "AZ_POWER_CODE": power,
@@ -665,8 +695,10 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
     assert stack_create_call[stack_create_call.index("--deny-settings-mode") + 1] == "none"
     assert "--deny-settings-excluded-actions" not in stack_create_call
     assert any(value.startswith("createdAt=2026-") for value in stack_create_call)
+    assert f"cp-admin-secret-version={SECRET_VERSION}" in stack_create_call
     parameters = json.loads(Path(env["AZ_PARAMETERS_AT_STACK"]).read_text(encoding="utf-8"))
     assert "governanceTags" not in parameters["parameters"]
+    assert parameters["parameters"]["adminPassword"]["reference"]["secretVersion"] == SECRET_VERSION
     assert not any(
         value.startswith("CostControl=") or value.startswith("SecurityControl=")
         for value in stack_create_call
@@ -834,6 +866,98 @@ def test_tier_b_up_force_is_accepted_no_op(tmp_path: Path) -> None:
     ) in result.stdout
     assert not _has_mutation(_calls(env))
     assert not any(call[:3] == ["vm", "extension", "delete"] for call in _calls(env))
+
+
+def test_tier_b_up_force_reapplies_with_the_tagged_secret_version(tmp_path: Path) -> None:
+    env = _environment(
+        tmp_path,
+        stack_state="Failed",
+        bootstrap_extension_state="Failed",
+        stack_tags={
+            "cp-admin-secret-version": SECRET_VERSION,
+            "cp-localbox-principals": PROVIDER_ID,
+            "customTag": "keep-me",
+        },
+    )
+    env["AZ_EXTENSION_STATE_AFTER_CREATE"] = "Succeeded"
+    env["TEST_HOST_DEADLINE"] = "true"
+    _mock_host_wait(tmp_path)
+    result = _run(f"tier-b-up {RUN} --force", env)
+    assert result.returncode == 75, result.stdout + result.stderr
+    calls = _calls(env)
+    assert any(call[:3] == ["stack", "group", "create"] for call in calls)
+    assert not any(call[:2] == ["rest", "--method"] and "put" in call for call in calls)
+    parameters = json.loads(Path(env["AZ_PARAMETERS_AT_STACK"]).read_text(encoding="utf-8"))
+    assert parameters["parameters"]["adminPassword"]["reference"]["secretVersion"] == SECRET_VERSION
+    tags = json.loads(Path(env["AZ_STACK_TAGS"]).read_text(encoding="utf-8"))
+    assert tags["cp-admin-secret-version"] == SECRET_VERSION
+    assert tags["cp-localbox-principals"] == PROVIDER_ID
+    assert tags["customTag"] == "keep-me"
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({"stack_tags": {}}, "secret version is unavailable"),
+        ({"bootstrap_extension_state": "Succeeded"}, "not confirmed failed"),
+        (
+            {
+                "resources": [
+                    {
+                        "type": "Microsoft.HybridCompute/machines",
+                        "name": "AzLHOST2",
+                        "id": "/machines/AzLHOST2",
+                    }
+                ]
+            },
+            "Azure Arc host machines exist",
+        ),
+        (
+            {
+                "resources": [
+                    {
+                        "type": "Microsoft.AzureStackHCI/clusters",
+                        "name": "localboxcluster",
+                        "id": "/subscriptions/sub/resourceGroups/rg/providers/"
+                        "Microsoft.AzureStackHCI/clusters/localboxcluster",
+                    }
+                ]
+            },
+            "LocalBox deployment settings exist",
+        ),
+        (
+            {
+                "resources": [
+                    {
+                        "type": "Microsoft.AzureStackHCI/clusters",
+                        "name": "localboxcluster",
+                        "id": "/subscriptions/sub/resourceGroups/rg/providers/"
+                        "Microsoft.AzureStackHCI/clusters/localboxcluster",
+                    }
+                ],
+                "deployment_settings_present": False,
+                "resource_show_fail": True,
+            },
+            "Could not verify LocalBox deployment settings",
+        ),
+    ],
+)
+def test_tier_b_up_force_requires_safe_reapply_evidence(
+    tmp_path: Path, options: dict[str, Any], expected: str
+) -> None:
+    options = {
+        "stack_tags": {"cp-admin-secret-version": SECRET_VERSION},
+        "bootstrap_extension_state": "Failed",
+        **options,
+    }
+    env = _environment(tmp_path, stack_state="Failed", **options)
+    result = _run(f"tier-b-up {RUN} --force", env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert expected in result.stdout
+    assert f"./deploy.sh tier-b-down {RUN}" in result.stdout
+    calls = _calls(env)
+    assert not any(call[:3] == ["stack", "group", "create"] for call in calls)
+    assert not any(call[:2] == ["rest", "--method"] and "put" in call for call in calls)
 
 
 def test_tier_b_up_does_not_report_unwritten_marker(tmp_path: Path) -> None:

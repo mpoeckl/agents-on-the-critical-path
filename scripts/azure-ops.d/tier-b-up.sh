@@ -181,48 +181,70 @@ main() {
   TIER_B_CAPTURE_PRINCIPALS=true
   export TIER_B_CAPTURE_PRINCIPALS
 
-  local stack_state
+  local stack_state secret_name="tierb-${run}-admin" secret_version="" expiry status root stack_json
   stack_state="$(tier_b_host_stack_state)" || return 1
   stack_state="${stack_state,,}"
 
   if [ "$stack_state" = not-found ]; then
-  TIER_B_NEW_STACK=true
-  tier_b_load_platform || return 1
-  tier_b_require_template_deployment || return 1
-  tier_b_prerequisite_ids || return 1
-  tier_b_require_providers || return 1
-  tier_b_require_empty_environment || return 1
-  tier_b_require_free_quota "$CP_LOCATION" "$vm_size" || return 1
+    TIER_B_NEW_STACK=true
+    tier_b_load_platform || return 1
+    tier_b_require_template_deployment || return 1
+    tier_b_prerequisite_ids || return 1
+    tier_b_require_providers || return 1
+    tier_b_require_empty_environment || return 1
+    tier_b_require_free_quota "$CP_LOCATION" "$vm_size" || return 1
 
-  local secret_name="tierb-${run}-admin" expiry
-  expiry="$(date -u -d '+2 days' +%s)" || return 1
-  TIER_B_PARAMETERS_FILE="$(mktemp)" || return 1
-  TIER_B_SECRET_NAME="$secret_name"
-  trap tier_b_up_cleanup EXIT
-  if ! tier_b_parameter_file "$TIER_B_PARAMETERS_FILE" "$run" "$instance_region" \
-    "$vm_size" "$secret_name"; then
-    echo "Could not prepare the Tier B deployment parameters."
-    return 1
-  fi
-  TIER_B_SECRET_ATTEMPTED=true
-  tier_b_write_admin_secret "$secret_name" "$expiry" || return 1
-
-  local root status
-  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-  status=0
-  CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_STACK" "$RG_SITE" "$root/infra/tier-b/main.bicep" \
-    "$TIER_B_PARAMETERS_FILE" none || status=$?
-  if (( status != 0 )); then
-    if [ "$(tier_b_host_stack_state 2>/dev/null || echo not-found)" = not-found ]; then
-      :
-    else
-      tier_b_report_stack_failure "$run" false
+    expiry="$(date -u -d '+2 days' +%s)" || return 1
+    TIER_B_PARAMETERS_FILE="$(mktemp)" || return 1
+    TIER_B_SECRET_NAME="$secret_name"
+    trap tier_b_up_cleanup EXIT
+    TIER_B_SECRET_ATTEMPTED=true
+    secret_version="$(tier_b_write_admin_secret "$secret_name" "$expiry" "" true)" || return 1
+    CP_TIER_B_ADMIN_SECRET_VERSION="$secret_version"
+    export CP_TIER_B_ADMIN_SECRET_VERSION
+  elif [ "$force" = true ] && [ "$stack_state" = failed ]; then
+    if ! stack_json="$(az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
+      -o json --only-show-errors 2>/dev/null)"; then
+      echo "Could not verify the host stack secret version; remove the run with ./deploy.sh tier-b-down $run."
+      return 1
     fi
-    case "$status" in
-      4|75) return "$status" ;;
-      *) return 1 ;;
-    esac
+    secret_version="$(jq -er '(.tags // {})["cp-admin-secret-version"]
+      | select(type == "string" and test("^[A-Fa-f0-9]{32}$"))' <<<"$stack_json")" || {
+      echo "The host stack secret version is unavailable; remove the run with ./deploy.sh tier-b-down $run."
+      return 1
+    }
+    tier_b_require_bootstrap_reapply_safe "$run" || return 1
+    tier_b_load_platform || return 1
+    tier_b_require_template_deployment || return 1
+    tier_b_prerequisite_ids || return 1
+    tier_b_require_providers || return 1
+    TIER_B_PARAMETERS_FILE="$(mktemp)" || return 1
+    trap tier_b_up_cleanup EXIT
+    CP_TIER_B_ADMIN_SECRET_VERSION="$secret_version"
+    export CP_TIER_B_ADMIN_SECRET_VERSION
   fi
+
+  if [ -n "$TIER_B_PARAMETERS_FILE" ]; then
+    if ! tier_b_parameter_file "$TIER_B_PARAMETERS_FILE" "$run" "$instance_region" \
+      "$vm_size" "$secret_name" "$secret_version"; then
+      echo "Could not prepare the Tier B deployment parameters."
+      return 1
+    fi
+    root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+    status=0
+    CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_STACK" "$RG_SITE" "$root/infra/tier-b/main.bicep" \
+      "$TIER_B_PARAMETERS_FILE" none || status=$?
+    if (( status != 0 )); then
+      if [ "$(tier_b_host_stack_state 2>/dev/null || echo not-found)" = not-found ]; then
+        :
+      else
+        tier_b_report_stack_failure "$run" false
+      fi
+      case "$status" in
+        4|75) return "$status" ;;
+        *) return 1 ;;
+      esac
+    fi
   fi
 
   if tier_b_wait_bootstrap "$run"; then

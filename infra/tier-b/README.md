@@ -48,6 +48,13 @@ uses fixed Azure Local resource names.
    `CP_STALL_SECONDS` overrides that limit. The host's administrator password
    is a Key Vault reference, so the command refuses before any change unless
    the platform vault allows template deployment.
+   `--force` reapplies a host stack only when its bootstrap extension is
+   confirmed failed, no `AzLHOST1` or `AzLHOST2` Arc machine exists and no
+   `localboxcluster` deployment settings exist. The stack tag records the
+   Key Vault secret version from the original secret creation response, and
+   every reapply uses that exact version without creating another password.
+   If the version or safety evidence is unavailable, remove the run with
+   `./deploy.sh tier-b-down <run>`.
    The nested build then takes about five to six hours.
 2. `/azure tier-b-status <run>` reports the allowlisted progress and state
    fields without exposing logs or credentials. Its deadline is 15 minutes.
