@@ -287,7 +287,7 @@ elif args[:2] == ["resource", "show"]:
             if not state["image"]:
                 raise SystemExit(3)
             if "--query" in args:
-                output("Succeeded")
+                output("Deleting" if os.environ.get("SITE_IMAGE_DELETING") else "Succeeded")
             else:
                 output({"properties": {"provisioningState": "Succeeded"}})
         elif "virtualMachineInstances/default" in resource_id:
@@ -351,7 +351,9 @@ elif args[:3] == ["stack", "group", "create"]:
     })
     save()
 elif args[:2] == ["resource", "list"]:
-    output([])
+    output([{"id": "/subscriptions/sub/resourceGroups/rg-test/providers/"
+                   "Microsoft.AzureStackHCI/galleryImages/sql-1a2b3c"}]
+           if os.environ.get("SITE_IMAGE_DELETING") else [])
 elif args[:2] == ["rest", "--method"]:
     url = option("--url")
     method = option("--method")
@@ -4380,6 +4382,48 @@ tier_b_site_create_sql_image westeurope location
     assert (tmp_path / "put-count").read_text().strip() == "3"
     assert "poll 3" in result.stderr
     assert "SQL gallery image import could not be started." in result.stdout
+
+
+def test_site_up_resumes_when_image_deletion_reaches_deadline(tmp_path: Path) -> None:
+    env = _full_site_environment(tmp_path)
+    state_file = Path(env["SITE_STATE"])
+    state = json.loads(state_file.read_text())
+    state["image"] = True
+    state_file.write_text(json.dumps(state))
+    clock = tmp_path / "deadline-hook"
+    clock.write_text(
+        "set -T\ntrap 'if [[ ${FUNCNAME[0]-} == tier_b_site_wait_image_deletion ]]; then "
+        "CP_DEADLINE=$((SECONDS + 1)); trap - DEBUG; fi' DEBUG\n"
+    )
+    env.update(
+        {
+            "SITE_IMAGE_DELETING": "1",
+            "BASH_ENV": str(clock),
+            "CP_WAIT_INTERVAL": "0",
+            "AZURE_SUBSCRIPTION_ID": "sub",
+            "CP_LOG_DIR": str(tmp_path / "logs"),
+        }
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "deploy.sh"), "tier-b-site-up", RUN, "abcdef0-1"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 75, result.stdout + result.stderr
+    assert (
+        f'RESULT command=tier-b-site-up status=incomplete exit=75 resume="tier-b-site-up {RUN} abcdef0-1"'
+        in result.stdout
+    )
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert any(call[:2] == ["resource", "list"] for call in calls)
+    assert not any(
+        call[:3] == ["rest", "--method", "put"] and "/galleryImages/" in " ".join(call)
+        for call in calls
+    )
 
 
 @pytest.mark.parametrize(
