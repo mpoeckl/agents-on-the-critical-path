@@ -370,13 +370,25 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
             Path(os.environ["AZ_LOG"]).open("a").write(json.dumps(args) + "\\n")
             joined = " ".join(args)
             if args[:2] == ["extension", "show"]:
-                print("1.11.6" if "connectedk8s" in args else "2.3.0")
+                versions = {"connectedk8s": "1.11.6", "k8s-configuration": "2.3.0",
+                            "k8s-extension": "1.9.5"}
+                print(versions[args[args.index("--name") + 1]])
             elif args[:2] == ["account", "show"]:
                 print("test-subscription" if "id" in args else "test-tenant")
             elif args[:3] == ["stack", "group", "show"]:
+                calls = Path(os.environ["AZ_LOG"]).read_text().splitlines()
+                count = sum(json.loads(call)[:3] == ["stack", "group", "create"]
+                            for call in calls)
+                deployment_id = f"/deployments/tier-{count}"
+                if "--query" not in args:
+                    print(json.dumps({"properties": {"provisioningState": "Succeeded",
+                                                     "deploymentId": deployment_id}}))
+                    raise SystemExit(0)
                 query = args[args.index("--query") + 1]
                 if query == "provisioningState":
                     print(os.environ.get("AZ_STACK_STATE", "Succeeded"))
+                elif query == "deploymentId":
+                    print(deployment_id)
                 elif query == "tags.createdAt":
                     print("2026-12-01T00:00:00Z")
                 elif query.startswith("outputs."):
@@ -626,6 +638,7 @@ def test_tier_a_test_applies_waits_collects_and_removes_configuration(
     calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
     configurations = [call for call in calls if call[:3] == ["stack", "group", "create"]]
     assert len(configurations) == 2
+    assert all("--no-wait" in call for call in configurations)
     flux_wait = next(call for call in calls if call[:3] == ["k8s-configuration", "flux", "show"])
     assert "--name" in flux_wait and "release-tier-a-tests" in flux_wait
     substitutions = Path(environment["BICEP_LOG"]).read_text(encoding="utf-8").splitlines()

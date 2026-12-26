@@ -191,17 +191,21 @@ tier_remove_configuration() {
   export CP_EXTRA_NAMESPACE_VARIABLES
   site_build_parameters true "${CP_OIDC_ISSUER_URL:-}" "$TIER_RELEASE_JSON" "$SITE_PARAMETERS" ||
     return 1
-  cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" none
+  CP_STACK_NO_WAIT=true cp_stack_up "$SITE_STACK" "$RG_SITE" \
+    infra/sites/cloud/main.bicep "$SITE_PARAMETERS" none
 }
 
 tier_on_exit() {
-  local status=$?
+  local status=$? cleanup_status
   trap - EXIT
   if [ "$TIER_CONFIGURATION_UPDATE_STARTED" = true ] &&
     [ "$TIER_KEEP_CONFIGURATION" != true ]; then
-    if ! tier_remove_configuration; then
+    if tier_remove_configuration; then
+      :
+    else
+      cleanup_status=$?
       echo "The Tier A Flux configuration could not be removed."
-      status=1
+      if [ "$status" -eq 75 ] || [ "$cleanup_status" -eq 75 ]; then status=75; else status=1; fi
     fi
   fi
   rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}" "${TIER_QUERY_BODY:-}"
@@ -277,8 +281,8 @@ main() {
   site_build_parameters true "${CP_OIDC_ISSUER_URL:-}" "$TIER_RELEASE_JSON" "$SITE_PARAMETERS" ||
     return 1
   TIER_CONFIGURATION_UPDATE_STARTED=true
-  cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" none ||
-    return 1
+  CP_STACK_NO_WAIT=true cp_stack_up "$SITE_STACK" "$RG_SITE" \
+    infra/sites/cloud/main.bicep "$SITE_PARAMETERS" none || return $?
 
   local wait_stall="${CP_STALL_SECONDS:-1200}" wait_status
   if cp_wait_progress "Tier A test Job" "$wait_stall" tier_configuration_terminal; then
