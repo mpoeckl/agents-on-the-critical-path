@@ -293,7 +293,9 @@ the assignment on exit. Do not run this check while a Tier A test job runs in
 node pools to an offered Kubernetes version, then reports their versions, Arc
 connection and Flux compliance. A node pool without its own reported version
 shows the control plane version as inherited. Read failures identify the step
-and, when available, a safe error code. Run it as the last test on a site,
+and, when available, a safe error code. The upgrade wait treats 3600 seconds
+without a change in cluster, pool or available node progress as stalled;
+`CP_UPGRADE_STALL_SECONDS` overrides this limit. Run it as the last test on a site,
 followed by `/azure tier-b-e2e <run>`, before removing the site. The site stack
 retains its pinned version, so a later `/azure tier-b-site-up` over the upgraded
 cluster is not supported.
