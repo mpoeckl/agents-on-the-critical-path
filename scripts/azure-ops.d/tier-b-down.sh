@@ -123,9 +123,14 @@ tier_b_cleanup_gate() {
         if ! TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id"; then
           retry=true
           if [ "$orphan" = true ] && [ "$(cp_remaining)" -gt 0 ]; then
-            printf 'Remaining resource: %s %s\n' "$type" "$name"
-            printf 'Manual action for %s %s: remove the resource in the Azure portal; open a support request if the provider refuses.\n' "$type" "$name"
-            orphan_failed=true
+            if [[ "${TIER_B_DELETE_LAST_CODE,,}" =~ ^(conflict|resourceinuse|operationinprogress|anotheroperationinprogress)$ ]] &&
+              tier_b_orphan_lower_rank_remains "$type" "$id" "$resources"; then
+              printf 'Retrying in-use resource %s %s after lower-ranked resources are removed.\n' "$type" "$name"
+            else
+              printf 'Remaining resource: %s %s\n' "$type" "$name"
+              printf 'Manual action for %s %s: remove the resource in the Azure portal; open a support request if the provider refuses.\n' "$type" "$name"
+              orphan_failed=true
+            fi
           fi
         fi
       else
@@ -182,6 +187,10 @@ main() {
   TIER_B_DELETE_ERROR_DETAIL=true
   export TIER_B_DELETE_ERROR_DETAIL
   tier_b_read_localbox_principals || return 1
+  tier_b_remove_localbox_roles || {
+    echo "LocalBox role cleanup is incomplete."
+    return 1
+  }
   stack_state="$(cp_stack_state "$TIER_B_STACK" "$RG_SITE")" || return 1
   if [ "$stack_state" != not-found ]; then
     stack_resource_ids="$(az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
@@ -251,8 +260,6 @@ main() {
     esac
     TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id" || true
   done
-
-  tier_b_remove_localbox_roles || failed=1
 
   local secret_name="tierb-${run}-admin"
   local platform_state

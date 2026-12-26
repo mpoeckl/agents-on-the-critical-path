@@ -814,6 +814,14 @@ elif args[:2] == ["resource", "delete"]:
         state_path.write_text(json.dumps(state))
     else:
         path.write_text(json.dumps([r for r in resources if r["id"] != resource_id]))
+elif args[:2] == ["lock", "list"]:
+    print("[]")
+elif args[:1] == ["stack-hci-vm"]:
+    from pathlib import Path
+    resource_id = args[args.index("--ids") + 1]
+    path = Path(os.environ["SITE_RESOURCES_FILE"])
+    resources = json.loads(path.read_text())
+    path.write_text(json.dumps([r for r in resources if r["id"] != resource_id]))
 elif args[:2] == ["disk", "show"]:
     raise SystemExit(3)
 elif args[:2] == ["connectedk8s", "show"]:
@@ -3601,6 +3609,56 @@ def test_tier_b_site_down_is_idempotent_and_retains_gallery_image(tmp_path: Path
     assert result.returncode == 0, result.stdout + result.stderr
     assert "already removed" in result.stdout
     assert image["name"] not in result.stdout
+
+
+def test_tier_b_site_down_removes_leftovers_without_site_stack(tmp_path: Path) -> None:
+    nic = {
+        "type": "Microsoft.AzureStackHCI/networkInterfaces",
+        "name": "site-nic",
+        "id": "/subscriptions/sub/resourceGroups/rg-test/providers/"
+        "Microsoft.AzureStackHCI/networkInterfaces/site-nic",
+        "tags": {"layer": "tier-b-site", "run": RUN},
+        "extendedLocation": {
+            "name": "/subscriptions/sub/resourceGroups/rg-test/"
+            "providers/Microsoft.ExtendedLocation/customLocations/jumpstart"
+        },
+    }
+    logical_network = {
+        "type": "Microsoft.AzureStackHCI/logicalNetworks",
+        "name": "site-lnet",
+        "id": "/subscriptions/sub/resourceGroups/rg-test/providers/"
+        "Microsoft.AzureStackHCI/logicalNetworks/site-lnet",
+        "tags": {"layer": "tier-b-site", "run": RUN},
+        "extendedLocation": nic["extendedLocation"],
+    }
+    custom_location = {
+        "type": "Microsoft.ExtendedLocation/customLocations",
+        "name": "jumpstart",
+        "id": nic["extendedLocation"]["name"],
+        "tags": {},
+        "properties": {"provisioningState": "Succeeded"},
+    }
+    bridge = {
+        "type": "Microsoft.ResourceConnector/appliances",
+        "name": "jumpstartbridge",
+        "id": "/subscriptions/sub/resourceGroups/rg-test/providers/"
+        "Microsoft.ResourceConnector/appliances/jumpstartbridge",
+        "tags": {},
+    }
+    env = _site_down_environment(tmp_path, [logical_network, nic, custom_location, bridge])
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-down.sh"), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = json.loads("[" + ",".join(Path(env["AZ_LOG"]).read_text().splitlines()) + "]")
+    removed = [
+        call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
+    ]
+    assert removed.index(nic["id"]) < removed.index(logical_network["id"])
 
 
 @pytest.mark.parametrize("delete_fails", [False, True])

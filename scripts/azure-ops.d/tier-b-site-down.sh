@@ -65,6 +65,28 @@ tier_b_site_remove_sql_instances() {
   done <<<"$instances"
 }
 
+tier_b_site_remove_leftovers() {
+  local run="$1" resources targets orphan=false type name id
+  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  targets="$(tier_b_cleanup_targets "$run" tier-b-site)" || return 1
+  if ! jq -e 'any(.[]; (.type | ascii_downcase) == "microsoft.extendedlocation/customlocations" and (.name | ascii_downcase) == "jumpstart")
+    and any(.[]; (.type | ascii_downcase) == "microsoft.resourceconnector/appliances" and (.name | ascii_downcase | test("^(localbox|jumpstart)")))' \
+    <<<"$resources" >/dev/null; then
+    orphan=true
+  fi
+  while IFS=$'\t' read -r type name id; do
+    [ -n "$id" ] || continue
+    case "${type,,}" in
+      microsoft.azurearcdata/sqlserverinstances|microsoft.azurestackhci/galleryimages) continue ;;
+    esac
+    if [ "${type,,}" = "microsoft.azurestackhci/virtualmachineinstances" ]; then
+      TIER_B_ORPHAN=true tier_b_remove_resource "$type" "$name" "$id" || return 1
+    else
+      TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id" || return 1
+    fi
+  done <<<"$targets"
+}
+
 main() {
   [ "$#" -eq 1 ] || {
     echo "Usage: ./deploy.sh tier-b-site-down <run>"
@@ -135,6 +157,10 @@ main() {
     return 1
   fi
 
+  tier_b_site_remove_leftovers "$CP_RUN_ID" || {
+    echo "Tier B site leftover cleanup is incomplete."
+    return 1
+  }
   resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   sql_instances="$(tier_b_site_sql_instances "$CP_RUN_ID" <<<"$resources")" || return 1
   tier_b_site_remove_sql_instances "$sql_instances"

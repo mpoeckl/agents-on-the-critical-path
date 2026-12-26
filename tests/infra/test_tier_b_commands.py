@@ -1614,6 +1614,41 @@ def test_tier_b_cleanup_targets_find_orphans_and_preserve_other_runs(tmp_path: P
     assert {row.split("\t")[2] for row in result.stdout.splitlines()} == expected_ids
 
 
+def test_tier_b_cleanup_targets_order_site_children(tmp_path: Path) -> None:
+    resources = [
+        _resource(
+            kind,
+            name,
+            f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}",
+            tags={"layer": "tier-b-site", "run": RUN},
+            properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+        )
+        for kind, name in (
+            ("Microsoft.AzureStackHCI/networkInterfaces", "site-nic"),
+            ("Microsoft.AzureStackHCI/virtualMachineInstances", "site-vm"),
+            ("Microsoft.AzureStackHCI/logicalNetworks", "site-lnet"),
+        )
+    ]
+    env = _environment(tmp_path, resources=resources)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; RG_SITE=rg; tier_b_cleanup_targets "$2" tier-b-site',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/_tier_b.sh"),
+            RUN,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    ids = [row.split("\t")[2] for row in result.stdout.splitlines()]
+    assert ids == [resource["id"] for resource in (resources[1], resources[0], resources[2])]
+
+
 def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     tmp_path: Path,
 ) -> None:
@@ -1758,7 +1793,7 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     role_deletes = [
         i for i, call in enumerate(calls) if call[:3] == ["role", "assignment", "delete"]
     ]
-    assert not role_deletes or stack_delete < min(role_deletes)
+    assert not role_deletes or min(role_deletes) < stack_delete
     assert resources[-1]["id"] not in removed_ids
     assert "Remaining resource" not in result.stdout
     assert (
@@ -1937,8 +1972,117 @@ def test_tier_b_cleanup_orders_local_children_before_parents(tmp_path: Path) -> 
         call[call.index("--ids") + 1] for call in _calls(env) if call[:2] == ["resource", "delete"]
     ]
     positions = [removed.index(resource["id"]) for resource in resources]
+    assert positions[3] < positions[4]
     assert max(positions[3:5]) < positions[2] < positions[1] < positions[0]
     assert positions[0] < positions[5] < positions[6] < positions[7]
+
+
+def test_tier_b_orphan_nic_is_retried_after_local_vm_removal() -> None:
+    vm_id = (
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/"
+        "virtualMachineInstances/site-vm"
+    )
+    nic_id = (
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/"
+        "networkInterfaces/site-nic"
+    )
+    resource_json = json.dumps(
+        [
+            {
+                "type": "Microsoft.AzureStackHCI/virtualMachineInstances",
+                "name": "site-vm",
+                "id": vm_id,
+                "extendedLocation": {"name": CUSTOM_LOCATION_ID},
+            },
+            {
+                "type": "Microsoft.AzureStackHCI/networkInterfaces",
+                "name": "site-nic",
+                "id": nic_id,
+                "extendedLocation": {"name": CUSTOM_LOCATION_ID},
+            },
+        ]
+    )
+    command = f"""
+source scripts/azure-ops.d/_tier_b.sh
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-down.sh)
+RG_SITE=rg
+fixture_resources={shlex.quote(resource_json)}
+calls=""
+nic_failed=false
+cp_remaining() {{ echo 60; }}
+cp_sleep() {{ :; }}
+az() {{ printf '%s\\n' "$fixture_resources"; }}
+tier_b_timed_az() {{ shift; az "$@"; }}
+tier_b_cleanup_targets() {{
+  printf '%s\\t%s\\t%s\\n' \\
+    Microsoft.AzureStackHCI/virtualMachineInstances site-vm {shlex.quote(vm_id)}
+  printf '%s\\t%s\\t%s\\n' Microsoft.AzureStackHCI/networkInterfaces site-nic {shlex.quote(nic_id)}
+}}
+tier_b_remove_resource() {{
+  local type="$1" id="$3"
+  if [ "$type" = Microsoft.AzureStackHCI/networkInterfaces ] && [ "$nic_failed" = false ]; then
+    nic_failed=true
+    TIER_B_DELETE_LAST_CODE=Conflict
+    calls+=$'nic-failed\\n'
+    return 1
+  fi
+  if [ "$type" = Microsoft.AzureStackHCI/virtualMachineInstances ]; then
+    calls+=$'vm-delete\\n'
+  else
+    calls+=$'nic-delete\\n'
+  fi
+  fixture_resources="$(jq --arg id "$id" '[.[] | select(.id != $id)]' <<<"$fixture_resources")"
+  return 0
+}}
+tier_b_cleanup_gate {RUN}
+status=$?
+printf 'status=%s\\n%s' "$status" "$calls"
+"""
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Retrying in-use resource" in result.stdout
+    assert result.stdout.endswith("status=0\nvm-delete\nnic-failed\nnic-delete\n")
+
+
+def test_tier_b_down_removes_site_leftovers_without_site_stack(tmp_path: Path) -> None:
+    nic = _resource(
+        "Microsoft.AzureStackHCI/networkInterfaces",
+        "site-nic",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/networkInterfaces/site-nic",
+        tags={"layer": "tier-b-site", "run": RUN},
+        properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+    )
+    logical_network = _resource(
+        "Microsoft.AzureStackHCI/logicalNetworks",
+        "site-lnet",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/logicalNetworks/site-lnet",
+        tags={"layer": "tier-b-site", "run": RUN},
+        properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+    )
+    custom_location = _resource(
+        "Microsoft.ExtendedLocation/customLocations", "jumpstart", CUSTOM_LOCATION_ID
+    )
+    bridge = _resource(
+        "Microsoft.ResourceConnector/appliances",
+        "jumpstartbridge",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.ResourceConnector/appliances/jumpstartbridge",
+    )
+    env = _environment(
+        tmp_path, resources=[logical_network, nic, custom_location, bridge], stack_state="missing"
+    )
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = _calls(env)
+    deleted = [
+        call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
+    ]
+    assert deleted.index(nic["id"]) < deleted.index(logical_network["id"])
 
 
 def test_tier_b_down_removes_host_resource_left_by_stack_after_stack_deletion(
@@ -2035,13 +2179,15 @@ def test_tier_b_down_removes_role_assignments_for_localbox_principals(tmp_path: 
     assert removed == {assignment["id"] for assignment in assignments[:3]}
     assert any(call[:2] == ["resource", "show"] and "AzLHOST1" in call[3] for call in calls)
     assert any(call[:2] == ["resource", "show"] and "AzLHOST2" in call[3] for call in calls)
-    stack_delete = next(
-        i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
-    )
     first_role_delete = next(
         i for i, call in enumerate(calls) if call[:3] == ["role", "assignment", "delete"]
     )
-    assert stack_delete < first_role_delete
+    first_machine_delete = next(
+        i
+        for i, call in enumerate(calls)
+        if call[:2] == ["resource", "delete"] and "AzLHOST1" in call[call.index("--ids") + 1]
+    )
+    assert first_role_delete < first_machine_delete
 
 
 def test_tier_b_down_fails_when_role_assignment_listing_fails(tmp_path: Path) -> None:
@@ -2068,7 +2214,7 @@ def test_tier_b_down_fails_when_role_assignment_removal_fails(tmp_path: Path) ->
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode != 0
     assert "Could not remove resource: Microsoft.Authorization/roleAssignments" in result.stdout
-    assert "Tier B cleanup is incomplete." in result.stdout
+    assert "LocalBox role cleanup is incomplete." in result.stdout
     assert "Tier B resources removed." not in result.stdout
 
 

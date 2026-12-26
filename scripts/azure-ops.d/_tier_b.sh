@@ -33,6 +33,7 @@ tier_b_resource_absent_id() {
 
 tier_b_delete_resource() {
   local type="$1" name="$2" id="$3" wait_for="$4" not_found="${5:-false}" response status code message=""
+  TIER_B_DELETE_LAST_CODE=""
   if [ "$#" -ge 5 ]; then shift 5; else set --; fi
   if [ "$#" -eq 0 ]; then
     set -- resource delete --ids "$id"
@@ -51,6 +52,7 @@ tier_b_delete_resource() {
     grep -Eo '\([A-Za-z0-9]+\)' || true)"
   [ -n "$code" ] || code="$(grep -Eo '\([A-Za-z0-9]+\)' <<<"$response" | head -n 1 || true)"
   code="${code:1:${#code}-2}"
+  TIER_B_DELETE_LAST_CODE="$code"
   if [ "$not_found" = true ] && cp_is_not_found "$response"; then
     return 0
   fi
@@ -83,6 +85,38 @@ tier_b_orphan_locks() {
   jq -e 'type == "array"' <<<"$locks" >/dev/null || return 1
   jq -r '.[] | "Management lock: \(.name // "unknown") [\(.level // "unknown")]"' \
     <<<"$locks" | cp_sanitise
+}
+
+tier_b_orphan_lower_rank_remains() {
+  local id="$2" resources="$3"
+  jq -e --arg id "${id,,}" '
+    def rank:
+      (.type | ascii_downcase) as $type
+      | if $type == "microsoft.hybridcontainerservice/provisionedclusters/agentpools" then 8
+        elif $type == "microsoft.hybridcontainerservice/provisionedclusters" then 10
+        elif $type == "microsoft.kubernetes/connectedclusters" then 20
+        elif $type == "microsoft.hybridcompute/machines" then 25
+        elif $type == "microsoft.azurestackhci/virtualmachines"
+          or $type == "microsoft.azurestackhci/virtualmachineinstances" then 30
+        elif $type == "microsoft.azurestackhci/networkinterfaces" then 35
+        elif $type == "microsoft.azurestackhci/galleryimages" then 40
+        elif $type == "microsoft.azurestackhci/storagecontainers" then 45
+        elif $type == "microsoft.azurestackhci/logicalnetworks" then 55
+        elif $type == "microsoft.extendedlocation/customlocations" then 60
+        elif $type == "microsoft.resourceconnector/appliances" then 70
+        elif $type == "microsoft.azurestackhci/clusters"
+          or ($type | startswith("microsoft.azurestackhci/clusters/")) then 80
+        elif $type == "microsoft.azurearcdata/sqlserverinstances" then 85
+        else 75 end;
+    . as $resources
+    | [$resources[] | select((.id // "" | ascii_downcase) == $id)][0] as $target
+    | ($target | rank) as $target_rank
+    | ($target.extendedLocation.name // "" | ascii_downcase) as $location
+    | any($resources[]; (.id // "" | ascii_downcase) != $id
+      and ($location != "")
+      and ((.extendedLocation.name // "" | ascii_downcase) == $location)
+      and (. | rank) < $target_rank)
+  ' <<<"$resources" >/dev/null 2>&1
 }
 
 tier_b_remove_orphan() {
@@ -450,28 +484,29 @@ tier_b_extension_code() {
 }
 
 tier_b_cleanup_targets() {
-  local run="$1" resources custom_id
+  local run="$1" layer="${2:-}" resources custom_id
   resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   custom_id="$(jq -r '
     .[] | select((.type | ascii_downcase) == "microsoft.extendedlocation/customlocations")
     | select((.name | ascii_downcase) == "jumpstart") | .id
   ' <<<"$resources" | head -n 1)"
-  jq -r --arg run "$run" --arg custom "$custom_id" --arg sql "sql-t${run#r}" --arg site_sql "sql-tb${run#r}" '
+  jq -r --arg run "$run" --arg layer "$layer" --arg custom "$custom_id" \
+    --arg sql "sql-t${run#r}" --arg site_sql "sql-tb${run#r}" '
     def layer_ok:
       ((((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"))
       or (((.tags // {}).layer == "tier-b-site")
-        and ((.type | ascii_downcase) == "microsoft.azurestackhci/galleryimages")
         and ((.tags // {}).run == $run)))
       and (((.tags // {}).run // $run) == $run);
     def on_custom: ($custom != "" and ((.extendedLocation.name // "") | ascii_downcase) == ($custom | ascii_downcase));
     def rank:
       (.type | ascii_downcase) as $type
-      | if $type == "microsoft.hybridcontainerservice/provisionedclusters"
-          or $type == "microsoft.hybridcontainerservice/provisionedclusters/agentpools" then 10
+      | if $type == "microsoft.hybridcontainerservice/provisionedclusters/agentpools" then 8
+        elif $type == "microsoft.hybridcontainerservice/provisionedclusters" then 10
         elif $type == "microsoft.kubernetes/connectedclusters" then 20
+        elif $type == "microsoft.hybridcompute/machines" then 25
         elif $type == "microsoft.azurestackhci/virtualmachines"
-          or $type == "microsoft.azurestackhci/virtualmachineinstances"
-          or $type == "microsoft.azurestackhci/networkinterfaces" then 30
+          or $type == "microsoft.azurestackhci/virtualmachineinstances" then 30
+        elif $type == "microsoft.azurestackhci/networkinterfaces" then 35
         elif $type == "microsoft.azurestackhci/galleryimages" then 40
         elif $type == "microsoft.azurestackhci/storagecontainers" then 45
         elif $type == "microsoft.azurestackhci/logicalnetworks" then 55
@@ -489,6 +524,8 @@ tier_b_cleanup_targets() {
     [
     .[] as $r
     | select($r | layer_ok)
+    | select($layer != "tier-b-site" or
+        ((($r.tags // {}).layer == $layer) and (($r.tags // {}).run == $run)))
     | select(
         (($r.tags // {}).run == $run)
         or (($r.type | ascii_downcase) == "microsoft.azurestackhci/clusters"
