@@ -1836,7 +1836,7 @@ tier_b_site_extend_sql_secret_expiry() {
     echo "Could not verify the SQL administrator secret version; remove the run with ./deploy.sh tier-b-down $CP_RUN_ID."
     return 1
   }
-  expiry="$(date -u -d '+2 days' +%s)" || return 1
+  expiry="$(tier_b_secret_expiry)" || return 1
   body="$(jq -cn --argjson expiry "$expiry" \
     '{properties:{attributes:{exp:$expiry}}}')" || return 1
   if ! az rest --method patch --url "$url" --headers Content-Type=application/json \

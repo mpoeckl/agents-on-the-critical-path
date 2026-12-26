@@ -445,6 +445,7 @@ elif args[:2] == ["rest", "--method"]:
             body_file = Path(option("--body").removeprefix("@"))
             body = json.loads(body_file.read_text())
             state["key_vault_values"].append(body["properties"]["value"])
+            state["secret_created_expiry"] = body["properties"]["attributes"]["exp"]
             Path(os.environ["SECRET_VALUES"]).write_text(json.dumps(state["key_vault_values"]))
             save()
         else:
@@ -1389,6 +1390,9 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
     tmp_path: Path,
 ) -> None:
     env = _full_site_environment(tmp_path)
+    expiry_days = 3
+    env["CP_TIER_B_SECRET_EXPIRY_DAYS"] = str(expiry_days)
+    start = int(time.time())
     command = ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"]
     first = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
     assert first.returncode == 0, first.stderr + first.stdout
@@ -1451,6 +1455,11 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
     assert not kube_state["secrets"].get("local-data/sql-server-tls")
     assert kube_state.get("certificates", []) == []
     assert len(state["key_vault_values"]) == 1
+    assert (
+        start + expiry_days * 86400
+        <= state["secret_created_expiry"]
+        <= int(time.time()) + expiry_days * 86400
+    )
     assert not list(Path(env["TMPDIR"]).iterdir())
     openssl_calls = [json.loads(line) for line in Path(env["OPENSSL_LOG"]).read_text().splitlines()]
     pfx_export = next(call for call in openssl_calls if call[:1] == ["pkcs12"])
@@ -1658,6 +1667,10 @@ def test_site_sql_secret_expiry_extension_preserves_version(tmp_path: Path) -> N
     ("environment", "message"),
     [
         ("SITE_SECRET_VERSION_CHANGES", "version changed"),
+        (
+            "SITE_SECRET_READ_FAILURE_BEFORE",
+            "Could not verify the SQL administrator secret version",
+        ),
         ("SITE_SECRET_READ_FAILURE", "Could not verify the SQL administrator secret version"),
     ],
 )
@@ -1665,7 +1678,12 @@ def test_site_sql_secret_expiry_extension_requires_unchanged_version_reads(
     tmp_path: Path, environment: str, message: str
 ) -> None:
     env = _full_site_environment(tmp_path, site_state="Succeeded")
-    env[environment] = "true" if environment == "SITE_SECRET_VERSION_CHANGES" else "after"
+    if environment == "SITE_SECRET_READ_FAILURE_BEFORE":
+        env["SITE_SECRET_READ_FAILURE"] = environment.removeprefix(
+            "SITE_SECRET_READ_FAILURE_"
+        ).lower()
+    else:
+        env[environment] = "true" if environment == "SITE_SECRET_VERSION_CHANGES" else "after"
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
         f"CP_RUN_ID={RUN}; "
@@ -1684,6 +1702,47 @@ def test_site_sql_secret_expiry_extension_requires_unchanged_version_reads(
     )
     assert result.returncode == 1
     assert message in result.stdout
+    if environment == "SITE_SECRET_READ_FAILURE_BEFORE":
+        calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+        assert not any(call[:3] == ["rest", "--method", "patch"] for call in calls)
+
+
+@pytest.mark.parametrize("version_changes", [False, True])
+def test_resumed_site_updates_expiry_before_stack_apply(
+    tmp_path: Path, version_changes: bool
+) -> None:
+    env = _full_site_environment(tmp_path, site_state="Succeeded", configured=True, suspended=True)
+    expiry_days = 3
+    env["CP_TIER_B_SECRET_EXPIRY_DAYS"] = str(expiry_days)
+    if version_changes:
+        env["SITE_SECRET_VERSION_CHANGES"] = str(version_changes).lower()
+    start = int(time.time())
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    patch_index = next(
+        i for i, call in enumerate(calls) if call[:3] == ["rest", "--method", "patch"]
+    )
+    creates = [i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]]
+    state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert (
+        start + expiry_days * 86400
+        <= state["secret_expiries"][0]
+        <= int(time.time()) + expiry_days * 86400
+    )
+    if version_changes:
+        assert result.returncode == 1
+        assert "secret version changed" in result.stdout
+        assert not creates
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert creates and patch_index < creates[0]
 
 
 @pytest.mark.parametrize(

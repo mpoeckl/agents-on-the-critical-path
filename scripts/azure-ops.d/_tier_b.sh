@@ -555,6 +555,15 @@ tier_b_require_bootstrap_reapply_safe() {
   fi
 }
 
+tier_b_secret_expiry() {
+  local days="${CP_TIER_B_SECRET_EXPIRY_DAYS:-2}"
+  [[ "$days" =~ ^[1-9][0-9]{0,2}$ ]] || {
+    echo "CP_TIER_B_SECRET_EXPIRY_DAYS must be between 1 and 999." >&2
+    return 1
+  }
+  date -u -d "+${days} days" +%s
+}
+
 tier_b_write_admin_secret() (
   set -o pipefail
   umask 077

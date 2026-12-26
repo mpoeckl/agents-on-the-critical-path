@@ -198,7 +198,7 @@ main() {
     tier_b_require_empty_environment || return 1
     tier_b_require_free_quota "$CP_LOCATION" "$vm_size" || return 1
 
-    expiry="$(date -u -d '+2 days' +%s)" || return 1
+    expiry="$(tier_b_secret_expiry)" || return 1
     TIER_B_PARAMETERS_FILE="$(mktemp)" || return 1
     TIER_B_SECRET_NAME="$secret_name"
     trap tier_b_up_cleanup EXIT

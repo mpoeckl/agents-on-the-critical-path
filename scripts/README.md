@@ -70,6 +70,9 @@ maximum run time can end a wait before its stall limit. At that limit, a resumab
 command exits 75 and prints its continuation in the `RESULT` line.
 `./deploy.sh --max-minutes` accepts a positive number of minutes; zero is invalid
 and exits with a usage error rather than disabling the limit.
+Tier B administrator secrets expire after two days by default.
+`CP_TIER_B_SECRET_EXPIRY_DAYS` sets their lifetime in days (1 to 999) for both
+creation and renewal.
 
 In the site stack apply and resume waits, a non-final resource operation in the
 deployment or its nested deployments counts as activity even if its state does

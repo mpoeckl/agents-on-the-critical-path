@@ -449,11 +449,9 @@ def emit(value):
 
 if args[:2] == ["account", "show"]:
     emit("subscription")
-elif args[:2] == ["rest", "--method"]:
+elif args[:2] == ["rest", "--method"] and "/secrets/tierb-r1a2b3c-sql?" in option("--url"):
     method, url = option("--method"), option("--url")
-    if "/secrets/" not in url:
-        emit({})
-    elif method == "get":
+    if method == "get":
         emit({"properties": {
             "secretUriWithVersion":
                 "https://test.vault.azure.net/secrets/tierb-r1a2b3c-sql/"

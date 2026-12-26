@@ -91,7 +91,7 @@ tier_b_site_report_flux_progress() {
 
 tier_b_site_write_password() {
   local secret_name="tierb-${CP_RUN_ID}-sql" expiry
-  expiry="$(date -u -d '+2 days' +%s)" || return 1
+  expiry="$(tier_b_secret_expiry)" || return 1
   tier_b_write_admin_secret "$secret_name" "$expiry"
 }
 
