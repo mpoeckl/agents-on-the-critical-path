@@ -83,8 +83,8 @@ uses fixed Azure Local resource names.
    Success follows the final state: no target and no host stack may remain,
    even if the first pass had failures. Otherwise every remaining target and
    host stack is listed and cleanup fails. At a deadline with resources still
-   blocking removal, the workflow requests an automatic continuation subject to
-   its dispatch guards. If a resource remains, rerun `/azure tier-b-down <run>`.
+   blocking removal, the command exits 75 and prints the resume command in its
+   `RESULT` line. Rerun `./deploy.sh tier-b-down <run>`.
    For an orphan with no custom location or bridge, the command lists management
    locks, tries the resource-specific Azure CLI delete and then an ordinary Azure
    Resource Manager delete. It does not remove locks. If both deletes are refused,
@@ -119,13 +119,12 @@ On the first site deployment, by contrast, `ResourceNotFound` from the initial
 site stack read is expected: it is handled as `not-found`, and the command
 reports that it is preparing a new deployment rather than failing the run.
 
-Before each site stack apply, the command waits up to 20 minutes for an existing
-SQL Server extension operation to reach a terminal provisioning state. It
+Before each site stack apply, the command waits for an existing SQL Server
+extension operation to reach a terminal provisioning state. It
 reports the state without settings and does not delete the extension. If a
 stack apply fails with `HCRP409` on that extension, the command waits again and
-repeats the apply once. If the command deadline is reached, it writes an
-eligible continuation marker for automatic dispatch or prints the continuation
-command when marker dispatch is unavailable.
+repeats the apply. At the maximum run time, the command exits 75 and prints the
+resume command in its `RESULT` line; the operator reruns it.
 
 The SQL Server extension wait reports state changes with elapsed seconds, for
 example `Creating (elapsed 60s)` and `Succeeded (elapsed 120s)`. Azure CLI
@@ -147,21 +146,13 @@ For the site stack apply and resume waits, non-final operations in the deploymen
 and its nested deployments count as activity even without a state change. Only
 an unchanged wait with no active operation can stall. An active operation
 continues until it reaches a terminal state or the command reaches its maximum
-run time. A command deadline
-while an operation is active remains eligible for automatic continuation within
-`CP_MAX_CONTINUATIONS`. Progress names at most five active operations; stop
+run time. Progress names at most five active operations; stop
 reports list active and failed operations with resource type, short name, state,
 duration and status code, masked and without status messages.
 
-**Continuation warning:** At a resumable deadline, `tier-b-up` and
-`tier-b-site-up` print a continuation command when automatic continuation is
-not available. When `CP_CONTINUATION_MARKER` is set and the operation is
-eligible, the command writes the same continuation marker instead of printing
-it; the workflow dispatcher then dispatches the continuation. The dispatcher
-allows at most four continuations and stops without dispatch if another Azure
-operations run is active or the owner has already posted the same command.
-Operation evidence remains the source of truth and no blind repost or retry is
-made after a blocked or uncertain dispatch.
+At the maximum run time, `tier-b-up` and `tier-b-site-up` exit 75 and print
+the resume command in their `RESULT` line. The operator reruns the command;
+Azure operation state remains the source of truth.
 
 Tier B selects `./azure-local-test` in the signed platform artefact. This
 layout combines the Azure Local configuration with the test namespace and
@@ -244,10 +235,8 @@ The Tier B gateway uses workload identity because the test pipeline cannot
 register an application; the adapter enables the OIDC issuer and workload
 identity when the cluster is created. This AKS enabled by Azure Arc feature is
 in preview, so this test does not exercise the default certificate credential.
-The command stops before its 120-minute workflow limit, with a 110-minute
-internal deadline. At an eligible stop it writes a continuation marker for
-automatic dispatch or prints the continuation command when marker dispatch is
-unavailable.
+At the maximum run time, the command exits 75 and prints the resume command in
+its `RESULT` line. The operator reruns it.
 
 Run `/azure tier-b-e2e <run>` after the site releases are resumed and every
 Flux configuration is compliant. The command temporarily adds the test
