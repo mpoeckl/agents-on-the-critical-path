@@ -75,7 +75,7 @@ image pulls.
 
 `./deploy.sh tier-a-run <version>` replaces step 6 and the Tier A verification: it deploys a site, runs the Tier A test job and removes the site (deadline 110 minutes).
 
-The release version is optional for `./deploy.sh cloud-zone-up` and `./deploy.sh site-up`. This guide passes it explicitly so that the cloud zone and the site run the same signed release. A release that changes service code is deployed with both commands; the flow checks refuse to start when the images of the cloud workers differ from the release of the site ([infrastructure guide](../infra/README.md#test-session)).
+The release version is optional for `./deploy.sh cloud-zone-up` and `./deploy.sh site-up`. On an existing cloud zone with apps, `./deploy.sh cloud-zone-up` without a version refuses; use `./deploy.sh cloud-zone-up <version>` to update them, or `./deploy.sh cloud-zone-up --remove-apps` to remove them explicitly. During a versioned update, existing app images remain in place until provisioning succeeds. This guide passes the version explicitly so that the cloud zone and the site run the same signed release. A release that changes service code is deployed with both commands; the flow checks refuse to start when the images of the cloud workers differ from the release of the site ([infrastructure guide](../infra/README.md#test-session)).
 
 ### Optional Tier B
 

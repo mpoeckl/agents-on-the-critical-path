@@ -133,12 +133,12 @@ execution_finished() {
 CLOUD_APPS=(workflow-host exchange-relay notification-service partner-exchange telemetry-collector)
 
 existing_cloud_apps() {
-  local state resources unit containers image
+  local state resources unit app_name containers image
   CP_EXISTING_APPS=false
-  CP_WORKER_IMAGES='{}'
+  CP_CLOUD_APP_NAMES='{}'
   state="$(cp_stack_state cp-cloud "$RG_CLOUD")" || return 1
   [ "$state" != not-found ] || return 0
-  resources="$(az stack group show --name cp-cloud --resource-group "$RG_CLOUD" \
+  resources="$(CP_AZ_RETRY=true cp_az_retry stack group show --name cp-cloud --resource-group "$RG_CLOUD" \
     --query resources -o json --only-show-errors)" || {
     echo "Could not read cloud stack resources." >&2
     return 1
@@ -148,27 +148,47 @@ existing_cloud_apps() {
     echo "Cloud stack resources are invalid." >&2
     return 1
   }
-  if jq -e 'any(.[]; .id | ascii_downcase |
-    test("/providers/microsoft\\.app/containerapps/cp-(workflow-host|exchange-relay|notification-service|partner-exchange|telemetry-collector)$"))' \
-    <<<"$resources" >/dev/null; then
-    CP_EXISTING_APPS=true
-  fi
+  for unit in "${CLOUD_APPS[@]}"; do
+    app_name="$(jq -r --arg unit "$unit" '
+      [.[] | .id | select(test("/providers/microsoft\\.app/containerapps/[^/]+$"; "i"))
+       | split("/")[-1] | select(ascii_downcase | endswith("-" + $unit))]
+      | unique | if length > 1 then error("duplicate app") else .[0] // "" end
+    ' <<<"$resources")" || {
+      echo "Cloud stack contains duplicate app resources." >&2
+      return 1
+    }
+    if [ -n "$app_name" ]; then
+      CP_CLOUD_APP_NAMES="$(jq -cn --argjson names "$CP_CLOUD_APP_NAMES" \
+        --arg unit "$unit" --arg name "$app_name" '$names + {($unit): $name}')"
+    fi
+  done
+  [ "$(jq -r 'length' <<<"$CP_CLOUD_APP_NAMES")" -gt 0 ] && CP_EXISTING_APPS=true
   [ "$CP_EXISTING_APPS" = true ] || return 0
   if [ -z "$version" ] && [ "$remove_apps" = false ]; then
     echo "Cloud worker apps exist. Run ./deploy.sh cloud-zone-up <version>, or use --remove-apps to remove them." >&2
     return 1
   fi
   [ "$remove_apps" = false ] || return 0
+  CP_WORKER_IMAGES="$CP_CLOUD_IMAGES"
   for unit in "${CLOUD_APPS[@]}"; do
-    containers="$(az containerapp show --name "cp-$unit" --resource-group "$RG_CLOUD" \
-      --query properties.template.containers -o json --only-show-errors)" || {
-      echo "Could not read the deployed image for cp-$unit." >&2
+    app_name="$(jq -r --arg unit "$unit" '.[$unit] // ""' <<<"$CP_CLOUD_APP_NAMES")"
+    if [ -z "$app_name" ]; then
+      [ "$unit" = telemetry-collector ] ||
+        CP_WORKER_IMAGES="$(jq -cn --argjson images "$CP_WORKER_IMAGES" \
+          --arg unit "$unit" --argjson release "$CP_CLOUD_IMAGES" \
+          '$images + {($unit): $release[$unit]}')"
+      continue
+    fi
+    containers="$(CP_AZ_RETRY=true cp_az_retry containerapp show --name "$app_name" \
+      --resource-group "$RG_CLOUD" --query properties.template.containers \
+      -o json --only-show-errors)" || {
+      echo "Could not read the deployed image for $app_name." >&2
       return 1
     }
     image="$(jq -er --arg unit "$unit" \
       '[.[] | select(.name == $unit) | .image | select(type == "string" and length > 0)] | select(length == 1) | .[0]' \
       <<<"$containers")" || {
-      echo "The deployed image for cp-$unit is missing or invalid." >&2
+      echo "The deployed image for $app_name is missing or invalid." >&2
       return 1
     }
     if [ "$unit" = telemetry-collector ]; then
@@ -274,7 +294,6 @@ main() {
     cp_stack_permission_visible "$group_id" || return $?
   CP_TELEMETRY_COLLECTOR_IMAGE="$(telemetry_collector_image)" || return 1
   local desired_collector_image="$CP_TELEMETRY_COLLECTOR_IMAGE"
-  existing_cloud_apps || return 1
   jq -e 'type == "object" and length > 0 and all(.[]; type == "string" and length > 0)' \
     <<<"$CP_QUEUE_IDS" >/dev/null || {
     echo "The platform queue outputs are invalid. Run ./deploy.sh platform-up first."
@@ -325,6 +344,7 @@ main() {
       return 1
     }
   fi
+  existing_cloud_apps || return 1
   if [ "$CP_EXISTING_APPS" = true ] && [ "$remove_apps" = false ]; then
     CP_DEPLOY_APPS=true
   else

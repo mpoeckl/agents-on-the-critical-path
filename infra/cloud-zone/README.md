@@ -102,9 +102,9 @@ Resource names use the `cp` prefix and the generation-derived eight-character su
 
 ## Operations and cost
 
-`/azure cloud-zone-up` refuses to run until `cp-platform` has succeeded and supplies the VNet, resolver, private DNS zones, workspace, Service Bus host and queue IDs, registry ID and login server. Without a version it deploys the environment, DNS, identities and roles without apps or a job.
+`./deploy.sh cloud-zone-up` refuses to run until `cp-platform` has succeeded and supplies the VNet, resolver, private DNS zones, workspace, Service Bus host and queue IDs, registry ID and login server. Without a version, it deploys the environment, DNS, identities and roles without apps or a job when no apps exist. If apps exist, it refuses; use `./deploy.sh cloud-zone-up <version>` to update them, or `./deploy.sh cloud-zone-up --remove-apps` to remove them explicitly.
 
-`/azure cloud-zone-up <version>` requires the signed release manifest produced by `/azure build-release`. It first deploys the job with the released image references and no apps, starts the job and waits for success. If provisioning fails, it reports the execution state and available content-free diagnostics without deploying apps. On success it updates the stack with the three workers and model-smoke job, waits up to ten minutes for healthy latest revisions and prints their states. It also reports the generation, elapsed time, tagged resources and whether each private endpoint DNS record falls in the private endpoint subnet.
+`./deploy.sh cloud-zone-up <version>` requires the signed release manifest produced by `./deploy.sh build-release`. It first deploys the job with the released image references, retaining the images of any existing apps, starts the job and waits for success. If provisioning fails, it reports the execution state and available content-free diagnostics without switching existing apps to the release. On success it updates the stack with the three workers and model-smoke job, waits up to ten minutes for healthy latest revisions and prints their states. It also reports the generation, elapsed time, tagged resources and whether each private endpoint DNS record falls in the private endpoint subnet.
 
 `/azure cloud-smoke` runs the model smoke job after the cloud apps have been
 deployed. Its single extraction-role check verifies the reported

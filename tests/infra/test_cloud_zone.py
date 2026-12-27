@@ -849,6 +849,12 @@ JSON
     ;;
   "containerapp show "*)
     if [ "$query" = "properties.template.containers" ]; then
+      if [ "${AZ_APP_THROTTLE_ONCE:-}" = "$name" ] &&
+        [ ! -f "$AZ_APP_THROTTLE_STATE" ]; then
+        : >"$AZ_APP_THROTTLE_STATE"
+        echo "ERROR: (TooManyRequests) Request was throttled." >&2
+        exit 1
+      fi
       if [ "${AZ_APP_IMAGE_FAIL:-}" = "$name" ]; then
         echo "Container app read failed." >&2
         exit 1
@@ -1116,6 +1122,7 @@ print(status)
         "AZ_SECRET_COUNT": str(tmp_path / "secret-count"),
         "AZ_SECRET_CAPTURE_DIR": str(tmp_path),
         "AZ_EXECUTION_COUNT": str(tmp_path / "execution-count"),
+        "AZ_APP_THROTTLE_STATE": str(tmp_path / "app-throttle-state"),
         "AZ_BACKEND_COUNT": str(tmp_path / "backend-count"),
         "AZ_FILE_MODE_CAPTURE": str(tmp_path / "secret-file-modes"),
         "AZ_TEMP_DIR_CAPTURE": str(tmp_path / "temporary-directory"),

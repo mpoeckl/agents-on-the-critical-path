@@ -643,6 +643,52 @@ def test_existing_workers_keep_images_until_provisioning_succeeds(
     assert not parameters[2]["telemetryCollectorImage"]["value"].endswith("b" * 64)
 
 
+def test_partial_worker_deployment_resumes_with_release_images_for_missing_apps(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    env["AZ_CLOUD_STACK_RESOURCES"] = json.dumps(
+        [
+            {
+                "id": "/subscriptions/test/resourceGroups/rg-test/providers/"
+                "Microsoft.App/containerApps/cp-workflow-host"
+            },
+            {
+                "id": "/subscriptions/test/resourceGroups/rg-test/providers/"
+                "Microsoft.App/containerApps/cp-telemetry-collector"
+            },
+        ]
+    )
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    parameters = [
+        json.loads(Path(f"{env['AZ_PARAMETER_CAPTURE']}.{number}").read_text())["parameters"]
+        for number in (1, 2, 3)
+    ]
+    for phase in parameters[:2]:
+        assert phase["deployApps"]["value"] is True
+        assert phase["workerImages"]["value"]["workflow-host"].endswith("b" * 64)
+        assert phase["workerImages"]["value"]["exchange-relay"].endswith("a" * 64)
+        assert phase["workerImages"]["value"]["notification-service"].endswith("a" * 64)
+        assert phase["workerImages"]["value"]["partner-exchange"].endswith("a" * 64)
+        assert phase["telemetryCollectorImage"]["value"].endswith("b" * 64)
+    assert parameters[2]["workerImages"]["value"] == parameters[2]["images"]["value"]
+
+
+def test_existing_worker_image_read_retries_throttling(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, log = fake_az
+    _release_stub(tmp_path, env)
+    _existing_cloud_apps(env)
+    env["AZ_APP_THROTTLE_ONCE"] = "cp-workflow-host"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "containerapp show --name cp-workflow-host" in log.read_text()
+    assert Path(env["AZ_APP_THROTTLE_STATE"]).exists()
+
+
 def test_existing_workers_refuse_unversioned_update(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
