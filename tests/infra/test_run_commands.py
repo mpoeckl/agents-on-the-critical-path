@@ -120,7 +120,9 @@ elif a[:3] == ["resource", "delete", "--ids"] and "/clusters/" in a[3]:
 elif a[:2] == ["identity", "list"]:
     output([])
 elif a[:2] == ["disk", "list"]:
-    output([])
+    output([{"id": "/disks/osdisk-cp-site-" + run + "-0",
+             "name": "osdisk-cp-site-" + run + "-0"}]
+           if os.environ.get("DISK_LEFTOVER") == "1" and (s / "removed").exists() else [])
 elif a[:2] == ["role", "assignment"] and a[2:3] == ["list"]:
     output([])
 elif a[:2] == ["resource", "list"]:
@@ -193,8 +195,9 @@ def test_cancel_check_after_arc_deletes_cluster_before_stack(
     result = run("cancel-check", env | {"AFTER_ARC": "1"}, "after-arc")
     assert result.returncode == 0, result.stdout + result.stderr
     calls = [json.loads(line) for line in (state / "calls").read_text().splitlines()]
-    assert sum(call[:3] == ["deployment", "group", "show"] for call in calls) >= 2
-    assert sum(call[:2] == ["connectedk8s", "show"] for call in calls) >= 2
+    sweep = next(i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "list"])
+    assert sum(call[:3] == ["deployment", "group", "show"] for call in calls[:sweep]) >= 2
+    assert sum(call[:2] == ["connectedk8s", "show"] for call in calls[:sweep]) >= 2
     cluster = next(
         i
         for i, call in enumerate(calls)
@@ -203,6 +206,18 @@ def test_cancel_check_after_arc_deletes_cluster_before_stack(
     stack = next(i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"])
     assert cluster < stack
     assert "| nothing left | passed |" in result.stdout
+    assert_private(result)
+
+
+def test_cancel_check_after_arc_fails_on_remaining_os_disk(
+    commands: tuple[dict[str, str], Path],
+) -> None:
+    env, state = commands
+    result = run("cancel-check", env | {"AFTER_ARC": "1", "DISK_LEFTOVER": "1"}, "after-arc")
+    assert result.returncode != 0
+    assert (state / "cluster-deleted").exists()
+    assert (state / "removed").exists()
+    assert "| nothing left | failed |" in result.stdout
     assert_private(result)
 
 
