@@ -859,6 +859,17 @@ esac
         encoding="utf-8",
     )
     az_path.chmod(0o755)
+    bicep_path = tmp_path / "bicep"
+    bicep_path.write_text(
+        """#!/usr/bin/env python3
+import json
+print(json.dumps({"parametersJson": json.dumps({
+    "parameters": {"namePrefix": {"value": "cp"}}
+})}))
+""",
+        encoding="utf-8",
+    )
+    bicep_path.chmod(0o755)
     env = os.environ | {
         "AZ_LOG": str(log_path),
         "AZURE_SUBSCRIPTION_ID": "active-subscription",
@@ -866,6 +877,7 @@ esac
         "AZURE_LOCATION": "swedencentral",
         "CP_CONFIG": str(tmp_path / "deploy.env"),
         "CP_LOG_DIR": str(tmp_path / "logs"),
+        "CP_BICEP_BIN": str(bicep_path),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
     (tmp_path / "deploy.env").touch()

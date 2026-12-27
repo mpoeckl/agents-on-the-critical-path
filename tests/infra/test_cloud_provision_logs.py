@@ -118,6 +118,36 @@ def test_filter_keeps_only_allowlisted_provisioning_lines() -> None:
     assert result.stdout.splitlines() == ["database: present", "migrations: 5 applied", FAILURE]
 
 
+def test_provisioning_diagnostics_require_a_job_name(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; CP_PROVISIONING_JOB=""; CP_PROVISIONING_EXTENSION_DIR="$2"; '
+            'cp_provisioning_start_or_reuse ""; start_status=$?; '
+            'cp_provisioning_stream execution "$2/log" 1 false; stream_status=$?; '
+            "cp_provisioning_events execution; events_status=$?; "
+            'cp_provisioning_follow execution "$2/follow"; follow_status=$?; '
+            'cp_provisioning_report execution "$2/report"; report_status=$?; '
+            'printf "%s %s %s %s %s\\n" "$start_status" "$stream_status" "$events_status" '
+            '"$follow_status" "$report_status"',
+            "_",
+            str(HELPERS),
+            str(tmp_path),
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=_environment(tmp_path),
+    )
+    assert result.returncode == 0
+    assert result.stdout.strip() == "1 1 1 1 1"
+    assert result.stderr.count("cloud provisioning job name is unavailable") == 5
+    assert "cloud-zone-up" in result.stderr
+    assert "cloud-provision-logs" in result.stderr
+    assert not (tmp_path / "az.log").exists()
+
+
 def test_reports_lines_and_events_of_the_latest_execution(tmp_path: Path) -> None:
     env = _environment(tmp_path)
     result = _run("./deploy.sh cloud-provision-logs", env)

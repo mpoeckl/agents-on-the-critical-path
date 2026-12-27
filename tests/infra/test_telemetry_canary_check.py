@@ -36,6 +36,16 @@ def _environment(
 ) -> dict[str, str]:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
+    bicep = fake_bin / "bicep"
+    _executable(
+        bicep,
+        """#!/usr/bin/env python3
+import json
+print(json.dumps({"parametersJson": json.dumps({
+    "parameters": {"namePrefix": {"value": "cp"}}
+})}))
+""",
+    )
     state_path = tmp_path / "state.json"
     log_path = tmp_path / "az.jsonl"
     _executable(
@@ -378,6 +388,7 @@ def _environment(
     )
     env = os.environ | {
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "CP_BICEP_BIN": str(bicep),
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
         "AZ_STATE": str(state_path),

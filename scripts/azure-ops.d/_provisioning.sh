@@ -8,8 +8,17 @@ CP_PROVISIONING_JOB=""
 CP_PROVISIONING_LINE='^(database: (created|present)|migrations: [0-9]+ applied|unit (workflow-host|exchange-relay|partner-exchange|notification-service): identity (present|created), user (present|created), role (present|created), mapping (present|created|not required)|(failed|refused):[a-z-]+ step=[a-z:-]+ error=[A-Za-z0-9]+( sql=[0-9]+)?)$'
 CP_EXECUTION_PATTERN='^[a-z0-9][a-z0-9-]{0,62}$'
 
+cp_provisioning_require_job() {
+  local job="${1:-}"
+  [ -n "$job" ] || {
+    echo "The cloud provisioning job name is unavailable; run ./deploy.sh cloud-zone-up or ./deploy.sh cloud-provision-logs." >&2
+    return 1
+  }
+}
+
 cp_provisioning_start_or_reuse() {
   local job="$1" executions execution image entry execution_image matching="" wait_status=0
+  cp_provisioning_require_job "$job" || return 1
   image="$(az containerapp job show --name "$job" --resource-group "$RG_CLOUD" \
     --query 'properties.template.containers[0].image' -o tsv --only-show-errors)" || return 1
   [ -n "$image" ] && [ "$image" != None ] || {
@@ -96,12 +105,14 @@ cp_provisioning_extension() {
 # stream is kept in <file>.pid while it runs.
 cp_provisioning_stream() {
   local execution="$1" file="$2" seconds="$3" follow="${4:-false}" pid executable
+  local job="${CP_PROVISIONING_JOB:-}"
   local -a arguments
+  cp_provisioning_require_job "$job" || return 1
   [[ "$execution" =~ $CP_EXECUTION_PATTERN ]] && [ -n "${CP_PROVISIONING_EXTENSION_DIR:-}" ] ||
     return 1
   executable="$(type -P az)" || return 1
   arguments=(containerapp job logs show
-    --name "$CP_PROVISIONING_JOB" --resource-group "$RG_CLOUD" --execution "$execution"
+    --name "$job" --resource-group "$RG_CLOUD" --execution "$execution"
     --container provision --format text --tail 300 --follow "$follow" --only-show-errors)
   # Unbuffered output keeps the lines that were read when the stream is interrupted.
   if command -v timeout >/dev/null 2>&1; then
@@ -123,6 +134,7 @@ cp_provisioning_stream() {
 # exists; a replica's log is only readable while the replica exists.
 cp_provisioning_follow() {
   local execution="$1" file="$2"
+  cp_provisioning_require_job "${CP_PROVISIONING_JOB:-}" || return 1
   while [ ! -e "$file.stop" ]; do
     cp_provisioning_stream "$execution" "$file" 0 true && return 0
     sleep 5
@@ -159,6 +171,8 @@ cp_provisioning_lines() {
 # when the workspace cannot be queried.
 cp_provisioning_events() {
   local execution="$1" customer_id query body response status=0
+  local job="${CP_PROVISIONING_JOB:-}"
+  cp_provisioning_require_job "$job" || return 1
   [[ "$execution" =~ $CP_EXECUTION_PATTERN ]] || return 2
   customer_id="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsCustomerId 2>/dev/null)" ||
     return 2
@@ -166,7 +180,7 @@ cp_provisioning_events() {
     <<<"$customer_id")" || return 2
   query="union isfuzzy=true
   (ContainerAppSystemLogs
-    | where JobName == '${CP_PROVISIONING_JOB}' and ReplicaName startswith '${execution}'
+    | where JobName == '${job}' and ReplicaName startswith '${execution}'
     | project TimeGenerated, Reason, Log),
   (AzureDiagnostics
     | where Category == 'ContainerAppSystemLogs'
@@ -174,7 +188,7 @@ cp_provisioning_events() {
         ReplicaName = tostring(column_ifexists('ReplicaName_s', '')),
         Reason = tostring(column_ifexists('Reason_s', '')),
         Log = tostring(column_ifexists('Log_s', ''))
-    | where JobName == '${CP_PROVISIONING_JOB}' and ReplicaName startswith '${execution}'
+    | where JobName == '${job}' and ReplicaName startswith '${execution}'
     | project TimeGenerated, Reason, Log)
 | order by TimeGenerated asc
 | take 40"
@@ -200,6 +214,7 @@ cp_provisioning_events() {
 # CP_PROVISIONING_EVENTS_WAIT seconds applies only while the workspace answers without events.
 cp_provisioning_report() {
   local execution="$1" file="$2" events status deadline lines=0
+  cp_provisioning_require_job "${CP_PROVISIONING_JOB:-}" || return 1
   # Without a result or failure line from the follower, the past lines are read once more.
   if [ ! -s "$file" ] || [ -z "$(cp_provisioning_lines <"$file")" ]; then
     if cp_provisioning_extension && cp_provisioning_stream "$execution" "$file.read" 120 false; then
