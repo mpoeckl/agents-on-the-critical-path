@@ -1577,6 +1577,24 @@ def test_site_up_requires_persistent_stacks_and_renderer(
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
+def test_site_up_reports_missing_release_summary_function(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = fake_az
+    script = tmp_path / "site-up.sh"
+    script.write_text(UP.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "_site.sh").write_text(
+        f'source "{ROOT / "scripts/azure-ops.d/_site.sh"}"\nunset -f cp_release_summary\n',
+        encoding="utf-8",
+    )
+    result = run_command(script, env, RUN, "abcdef0-1")
+    assert result.returncode == 1
+    assert "cp_release_summary is unavailable" in result.stdout
+    assert "./deploy.sh site-up" in result.stdout
+    assert "./deploy.sh build-release" in result.stdout
+    assert "stack group create" not in log.read_text(encoding="utf-8")
+
+
 def test_site_up_requires_platform_data_collection_endpoint_output(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:

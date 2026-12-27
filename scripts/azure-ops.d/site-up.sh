@@ -183,7 +183,7 @@ main() {
 
   if [ -n "$version" ]; then
     if ! declare -F cp_release_summary >/dev/null; then
-      echo "Release summary support is unavailable; run without a version or install M6-9."
+      echo "cp_release_summary is unavailable; restore the deployment scripts before running ./deploy.sh site-up. Publish the release with ./deploy.sh build-release."
       return 1
     fi
     release_json="$(cp_release_summary "$version")" || return 1
