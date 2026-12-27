@@ -793,6 +793,10 @@ case "$1 $2 $3" in
     ;;
   "stack group list") printf '%s\\n' "${AZ_SITE_STACKS:-[]}" ;;
   "stack group show")
+    if [ "$name" = "${AZ_ABSENT_PERSISTENT_STACK:-}" ]; then
+      echo 'ERROR: (ResourceNotFound) stack not found' >&2
+      exit 1
+    fi
     if [ "${AZ_THROTTLE_FIRST_STACK_READ:-0}" = 1 ] &&
        [ "$query" = provisioningState ] && [ ! -f "$AZ_LOG.throttled" ]; then
       touch "$AZ_LOG.throttled"
@@ -2191,6 +2195,38 @@ def test_site_down_allows_absent_telemetry_outputs(
     commands = log.read_text(encoding="utf-8")
     assert "stack group create" not in commands
     assert "stack group delete" in commands
+
+
+@pytest.mark.parametrize("command", ["site-down", "sweep"])
+@pytest.mark.parametrize("stack", ["cp-platform", "cp-cloud"])
+@pytest.mark.parametrize("state", ["failed", "absent"])
+def test_configured_run_cleanup_does_not_require_persistent_stacks(
+    fake_az: tuple[dict[str, str], Path], command: str, stack: str, state: str
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_CONFIGURED"] = "true"
+    env["AZ_CLUSTER_EXISTS"] = "1"
+    if state == "absent":
+        env["AZ_ABSENT_PERSISTENT_STACK"] = stack
+    else:
+        env["AZ_PLATFORM_STATE" if stack == "cp-platform" else "AZ_CLOUD_STATE"] = "Failed"
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [{"name": f"cp-site-{RUN}", "tags": {"run": RUN}, "provisioningState": "succeeded"}]
+    )
+    result = run_command(DOWN if command == "site-down" else SWEEP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8").splitlines()
+    cluster_delete = next(
+        i for i, line in enumerate(commands) if line.startswith("resource delete --ids")
+    )
+    stack_delete = next(
+        i for i, line in enumerate(commands) if line.startswith("stack group delete")
+    )
+    assert cluster_delete < stack_delete
+    assert not any(line.startswith("stack group create") for line in commands)
+    assert not any(
+        line.startswith("stack group show") and f"--name {stack} " in line for line in commands
+    )
 
 
 def test_site_down_reads_a_failed_stack_from_its_parameters(
