@@ -499,6 +499,7 @@ az() {
     "identity list --resource-group")
       echo '[{"name":"id-cp-site-r1a2b3c",
         "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","tags":{"run":"r1a2b3c"}}]' ;;
+    "disk list --resource-group") echo '[]' ;;
     "role assignment list")
       echo '[{"id":"/assignments/run","scope":"/subscriptions/sub/resourcegroups/rg-site",
         "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
@@ -546,6 +547,50 @@ site_tagged_resources
     assert any(line.startswith("/hub/peer-platform-to-site-r1a2b3c\t") for line in lines)
     assert not any(" delete " in line for line in lines)
     assert not any(line.startswith("rest --method delete") for line in lines)
+
+
+@pytest.mark.parametrize("mode", ["retry-notice", "duplicate", "malformed", "forbidden"])
+def test_run_cleanup_verifies_untagged_disks(mode: str) -> None:
+    result = run_shell(
+        r"""
+source "$1"
+CP_RUN_ID=r1a2b3c
+CP_NAME_PREFIX=cp
+RG_SITE=rg-site
+SITE_PHASE="verify run cleanup"
+az() {
+  case "$1 $2" in
+    "account show") echo sub ;;
+    "resource list")
+      if [ "$MODE" = duplicate ]; then
+        echo '[{"id":"/disk","name":"osdisk-cp-site-r1a2b3c-node",
+          "type":"Microsoft.Compute/disks"}]'
+      else echo '[]'; fi ;;
+    "disk list")
+      case "$MODE" in
+        malformed) echo '{}' ;;
+        forbidden) echo 'ERROR: (Forbidden) denied' >&2; return 1 ;;
+        *) echo 'ERROR: (429) retrying' >&2
+          echo '[{"id":"/disk","name":"osdisk-cp-site-r1a2b3c-node"},
+            {"id":"/other","name":"osdisk-cp-site-r1a2b3c-other-run-node"},
+            {"id":"/unrelated","name":"osdisk-cp-site-r999999-node"}]' ;;
+      esac ;;
+    "identity list"|"role assignment") echo '[]' ;;
+    *) return 1 ;;
+  esac
+}
+site_tagged_resources
+""",
+        {"MODE": mode},
+    )
+    if mode in {"retry-notice", "duplicate"}:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.count("osdisk-cp-site-r1a2b3c-node\t") == 1
+        assert "osdisk-cp-site-r999999-node" not in result.stdout
+        assert "429" not in result.stdout + result.stderr
+    else:
+        assert result.returncode == 1
+        assert "Could not verify" in result.stderr
 
 
 def test_unlabelled_unknown_role_report_is_scoped_and_accepts_nested_scopes() -> None:
@@ -659,6 +704,7 @@ az() {
         echo '[{"name":"id-cp-site-r1a2b3c",
           "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","tags":{"run":"r1a2b3c"}}]'
       fi ;;
+    "disk list --resource-group") echo '[]' ;;
     "role assignment list")
       if [ -f "$STATE_DIR/stack-deleted" ]; then
         unowned_id=/subscriptions/sub/resourceGroups/rg-site/providers/

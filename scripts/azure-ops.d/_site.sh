@@ -1190,8 +1190,9 @@ site_unlabelled_unknown_role_assignments() {
 }
 
 site_tagged_resources() {
-  local resources identities assignments id type name run_tag remote peerings scope_id
+  local resources disks disk_error identities assignments id type name run_tag peerings scope_id
   local identity row
+  local -A reported_ids=()
   local -a identity_names=()
   resources="$(az resource list --resource-group "$RG_SITE" -o json \
     --only-show-errors 2>&1)" || {
@@ -1212,9 +1213,35 @@ site_tagged_resources() {
       { [ "$type" = Microsoft.Network/virtualNetworks/virtualNetworkPeerings ] &&
         [[ "$name" == *"$CP_RUN_ID"* ]]; }; then
       printf '%s\t%s\n' "$name" "$type"
+      reported_ids["${id,,}"]=1
     fi
   done < <(jq -r '.[] | [(.id // ""), (.type // ""), (.name // ""),
     ((.tags // {}).run // "")] | @tsv' <<<"$resources")
+
+  disks="$(
+    {
+      local disk_status=0
+      disk_error="$(az disk list --resource-group "$RG_SITE" -o json \
+        --only-show-errors 2>&1 >&3)" || disk_status=$?
+      if (( disk_status != 0 )); then
+        [ "$disk_status" -ne 75 ] || exit 75
+        printf 'Could not verify site disks (code %s).\n' "$(cp_az_error_code "$disk_error")" >&2
+        exit 1
+      fi
+    } 3>&1
+  )" || return $?
+  jq -e 'type == "array" and all(.[]; (.id | type == "string" and length > 0) and
+    (.name | type == "string" and length > 0))' <<<"$disks" >/dev/null 2>&1 || {
+    echo "Could not verify the site disk list." >&2
+    return 1
+  }
+  while IFS=$'\t' read -r id name; do
+    [ -n "$id" ] || continue
+    [ -z "${reported_ids[${id,,}]:-}" ] || continue
+    printf '%s\t%s\n' "$name" "Microsoft.Compute/disks"
+  done < <(jq -r --arg prefix "osdisk-${CP_NAME_PREFIX:-cp}-site-${CP_RUN_ID}-" '
+    .[] | select(.name | startswith($prefix)) | [.id, .name] | @tsv
+  ' <<<"$disks")
 
   if ! identities="$(az identity list --resource-group "$RG_SITE" -o json \
     --only-show-errors 2>&1)"; then
@@ -1299,13 +1326,15 @@ site_tagged_resources() {
       cp_wait_error_message "$peerings" >&2
       return 1
     }
-    while IFS=$'\t' read -r remote row; do
-      [ -n "$row" ] || continue
-      if [[ "$row" == *"$CP_RUN_ID"* ]] || [[ "$remote" == *"$CP_RUN_ID"* ]]; then
-        printf '%s\t%s\n' "$row" "Microsoft.Network/virtualNetworks/virtualNetworkPeerings"
-      fi
-    done < <(jq -r '.[]? | [(.properties.remoteVirtualNetwork.id // .remoteVirtualNetwork.id // ""),
-      (.id // "")] | @tsv' <<<"$peerings")
+    jq -e 'type == "array"' <<<"$peerings" >/dev/null 2>&1 || {
+      echo "Could not verify the site peering list." >&2
+      return 1
+    }
+    jq -r --arg run "$CP_RUN_ID" '
+      .[]? | select(((.id // "") | contains($run)) or
+        ((.properties.remoteVirtualNetwork.id // .remoteVirtualNetwork.id // "") | contains($run))) |
+      [(.id // ""), "Microsoft.Network/virtualNetworks/virtualNetworkPeerings"] | @tsv
+    ' <<<"$peerings"
   done < <(jq -r '.[] | select((.type // "" | ascii_downcase) == "microsoft.network/virtualnetworks"
     and ((.tags.layer // "") == "platform" or (.tags.layer // "") == "cloud"))
     | [(.id // ""), (.name // "")] | @tsv' <<<"$resources")

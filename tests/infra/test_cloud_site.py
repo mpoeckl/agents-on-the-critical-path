@@ -931,6 +931,7 @@ case "$1 $2 $3" in
     printf '%s\\n' "${AZ_VM_USAGE:-}"
     ;;
   "stack group delete") touch "$AZ_LOG.deleted.$name" ;;
+  "disk list "*) printf '%s\\n' "${AZ_DISKS:-[]}" ;;
   "identity list "*|"identity federated-credential list"|"role assignment list")
     echo '[]'
     ;;
@@ -2321,6 +2322,55 @@ def test_site_down_fails_when_a_tagged_resource_remains(
     assert result.stdout.count("Remaining resource: leftover Example/resource") == 1
     assert "other-run" not in result.stdout
     assert "untagged" not in result.stdout
+
+
+@pytest.mark.parametrize("kind", ["peering", "peering-no-remote", "disk"])
+def test_site_down_fails_when_an_untagged_resource_remains(
+    fake_az: tuple[dict[str, str], Path], kind: str
+) -> None:
+    env, log = fake_az
+    if kind.startswith("peering"):
+        env["AZ_REMAINING_RESOURCES"] = json.dumps(
+            [
+                {
+                    "id": "/hub",
+                    "name": "hub",
+                    "type": "Microsoft.Network/virtualNetworks",
+                    "tags": {"layer": "platform"},
+                }
+            ]
+        )
+        env["AZ_PEERINGS"] = json.dumps(
+            [
+                {
+                    "id": f"/hub/peer-platform-to-site-{RUN}",
+                    "name": f"peer-platform-to-site-{RUN}",
+                    "properties": (
+                        {"remoteVirtualNetwork": {"id": f"/site-{RUN}"}}
+                        if kind == "peering"
+                        else {}
+                    ),
+                }
+            ]
+        )
+        expected = (
+            f"/hub/peer-platform-to-site-{RUN} "
+            "Microsoft.Network/virtualNetworks/virtualNetworkPeerings"
+        )
+    else:
+        env["AZ_DISKS"] = json.dumps(
+            [
+                {"id": "/disk", "name": f"osdisk-cp-site-{RUN}-node"},
+                {"id": "/other", "name": "osdisk-cp-site-r999999-node"},
+            ]
+        )
+        expected = f"osdisk-cp-site-{RUN}-node Microsoft.Compute/disks"
+
+    result = run_command(DOWN, env, RUN)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"Remaining resource: {expected}" in result.stdout
+    assert "osdisk-cp-site-r999999-node" not in result.stdout
+    assert "stack group delete" in log.read_text()
 
 
 def test_sweep_selects_stale_stacks_and_orphan_clusters(

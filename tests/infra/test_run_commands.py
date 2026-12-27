@@ -119,6 +119,8 @@ elif a[:3] == ["resource", "delete", "--ids"] and "/clusters/" in a[3]:
     (s / "cluster-deleted").touch()
 elif a[:2] == ["identity", "list"]:
     output([])
+elif a[:2] == ["disk", "list"]:
+    output([])
 elif a[:2] == ["role", "assignment"] and a[2:3] == ["list"]:
     output([])
 elif a[:2] == ["resource", "list"]:
@@ -479,7 +481,7 @@ def test_tier_a_run_skips_step_with_insufficient_budget(
     )
     assert result.returncode == 75
     assert not (state / "run").exists()
-    assert "Remove this run with: site-down r123abc" in result.stdout
+    assert "Remove this run with: ./deploy.sh site-down r123abc" in result.stdout
     assert (
         "RESULT command=tier-a-run status=incomplete exit=75 "
         'resume="CP_RUN_ID=r123abc tier-a-run 0123456-42"'
@@ -516,7 +518,7 @@ main 0123456-42
     assert result.returncode == 75
     assert "step:site-up" in result.stdout and "step:tier-a-test" in result.stdout
     assert "step:site-down" not in result.stdout
-    assert "Remove this run with: site-down r123abc" in result.stdout
+    assert "Remove this run with: ./deploy.sh site-down r123abc" in result.stdout
 
 
 def test_tier_a_run_preserves_sanitised_output_after_step_timeout(
@@ -543,7 +545,9 @@ def test_tier_a_run_preserves_sanitised_output_after_step_timeout(
     assert "| tier-a-test | skipped |" in result.stdout
     assert "| site-down | skipped |" in result.stdout
     assert not (state / "down").exists()
-    stdout = re.sub(r"Remove this run with: site-down r[0-9a-f]{6}\n", "", result.stdout)
+    stdout = re.sub(
+        r"Remove this run with: \./deploy\.sh site-down r[0-9a-f]{6}\n", "", result.stdout
+    )
     assert_private(
         subprocess.CompletedProcess(result.args, result.returncode, stdout, result.stderr)
     )
@@ -574,7 +578,7 @@ def test_tier_a_run_leaves_run_after_term(commands: tuple[dict[str, str], Path])
         stdout, stderr = process.communicate(timeout=10)
         assert process.returncode == 75, stdout + stderr
     assert not (state / "down").exists()
-    assert "Remove this run with: site-down r123abc" in stdout
+    assert "Remove this run with: ./deploy.sh site-down r123abc" in stdout
     assert "| site-up | failed |" in stdout
     assert "| site-down | skipped |" in stdout
 
@@ -644,7 +648,7 @@ def test_dispatcher_stops_tier_a_step(
             time.sleep(0.01)
         assert not (state / "handled").exists()
     assert not (state / "down").exists()
-    assert "Remove this run with: site-down r123abc" in stdout
+    assert "Remove this run with: ./deploy.sh site-down r123abc" in stdout
     assert [line for line in stdout.splitlines() if line.startswith("RESULT ")] == [
         "RESULT command=tier-a-run status=incomplete exit=75 "
         'resume="CP_RUN_ID=r123abc tier-a-run 0123456-42"'
@@ -737,5 +741,5 @@ def test_signal_before_child_process_group_exists_does_not_block_cleanup(
         name == "cancel-check"
     )
     if name == "tier-a-run":
-        stdout = re.sub(r"Remove this run with: site-down r[0-9a-f]{6}\n", "", stdout)
+        stdout = re.sub(r"Remove this run with: \./deploy\.sh site-down r[0-9a-f]{6}\n", "", stdout)
     assert_private(subprocess.CompletedProcess([], 1, stdout, stderr))

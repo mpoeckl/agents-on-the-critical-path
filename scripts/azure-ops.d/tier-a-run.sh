@@ -53,16 +53,16 @@ finish() {
     minutes["$active_step"]=$(((SECONDS - step_started) / 60))
   fi
   if [ "$interrupted" = true ]; then
-    printf 'Remove this run with: site-down %s\n' "$CP_RUN_ID" >&3
+    printf 'Remove this run with: ./deploy.sh site-down %s\n' "$CP_RUN_ID" >&3
     status=75
   elif [ "$up_started" = true ] && [ "$down_completed" = false ]; then
     if [ -n "${CP_MAX_MINUTES:-}" ] && (( $(cp_remaining) < teardown_reserve )); then
-      printf 'Remove this run with: site-down %s\n' "$CP_RUN_ID" >&3
+      printf 'Remove this run with: ./deploy.sh site-down %s\n' "$CP_RUN_ID" >&3
       status=75
     else
       run_step site-down "$(cp_remaining)" "$CP_RUN_ID" || status=$?
       if [ "$interrupted" = true ]; then
-        printf 'Remove this run with: site-down %s\n' "$CP_RUN_ID" >&3
+        printf 'Remove this run with: ./deploy.sh site-down %s\n' "$CP_RUN_ID" >&3
         status=75
       fi
     fi
