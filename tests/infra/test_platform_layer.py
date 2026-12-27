@@ -753,6 +753,10 @@ case "$1 $2 $3" in
       fi
       if [ -n "${AZ_PERMISSIONS_COUNTER:-}" ] && [ ! -f "$AZ_PERMISSIONS_COUNTER" ]; then
         : > "$AZ_PERMISSIONS_COUNTER"
+        if [ "${AZ_PERMISSIONS_FIRST_THROTTLE:-0}" = 1 ]; then
+          echo "ERROR: (TooManyRequests) Permission read throttled." >&2
+          exit 1
+        fi
         printf '%s\\n' '{"value":[{"actions":["Microsoft.Resources/read"],"notActions":[]}]}'
       else
         echo "Azure CLI notice" >&2
@@ -1029,6 +1033,29 @@ def test_platform_up_stops_when_permission_read_fails(
     assert result.returncode == 1
     assert "Permission read refused" in result.stdout
     assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
+
+
+def test_platform_up_retries_throttled_permission_read(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log_path = fake_az
+    env["AZ_PERMISSIONS_COUNTER"] = str(tmp_path / "permission-read")
+    env["AZ_PERMISSIONS_FIRST_THROTTLE"] = "1"
+    env["CP_WAIT_INTERVAL"] = "0"
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = read_az_calls(log_path)
+    permission_reads = [
+        index
+        for index, call in enumerate(calls)
+        if call[:2] == ["rest", "--method"]
+        and any("Microsoft.Authorization/permissions?" in arg for arg in call)
+    ]
+    create = next(
+        index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]
+    )
+    assert len(permission_reads) == 2
+    assert permission_reads[-1] < create
 
 
 @pytest.mark.parametrize("name", ["cp-site-r123abc", "cp-tierb-r123abc", "cp-tierb-site-r123abc"])
