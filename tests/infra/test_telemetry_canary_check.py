@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess  # noqa: S404
 import textwrap
@@ -15,6 +16,12 @@ COMMAND = ROOT / "scripts/azure-ops.d/telemetry-canary-check.sh"
 NODE_PROBE = ROOT / "scripts/tier-a/telemetry_canary.sh"
 BASH = shutil.which("bash") or "/bin/bash"
 RUN = "r1a2b3c"
+SITE_SCRIPT = ROOT / "scripts/azure-ops.d/_site.sh"
+K8S_EXTENSION_VERSION = re.search(
+    r"CP_K8S_EXTENSION_VERSION:-([^}]+)", SITE_SCRIPT.read_text(encoding="utf-8")
+)
+assert K8S_EXTENSION_VERSION is not None
+K8S_EXTENSION_VERSION_DEFAULT = K8S_EXTENSION_VERSION.group(1)
 
 
 def _executable(path: Path, content: str) -> None:
@@ -86,7 +93,13 @@ def _environment(
 
             if args[:2] == ["extension", "show"]:
                 name = args[args.index("--name") + 1]
-                emit("1.11.6" if name == "connectedk8s" else "2.3.0")
+                if name == "k8s-extension":
+                    emit(os.environ["AZ_K8S_EXTENSION_VERSION"])
+                else:
+                    emit("1.11.6" if name == "connectedk8s" else "2.3.0")
+            elif args[:2] in (["extension", "remove"], ["extension", "add"]):
+                if args[args.index("--name") + 1] != "k8s-extension":
+                    raise SystemExit("unexpected extension update")
             elif args[:2] == ["account", "get-access-token"]:
                 payload = base64.urlsafe_b64encode(
                     json.dumps({"oid": "22222222-3333-4444-5555-666666666666"}).encode()
@@ -382,6 +395,8 @@ def _environment(
         "AZURE_LOCATION": "swedencentral",
         "AZ_STATE": str(state_path),
         "AZ_LOG": str(log_path),
+        "AZ_K8S_EXTENSION_VERSION": K8S_EXTENSION_VERSION_DEFAULT,
+        "CP_K8S_EXTENSION_VERSION": K8S_EXTENSION_VERSION_DEFAULT,
         "TELEMETRY_CONTROL_WAIT_SECONDS": "0",
         "TELEMETRY_SETTLE_SECONDS": "0",
         "TELEMETRY_POLL_INTERVAL": "0",
@@ -438,6 +453,21 @@ def _run(environment: dict[str, str], *arguments: str) -> subprocess.CompletedPr
     )
 
 
+def test_telemetry_check_updates_mismatched_k8s_extension(tmp_path: Path) -> None:
+    environment = _environment(tmp_path)
+    environment["AZ_K8S_EXTENSION_VERSION"] = "0.0.0"
+    result = _run(environment, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    updates = [
+        args for args in commands if args[:2] in (["extension", "remove"], ["extension", "add"])
+    ]
+    assert len(updates) == 2
+    assert updates[0][:4] == ["extension", "remove", "--name", "k8s-extension"]
+    assert updates[1][:4] == ["extension", "add", "--name", "k8s-extension"]
+    assert updates[1][updates[1].index("--version") + 1] == K8S_EXTENSION_VERSION_DEFAULT
+
+
 def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path) -> None:
     environment = _environment(tmp_path)
     result = _run(environment, RUN)
@@ -458,6 +488,7 @@ def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path)
     forbidden = ("canary.", "run-", "unlisted_key", "unexpected status", "workflow-host")
     assert not any(item in result.stdout + result.stderr for item in forbidden)
     commands = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    assert not any(args[:2] in (["extension", "remove"], ["extension", "add"]) for args in commands)
     urls = [
         args[args.index("--url") + 1]
         for args in commands
