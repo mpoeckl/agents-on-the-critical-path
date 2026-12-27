@@ -51,6 +51,18 @@ esac
         encoding="utf-8",
     )
     az.chmod(0o755)
+    bicep = tmp_path / "bicep"
+    bicep.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+print(json.dumps({"parametersJson": json.dumps({
+    "parameters": {"namePrefix": {"value": os.environ.get("TEST_NAME_PREFIX", "cp")}}
+})}))
+""",
+        encoding="utf-8",
+    )
+    bicep.chmod(0o755)
     return {
         **os.environ,
         "AZ_LOG": str(tmp_path / "az.log"),
@@ -79,13 +91,14 @@ def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 def test_lists_the_platform_events_of_an_app(tmp_path: Path) -> None:
     env = _environment(tmp_path)
+    env["TEST_NAME_PREFIX"] = "xy"
     result = _run("./deploy.sh cloud-events workflow-host 2", env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "| 12-03 16:01:02 | cp-workflow-host--abc | replica-1 | Failed |" in result.stdout
     assert "read-only file system" in result.stdout
     assert not re.search(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", result.stdout)
     query = json.loads((tmp_path / "query.json").read_text(encoding="utf-8"))["query"]
-    assert "ContainerAppName == 'cp-workflow-host'" in query
+    assert "ContainerAppName == 'xy-workflow-host'" in query
     assert "ago(2h)" in query
 
 

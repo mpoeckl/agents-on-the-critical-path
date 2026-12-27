@@ -245,6 +245,7 @@ main() {
   cp_deployment_provider_preflight "$root/infra/cloud-zone/main.bicep" ||
     cp_fail "Resource provider preflight failed."
   CP_CLOUD_NAME_PREFIX="$(cp_name_prefix cloud-zone)" || cp_fail "Could not read the cloud-zone name prefix."
+  CP_PROVISIONING_JOB="${CP_CLOUD_NAME_PREFIX}-provision-cloud"
   local state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
   local job execution job_status healthy provisioning_log follower wait_status group_id gateways gateway_id
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1

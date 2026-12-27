@@ -24,15 +24,18 @@ main() {
   cp_init || return 1
   cp_deadline 10 || return 1
 
-  local execution status account deployment details row model_name model_version provisioning_state
-  execution="$(az containerapp job start --name cp-model-smoke --resource-group "$RG_CLOUD" \
+  local execution status account deployment details row model_name model_version provisioning_state job
+  local cloud_name_prefix
+  cloud_name_prefix="$(cp_name_prefix cloud-zone)" || return 1
+  job="${cloud_name_prefix}-model-smoke"
+  execution="$(az containerapp job start --name "$job" --resource-group "$RG_CLOUD" \
     --query name -o tsv --only-show-errors)" || return 1
   [[ "$execution" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || {
     echo "The model smoke job did not return an execution."
     return 1
   }
-  wait_for_execution cp-model-smoke "$execution" 600 || true
-  status="$(execution_status cp-model-smoke "$execution" 2>/dev/null || echo unknown)"
+  wait_for_execution "$job" "$execution" 600 || true
+  status="$(execution_status "$job" "$execution" 2>/dev/null || echo unknown)"
 
   account="$(cp_stack_output cp-cloud "$RG_CLOUD" openAiAccountName)" || return 1
   account="$(jq -er 'select(type == "string" and length > 0 and . != "None")' <<<"$account")" || {

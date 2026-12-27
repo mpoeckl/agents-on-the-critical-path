@@ -108,7 +108,11 @@ NODE
 }
 
 check_cloud_images() {
-  local version expected unit revision current
+  local version expected unit revision current cloud_name_prefix
+  cloud_name_prefix="$(cp_name_prefix cloud-zone)" || {
+    echo "Could not read the cloud-zone name prefix."
+    return 1
+  }
   version="$(read_release_version)" || {
     echo "The site's release marker is unavailable."
     return 1
@@ -118,10 +122,10 @@ check_cloud_images() {
     return 1
   }
   for unit in workflow-host exchange-relay notification-service partner-exchange; do
-    revision="$(az containerapp show --name "cp-$unit" --resource-group "$RG_CLOUD" \
+    revision="$(az containerapp show --name "${cloud_name_prefix}-$unit" --resource-group "$RG_CLOUD" \
       --query properties.latestRevisionName -o tsv --only-show-errors)" || return 1
     [[ -n "$revision" && "$revision" != None ]] || return 1
-    current="$(az containerapp revision show --name "cp-$unit" --resource-group "$RG_CLOUD" \
+    current="$(az containerapp revision show --name "${cloud_name_prefix}-$unit" --resource-group "$RG_CLOUD" \
       --revision "$revision" -o json --only-show-errors)" || return 1
     jq -e --arg unit "$unit" --argjson expected "$expected" '
       [.properties.template.containers[]? | select(.name == $unit) | .image] as $images |

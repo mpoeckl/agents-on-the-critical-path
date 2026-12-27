@@ -3,7 +3,7 @@
 # Content-free diagnostics of the cloud provisioning job, used by cloud-zone-up and
 # cloud-provision-logs. Only allowlisted provisioning lines and platform events are printed.
 
-CP_PROVISIONING_JOB='cp-provision-cloud'
+CP_PROVISIONING_JOB=""
 # Result and failure lines of python -m critical_path.core.provisioning.
 CP_PROVISIONING_LINE='^(database: (created|present)|migrations: [0-9]+ applied|unit (workflow-host|exchange-relay|partner-exchange|notification-service): identity (present|created), user (present|created), role (present|created), mapping (present|created|not required)|(failed|refused):[a-z-]+ step=[a-z:-]+ error=[A-Za-z0-9]+( sql=[0-9]+)?)$'
 CP_EXECUTION_PATTERN='^[a-z0-9][a-z0-9-]{0,62}$'

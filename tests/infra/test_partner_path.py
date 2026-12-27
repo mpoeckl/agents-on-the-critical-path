@@ -23,6 +23,58 @@ pytest_plugins = ("tests.infra.test_cloud_zone",)
 PARTNER_PATH = ROOT / "infra/cloud-zone/modules/partner-path.bicep"
 PARTNER_POLICY = ROOT / "infra/cloud-zone/policies/partner-api.xml"
 TEST_ISSUER_POLICY = ROOT / "infra/cloud-zone/policies/test-issuer.xml"
+PARTNER_HELPER = ROOT / "scripts/azure-ops.d/_partner.sh"
+
+
+def test_partner_generation_requires_a_cloud_name_prefix(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; CP_GENERATION=g123abc; CP_LOCATION=swedencentral; '
+            'cp_partner_generate "$2"',
+            "_",
+            str(PARTNER_HELPER),
+            str(tmp_path / "partner"),
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "cloud name prefix is unavailable" in result.stderr
+
+
+def test_partner_generation_uses_custom_cloud_prefix(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, _ = fake_az
+    env.update(
+        {
+            "AZURE_RESOURCE_GROUP": "rg-test",
+            "AZURE_LOCATION": "swedencentral",
+            "CP_CLOUD_NAME_PREFIX": "xy",
+            "CP_GENERATION": "g123abc",
+        }
+    )
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; CP_CLOUD_NAME_PREFIX=xy; CP_GENERATION=g123abc; '
+            'CP_LOCATION=swedencentral; cp_partner_generate "$2"; '
+            'printf "%s\\n" "$CP_PARTNER_GATEWAY_DNS_LABEL"',
+            "_",
+            str(PARTNER_HELPER),
+            str(tmp_path / "partner"),
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == "xyg123abcpartner"
 
 
 def _run_without_release(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -41,6 +93,7 @@ def test_generated_test_credentials_are_private_and_public_settings_are_valid(
     tmp_path: Path,
 ) -> None:
     env, log = fake_az
+    env["TEST_NAME_PREFIX"] = "xy"
     partner_directory = yaml.safe_load(
         (ROOT / "config/exchange/partners.yaml").read_text(encoding="utf-8")
     )
@@ -76,7 +129,7 @@ def test_generated_test_credentials_are_private_and_public_settings_are_valid(
     assert set(thumbprints) == set(expected_applications)
     assert all(len(value) == 40 and value.isupper() for value in thumbprints.values())
     assert settings["partnerGatewayDnsLabel"]["value"] == (
-        f"cp{settings['generation']['value']}partner"
+        f"xy{settings['generation']['value']}partner"
     )
     assert settings["partnerClientCa"]["value"]
     assert settings["partnerGatewayCertificate"]["value"].endswith("/version-1")
@@ -185,7 +238,7 @@ def test_api_management_forwards_to_the_partner_exchange_app() -> None:
     ) in partner_path
     assert "serviceUrl: partnerExchangeUrl" in partner_path
     checks = (ROOT / "scripts/azure-ops.d/_partner.sh").read_text(encoding="utf-8")
-    assert '"https://cp-partner-exchange.$environment_domain/healthz"' in checks
+    assert '"https://${cloud_name_prefix}-partner-exchange.$environment_domain/healthz"' in checks
     assert "https://partner-exchange." not in checks
 
 

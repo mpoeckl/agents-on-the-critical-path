@@ -595,7 +595,18 @@ PY
     printf '%s\\n' '{"value":[{"actions":["*"],"notActions":[]}]}'
     ;;
   "rest --method post")
-    printf '%s\\n' '{"nameAvailable":true,"isSubdomainAvailable":true}'
+    url=""
+    body=""
+    for ((index = 1; index <= $#; index++)); do
+      if [ "${!index}" = "--url" ]; then next=$((index + 1)); url="${!next}"; fi
+      if [ "${!index}" = "--body" ]; then next=$((index + 1)); body="${!next}"; fi
+    done
+    if [[ "$url" == *"/providers/Microsoft.App/jobs/"*"/start?api-version="* ]]; then
+      [ -z "${AZ_JOB_START_CAPTURE:-}" ] || cp "${body#@}" "$AZ_JOB_START_CAPTURE"
+      printf '%s\\n' 'execution-1'
+    else
+      printf '%s\\n' '{"nameAvailable":true,"isSubdomainAvailable":true}'
+    fi
     ;;
   "deployment group what-if")
     if [ -n "${AZ_DEPLOYMENT_WHATIF:-}" ]; then
@@ -803,20 +814,6 @@ JSON
     fi
     ;;
   "containerapp job start") printf '%s\\n' 'execution-1' ;;
-  "rest --method post")
-    url=""
-    body=""
-    for ((index = 1; index <= $#; index++)); do
-      if [ "${!index}" = "--url" ]; then next=$((index + 1)); url="${!next}"; fi
-      if [ "${!index}" = "--body" ]; then next=$((index + 1)); body="${!next}"; fi
-    done
-    if [[ "$url" == *"/providers/Microsoft.App/jobs/"*"/start?api-version="* ]]; then
-      [ -z "${AZ_JOB_START_CAPTURE:-}" ] || cp "${body#@}" "$AZ_JOB_START_CAPTURE"
-      printf '%s\\n' 'execution-1'
-    else
-      printf '{}\\n'
-    fi
-    ;;
   "containerapp job execution")
     if [ "$4" = list ]; then
       printf '%s\\n' "${AZ_EXECUTION_LIST:-[]}"
@@ -1042,7 +1039,7 @@ if has_certificate and not authorization:
     if output and status == 404:
         with open(output, "w", encoding="utf-8") as response:
             response.write(os.environ.get("CURL_READINESS_404_BODY", "not found"))
-elif "://cp-partner-exchange." in url:
+elif f"://{os.environ.get('TEST_NAME_PREFIX', 'cp')}-partner-exchange." in url:
     status = 200 if fail == "direct partner-exchange" else 7
 elif "azure-api.net" in url:
     status = 200 if fail == "direct API Management" else 403

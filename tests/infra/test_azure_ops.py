@@ -1059,6 +1059,21 @@ def test_status_recognises_tagged_pipeline_identity(fake_az: tuple[dict[str, str
     assert "| custom-pipeline | Example/unrelated |" in result.stdout
 
 
+@pytest.mark.parametrize("command", ["status", "soft-deleted"])
+def test_status_and_soft_deleted_report_missing_bicep(
+    fake_az: tuple[dict[str, str], Path], command: str
+) -> None:
+    env, log = fake_az
+    env["CP_BICEP_BIN"] = "/missing/bicep"
+    result = run_azure(command, env)
+    assert result.returncode == 1
+    assert "Required deployment tool is missing: bicep" in result.stdout + result.stderr
+    assert "./deploy.sh check" in result.stdout + result.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert "stack" not in calls
+    assert "keyvault" not in calls
+
+
 def test_status_reads_stack_lists_larger_than_one_argument(
     fake_az: tuple[dict[str, str], Path], tmp_path: Path
 ) -> None:

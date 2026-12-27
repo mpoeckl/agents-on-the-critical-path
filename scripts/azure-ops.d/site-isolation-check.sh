@@ -63,7 +63,7 @@ main() {
   cp_init || return 1
   cp_deadline 15 || return 1
 
-  local run="$1" state site_state resources cloud_vnet_id site_vnet peering sql_host
+  local run="$1" state site_state resources cloud_vnet_id site_vnet peering sql_host cloud_name_prefix
   local addresses targets="" address port target_count=0 execution status job definition body
   state="$(cp_stack_state cp-cloud "$RG_CLOUD")" || return 1
   [ "$state" = succeeded ] || {
@@ -75,6 +75,7 @@ main() {
     echo "The site run stack must have succeeded."
     return 1
   }
+  cloud_name_prefix="$(cp_name_prefix cloud-zone)" || return 1
 
   cloud_vnet_id="$(cp_stack_output cp-cloud "$RG_CLOUD" cloudVnetId | jq -er 'strings')" || {
     echo "The cloud network output is unavailable."
@@ -123,7 +124,7 @@ main() {
     return 1
   }
 
-  job="${CP_NAME_PREFIX:-cp}-site-probe"
+  job="${cloud_name_prefix}-site-probe"
   definition="$(az containerapp job show --name "$job" --resource-group "$RG_CLOUD" \
     --query "{id: id, container: properties.template.containers[?name=='site-probe'] | [0]}" \
     -o json --only-show-errors 2>/dev/null)" || {

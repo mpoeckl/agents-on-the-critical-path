@@ -53,13 +53,18 @@ cp_partner_write_secret() {
 }
 
 cp_partner_generate() {
-  local directory="$1" public_file modulus canonical kid encoded_file
+  local directory="$1" public_file modulus canonical kid encoded_file cloud_name_prefix
   local ca_key ca_cert gateway_key gateway_cert gateway_name p12 body
   local index partition application client_key client_csr client_cert client_p12 thumbprint
+  cloud_name_prefix="${CP_CLOUD_NAME_PREFIX:-}"
+  [ -n "$cloud_name_prefix" ] || {
+    echo "The cloud name prefix is unavailable; run ./deploy.sh check before generating partner credentials." >&2
+    return 1
+  }
   umask 077
   mkdir -p "$directory" || return 1
   chmod 700 "$directory" || return 1
-  CP_PARTNER_GATEWAY_DNS_LABEL="${CP_CLOUD_NAME_PREFIX}${CP_GENERATION}partner"
+  CP_PARTNER_GATEWAY_DNS_LABEL="${cloud_name_prefix}${CP_GENERATION}partner"
   gateway_name="${CP_PARTNER_GATEWAY_DNS_LABEL}.${CP_LOCATION}.cloudapp.azure.com"
   CP_PARTNER_KEY_FILE="$directory/issuer.key"
 
@@ -420,9 +425,14 @@ cp_partner_screening_checks() {
 
 cp_partner_checks() {
   local work="$1" gateway="$2" apim="$3" environment_domain="$4"
+  local cloud_name_prefix="${CP_CLOUD_NAME_PREFIX:-}"
   local token cert key body response status message_id partition application partner_role header
   local other_partition foreign_body
   local wrong_ca wrong_cert wrong_key detail passed
+  [ -n "$cloud_name_prefix" ] || {
+    echo "The cloud name prefix is unavailable; run ./deploy.sh check before partner checks." >&2
+    return 1
+  }
   CP_PARTNER_CHECK_FAILED=false
   partition="${CP_PARTNER_PARTITIONS[0]}"
   application="${CP_PARTNER_APPLICATIONS[0]}"
@@ -506,7 +516,7 @@ cp_partner_checks() {
 
   # The app is reached under its resource name in the default domain of the environment.
   status="$(cp_partner_request "$response" \
-    "https://cp-partner-exchange.$environment_domain/healthz")"
+    "https://${cloud_name_prefix}-partner-exchange.$environment_domain/healthz")"
   passed=false
   [ "$status" = 000 ] && passed=true
   cp_partner_result 'direct partner-exchange' "$passed" "$status"

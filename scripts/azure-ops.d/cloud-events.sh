@@ -15,7 +15,9 @@ main() {
   }
   cp_init || return 1
   cp_deadline 10 || return 1
-  local resource="cp-$1" hours="${2:-6}" customer_id query body response status=0
+  local cloud_name_prefix resource hours="${2:-6}" customer_id query body response status=0
+  cloud_name_prefix="$(cp_name_prefix cloud-zone)" || return 1
+  resource="${cloud_name_prefix}-$1"
   customer_id="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsCustomerId)" || return 1
   customer_id="$(jq -er 'select(type == "string" and test("^[0-9a-fA-F-]{36}$"))' \
     <<<"$customer_id")" || {

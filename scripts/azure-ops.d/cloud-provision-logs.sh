@@ -11,6 +11,8 @@ main() {
     return 1
   }
   cp_init || return 1
+  CP_CLOUD_NAME_PREFIX="$(cp_name_prefix cloud-zone)" || return 1
+  CP_PROVISIONING_JOB="${CP_CLOUD_NAME_PREFIX}-provision-cloud"
   cp_deadline 15 || return 1
   local execution="${1:-}" executions row log_file
   if [ -n "$execution" ] && [[ ! "$execution" =~ $CP_EXECUTION_PATTERN ]]; then
