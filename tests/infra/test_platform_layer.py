@@ -737,6 +737,15 @@ case "$1 $2 $3" in
     printf '%s\\n' '{"passwords":[{"name":"password1","value":"fake-password"}]}'
     ;;
   "rest "*)
+    if [ "$3" = put ] && [ -n "${AZ_SECRET_BODY_CAPTURE:-}" ]; then
+      for ((index = 1; index <= $#; index++)); do
+        if [ "${!index}" = "--body" ]; then
+          next=$((index + 1))
+          parameter_arg="${!next}"
+          cp "${parameter_arg#@}" "$AZ_SECRET_BODY_CAPTURE"
+        fi
+      done
+    fi
     if [[ "$*" == *"/Microsoft.Authorization/permissions?"* ]]; then
       if [ "${AZ_PERMISSIONS_FAIL:-0}" = 1 ]; then
         echo "ERROR: (Forbidden) Permission read refused." >&2
@@ -1046,6 +1055,27 @@ def test_platform_up_keeps_current_token_password(
     assert not any(
         call[:4] == ["acr", "token", "credential", "generate"] for call in read_az_calls(log_path)
     )
+
+
+def test_platform_up_replaces_missing_password_with_current_secret(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log_path = fake_az
+    body = tmp_path / "secret.json"
+    env["AZ_CURRENT_SECRET"] = json.dumps({"name": "registry-pull-password", "expiry": 4102444800})
+    env["AZ_TOKEN_DETAILS"] = json.dumps({"credentials": {"passwords": []}})
+    env["AZ_SECRET_BODY_CAPTURE"] = str(body)
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "regenerated" in result.stdout
+    calls = read_az_calls(log_path)
+    assert sum(call[:4] == ["acr", "token", "credential", "generate"] for call in calls) == 1
+    assert any(
+        call[:3] == ["rest", "--method", "put"]
+        and any("/secrets/registry-pull-password?" in arg for arg in call)
+        for call in calls
+    )
+    assert json.loads(body.read_text(encoding="utf-8"))["properties"]["value"] == "fake-password"
 
 
 def test_platform_up_force_warns_about_site_pulls(
