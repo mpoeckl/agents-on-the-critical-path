@@ -37,6 +37,7 @@ main() {
     esac
     shift
   done
+  cp_validate_mirror_credentials || return 1
   cp_init
   cp_release_source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return $?
   if [ -n "${CP_RELEASE_NUMBER:-}" ]; then

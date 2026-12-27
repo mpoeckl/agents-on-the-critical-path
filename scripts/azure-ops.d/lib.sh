@@ -150,6 +150,14 @@ cp_command_interrupted() {
   exit 75
 }
 
+cp_validate_mirror_credentials() {
+  if [[ -v CP_DOCKERHUB_USERNAME || -v CP_DOCKERHUB_TOKEN ]] &&
+    [[ -z "${CP_DOCKERHUB_USERNAME:-}" || -z "${CP_DOCKERHUB_TOKEN:-}" ]]; then
+    echo "Set both Docker Hub environment variables to non-empty values, or unset both." >&2
+    return 1
+  fi
+}
+
 cp_init() {
   set -euo pipefail
   RG_PLATFORM="${PLATFORM_RESOURCE_GROUP:-${AZURE_RESOURCE_GROUP:-}}"
@@ -644,10 +652,14 @@ cp_wait_transient_error() {
 
 cp_mask_text() {
   python3 -c '
+import os
 import re
 import sys
 
 sys.stdin.reconfigure(newline="")
+secrets = [os.environ.get(name, "") for name in ("CP_DOCKERHUB_USERNAME", "CP_DOCKERHUB_TOKEN")]
+secrets = sorted((value for value in secrets if value), key=len, reverse=True)
+secret_pattern = re.compile("|".join(re.escape(value) for value in secrets)) if secrets else None
 long_value = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
 token = re.compile(r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*")
 guid = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -655,6 +667,8 @@ email = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 ip = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}")
 
 for line in sys.stdin:
+    if secret_pattern:
+        line = secret_pattern.sub(lambda _: "<redacted>", line)
     if re.fullmatch(r"PUBLIC_KEY_SPKI (platform|release)=[A-Za-z0-9+/]{40,1400}={0,2}\n?", line):
         sys.stdout.write(line)
         continue

@@ -64,6 +64,11 @@ Run the commands from the repository root in this order, and wait for each resul
 | 5 | `./deploy.sh cloud-zone-up <version>`, then `./deploy.sh cloud-smoke` | Cloud zone and a smoke test of its model endpoints | About 52 minutes for a new cloud zone, which creates API Management; about 23 minutes for an update |
 | 6 | `./deploy.sh site-up <run> <version>` | A Tier A site under the run ID `<run>`; an optional third argument selects the profile (`lean`, `gpu` or `fidelity`; the test deploys `lean`) | About 30 minutes for a new site; about 20 minutes for an update |
 
+For authenticated Docker Hub imports in step 3, set both `CP_DOCKERHUB_USERNAME` and
+`CP_DOCKERHUB_TOKEN` to non-empty values in the operator shell. Obtain the token securely without
+putting it in commands or shell history. The credentials apply only to `docker.io`. Leave both
+variables unset for anonymous imports; a partial or empty pair is rejected before Azure is contacted.
+
 While site stacks exist, `./deploy.sh platform-up` refuses an update because it can reset their
 registry pull password. `./deploy.sh platform-up --force` overrides the guard and can interrupt
 image pulls.

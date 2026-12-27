@@ -161,7 +161,7 @@ PY
     esac
     grep -Eq '^[[:space:]]*ERROR([[:space:]:]|$)' <<<"$response" ||
       response="ERROR: (RunCommandFailed) $response"
-    printf '%s\n' "$response" >&2
+    printf '%s\n' "$response" | cp_mask_text >&2
     return "$status"
   }
   result="$(jq -r '.value[]?.message // empty' <<<"$response" |
@@ -226,6 +226,7 @@ mirror_start_import() {
   fi
   case "$status" in
     4|75) return "$status" ;;
+    10) return 1 ;;
     124)
       (( $(cp_remaining) > 0 )) || return 75
       echo "ERROR: (GatewayTimeout) Registry import request should be retried." >&2
@@ -266,6 +267,7 @@ mirror_imports_probe() {
         response="$(timeout "$remaining" python3 "$root/scripts/azure-ops.d/mirror-arm.py" \
           <<<"$request" 2>&1)" || {
           code=$?
+          (( code != 10 )) || return 1
           if (( code == 124 )); then
             (( $(cp_remaining) > 0 )) || return 75
             echo "ERROR: (GatewayTimeout) Registry import request should be retried." >&2
@@ -282,8 +284,8 @@ mirror_imports_probe() {
           failed)
             code="$(jq -r '.code // "ImportFailed"' <<<"$response")"
             message="$(jq -r '.message // ""' <<<"$response")"
-            case "$code" in
-              TooManyRequests|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout)
+            case "$(jq -r '.retryable // false' <<<"$response"):$code" in
+              true:*|*:TooManyRequests|*:InternalServerError|*:ServiceUnavailable|*:BadGateway|*:GatewayTimeout)
                 retry_count[index]=$(( ${retry_count[index]:-0} + 1 ))
                 remaining=$((1 << (retry_count[index] < 6 ? retry_count[index] : 6)))
                 retry_at[index]=$(( $(date +%s) + remaining ))
@@ -311,6 +313,7 @@ mirror_imports_probe() {
 
 main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh mirror-images"
+  cp_validate_mirror_credentials || return 1
   cp_init
   cp_deadline 90
   local entries outputs registry registry_id client state remaining payload result index count

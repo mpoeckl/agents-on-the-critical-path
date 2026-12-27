@@ -38,13 +38,21 @@ PERMANENT = {
 
 def sanitise(value: str, token: str = "") -> str:
     """Mask credentials and identifiers before displaying service text."""
-    for secret in (
-        token,
-        os.environ.get("CP_DOCKERHUB_USERNAME", ""),
-        os.environ.get("CP_DOCKERHUB_TOKEN", ""),
-    ):
-        if secret:
-            value = value.replace(secret, "<redacted>")
+    secrets = {
+        secret
+        for secret in (
+            token,
+            os.environ.get("CP_DOCKERHUB_USERNAME", ""),
+            os.environ.get("CP_DOCKERHUB_TOKEN", ""),
+        )
+        if secret
+    }
+    if secrets:
+        value = re.sub(
+            "|".join(re.escape(secret) for secret in sorted(secrets, key=len, reverse=True)),
+            lambda _: "<redacted>",
+            value,
+        )
     value = re.sub(r"(?i)\bbearer\s+\S+", "<redacted>", value)
     value = re.sub(
         r"(?i)(password|token|secret|authorization)\s*[:=]\s*\S+", r"\1=<redacted>", value
@@ -65,7 +73,7 @@ def sanitise(value: str, token: str = "") -> str:
 
 def service_error(data: object, token: str) -> tuple[str, str]:
     """Select a nested service error and sanitise its code and message."""
-    errors: list[dict] = []
+    errors: list[dict[str, object]] = []
 
     def collect(item: object) -> None:
         if isinstance(item, dict):
@@ -95,10 +103,10 @@ def service_error(data: object, token: str) -> tuple[str, str]:
     return "", ""
 
 
-def fail(code: str, message: str) -> None:
+def fail(code: str, message: str, *, retryable: bool = False) -> None:
     """Report only a recognised error code, never a service response body."""
     print(f"ERROR: ({code}) {message}", file=sys.stderr)
-    raise SystemExit(1)
+    raise SystemExit(10 if retryable else 1)
 
 
 def operation_url(url: str, registry_id: str) -> str:
@@ -141,12 +149,19 @@ def main() -> None:
         if start:
             url = f"https://{MANAGEMENT}{registry_id}/importImage?api-version=2023-07-01"
             source_registry, source_image = request_data["source"].split("/", 1)
+            username = os.environ.get("CP_DOCKERHUB_USERNAME", "")
+            password = os.environ.get("CP_DOCKERHUB_TOKEN", "")
+            if bool(username) != bool(password):
+                raise ValueError("Incomplete Docker Hub credentials")
+            source: dict[str, str | dict[str, str]] = {
+                "registryUri": source_registry,
+                "sourceImage": source_image + "@" + request_data["digest"],
+            }
+            if source_registry == "docker.io" and username and password:
+                source["credentials"] = {"username": username, "password": password}
             body = json.dumps(
                 {
-                    "source": {
-                        "registryUri": source_registry,
-                        "sourceImage": source_image + "@" + request_data["digest"],
-                    },
+                    "source": source,
                     "untaggedTargetRepositories": [request_data["mirror"]],
                     "mode": "NoForce",
                 }
@@ -211,7 +226,11 @@ def main() -> None:
                 else http_code
             )
             code = code or http_code
-            fail(code, message or "Registry import request failed.")
+            fail(
+                sanitise(code, token),
+                message or "Registry import request failed.",
+                retryable=code.lower() in TRANSIENT,
+            )
         if start:
             header = headers.get("Azure-AsyncOperation") or headers.get("Location")
             if header:
@@ -245,7 +264,12 @@ def main() -> None:
                 code, message = service_error(result.get("error"), token)
                 print(
                     json.dumps(
-                        {"state": "failed", "code": code or "ImportFailed", "message": message}
+                        {
+                            "state": "failed",
+                            "code": sanitise(code or "ImportFailed", token),
+                            "message": message,
+                            "retryable": code.lower() in TRANSIENT,
+                        }
                     )
                 )
             else:

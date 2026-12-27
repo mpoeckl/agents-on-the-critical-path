@@ -150,6 +150,11 @@ action = request["action"]
 with open(os.environ["MIRROR_LOG"], "a") as log:
     log.write(json.dumps(["arm", action, request.get("source"), request.get("mirror")]) + "\\n")
 if action == "start":
+    if (os.environ.get("MIRROR_IMPORT_REDACTED_RETRY")
+            and not os.path.exists(os.environ["MIRROR_IMPORT_RETRIED"])):
+        open(os.environ["MIRROR_IMPORT_RETRIED"], "w").close()
+        print("ERROR: (Too<redacted>Requests) retry the import", file=sys.stderr)
+        sys.exit(10)
     if (os.environ.get("MIRROR_CONFLICT_ONCE")
             and not os.path.exists(os.environ["MIRROR_THROTTLED"])):
         open(os.environ["MIRROR_THROTTLED"], "w").close()
@@ -358,6 +363,26 @@ def test_mirror_retries_throttled_import_request(
     assert len(imports) == 2
 
 
+def test_mirror_retries_import_when_short_secret_masks_error_code(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env.update(
+        {
+            "CP_DOCKERHUB_USERNAME": "reader",
+            "CP_DOCKERHUB_TOKEN": "Many",
+            "MIRROR_IMPORT_REDACTED_RETRY": "1",
+            "CP_WAIT_INTERVAL": "0",
+        }
+    )
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(call[:2] == ["arm", "start"] for call in calls) == 2
+    assert "Many" not in result.stdout + result.stderr + log.read_text()
+    assert "reader" not in result.stdout + result.stderr + log.read_text()
+
+
 def test_mirror_resumes_import_after_operation_conflict(
     mirror_az: tuple[dict[str, str], Path],
 ) -> None:
@@ -413,6 +438,65 @@ def test_mirror_operation_without_manifest_progress_stalls(
     assert result.returncode == 4, result.stdout + result.stderr
     assert "stalled" in result.stderr
     assert not any(call[:2] == ["vm", "deallocate"] for call in read_az_calls(log))
+
+
+@pytest.mark.parametrize(
+    ("username", "password"), [("operator", None), (None, "pw"), ("", "pw"), ("operator", "")]
+)
+def test_mirror_rejects_partial_docker_credentials_before_azure(
+    mirror_az: tuple[dict[str, str], Path], username: str | None, password: str | None
+) -> None:
+    env, log = mirror_az
+    for key, value in (("CP_DOCKERHUB_USERNAME", username), ("CP_DOCKERHUB_TOKEN", password)):
+        env.pop(key, None)
+        if value is not None:
+            env[key] = value
+    result = run_azure("mirror-images", env)
+    assert result.returncode != 0
+    assert "both Docker Hub" in result.stderr
+    assert not log.exists()
+    assert all(
+        value not in result.stdout + result.stderr for value in (username, password) if value
+    )
+    env["AZURE_SUBSCRIPTION_ID"] = "12345678-9abc-4def-8123-456789abcdef"
+    for command in ("mirror-images", "up"):
+        result = subprocess.run(
+            ["bash", str(ROOT / "deploy.sh"), command],
+            capture_output=True,
+            check=False,
+            text=True,
+            env=env,
+        )
+        assert result.returncode != 0
+        assert "both Docker Hub" in result.stderr
+        assert not log.exists()
+        assert all(
+            value not in result.stdout + result.stderr for value in (username, password) if value
+        )
+    result = run_azure("up", env)
+    assert result.returncode != 0
+    assert not log.exists()
+
+
+def test_mirror_service_errors_mask_short_credentials() -> None:
+    env = os.environ | {"CP_DOCKERHUB_USERNAME": "alice", "CP_DOCKERHUB_TOKEN": "xyz"}
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; cp_mask_text',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+        ],
+        input="ERROR: (Denied) alice xyz could not be authenticated\n",
+        capture_output=True,
+        check=True,
+        text=True,
+        env=env,
+    )
+    assert "alice" not in result.stdout
+    assert "xyz" not in result.stdout
+    assert "could not be authenticated" in result.stdout
 
 
 def test_mirror_arm_requests_and_error_sanitisation(
@@ -471,7 +555,9 @@ def test_mirror_arm_requests_and_error_sanitisation(
     assert json.loads(requests[-1].data)["source"] == {
         "registryUri": "docker.io",
         "sourceImage": "library/example@sha256:" + "a" * 64,
+        "credentials": {"username": "alice", "password": "xyz"},
     }
+    assert all(secret not in requests[-1].full_url for secret in ("alice", "xyz"))
     assert requests[-1].get_header("Authorization") == "Bearer " + "armtoken"
     poll = operation | {"action": "poll", "registry_id": registry_id}
     responses.extend([Response(202), Response(200)])
@@ -511,6 +597,34 @@ def test_mirror_arm_requests_and_error_sanitisation(
     output = capsys.readouterr()
     assert "(DENIED)" in output.err and "cannot pull" in output.err
     assert all(secret not in output.out + output.err for secret in ("alice", "xyz", "armtoken"))
+    monkeypatch.setenv("CP_DOCKERHUB_TOKEN", "Many")
+    throttle = json.dumps(
+        {"error": {"code": "TooManyRequests", "message": "TooManyRequests"}}
+    ).encode()
+    responses.append(urllib.error.HTTPError(location, 429, "", {}, BytesIO(throttle)))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(start)))
+    with pytest.raises(SystemExit) as failure:
+        module["main"]()
+    assert failure.value.code == 10
+    assert "Many" not in capsys.readouterr().err
+    denied = json.dumps(
+        {"error": {"code": "DENIED", "details": [{"code": "TooManyRequests"}]}}
+    ).encode()
+    responses.append(urllib.error.HTTPError(location, 429, "", {}, BytesIO(denied)))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(start)))
+    with pytest.raises(SystemExit) as failure:
+        module["main"]()
+    assert failure.value.code == 1
+    output = capsys.readouterr()
+    assert "DENIED" in output.err and "Many" not in output.err
+    monkeypatch.setenv("CP_DOCKERHUB_TOKEN", "xyz")
+    monkeypatch.setenv("CP_DOCKERHUB_USERNAME", "DENIED")
+    responses.append(urllib.error.HTTPError(location, 403, "", {}, BytesIO(body)))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(start)))
+    with pytest.raises(SystemExit):
+        module["main"]()
+    assert "DENIED" not in capsys.readouterr().err
+    monkeypatch.setenv("CP_DOCKERHUB_USERNAME", "alice")
     responses.append(
         Response(
             200,
@@ -532,6 +646,14 @@ def test_mirror_arm_requests_and_error_sanitisation(
     }
     assert module["service_error"](nested, "") == ("Unauthorized", "refused")
     assert module["NoRedirect"]().redirect_request(None, None, 302, "", {}, location) is None
+    responses.append(Response(200))
+    invoke(start | {"source": "mcr.microsoft.com/example"})
+    assert "credentials" not in json.loads(requests[-1].data)["source"]
+    monkeypatch.delenv("CP_DOCKERHUB_USERNAME")
+    monkeypatch.delenv("CP_DOCKERHUB_TOKEN")
+    responses.append(Response(200))
+    invoke(start)
+    assert "credentials" not in json.loads(requests[-1].data)["source"]
 
 
 @pytest.mark.parametrize("failure", ["run", "deallocate"])
