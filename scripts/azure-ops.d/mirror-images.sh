@@ -211,9 +211,14 @@ PY
   [ "$require_all" != true ] || [ "$present" -eq "$count" ]
 }
 
+mirror_retryable_error() {
+  [ "$mirror_retryable" = true ] || cp_wait_transient_error "$1"
+}
+
 mirror_start_import() {
   local registry_id="$1" source="$2" digest="$3" mirror="$4"
   local response status=0 remaining request
+  mirror_retryable=false
   remaining="$(cp_remaining)"
   (( remaining > 0 )) || return 75
   request="$(jq -cn --arg id "$registry_id" --arg source "$source" --arg digest "$digest" \
@@ -226,7 +231,12 @@ mirror_start_import() {
   fi
   case "$status" in
     4|75) return "$status" ;;
-    10) return 1 ;;
+    10)
+      mirror_retryable=true
+      printf '%s\n' "$response" >&"$mirror_report_fd"
+      printf '%s\n' "$response" >&2
+      return 1
+      ;;
     124)
       (( $(cp_remaining) > 0 )) || return 75
       echo "ERROR: (GatewayTimeout) Registry import request should be retried." >&2
@@ -240,6 +250,7 @@ mirror_start_import() {
 mirror_imports_probe() {
   local registry_id="$1" resource_group="$2" registry="$3" client="$4" payload="$5" entries="$6"
   local result index count mirror source digest operation state request response remaining code message now
+  mirror_retryable=false
   mirror_manifest_probe "$resource_group" "$machine" "$registry" "$client" "$payload" || return $?
   result="$mirror_result"
   count="$(jq 'length' <<<"$entries")"
@@ -267,7 +278,12 @@ mirror_imports_probe() {
         response="$(timeout "$remaining" python3 "$root/scripts/azure-ops.d/mirror-arm.py" \
           <<<"$request" 2>&1)" || {
           code=$?
-          (( code != 10 )) || return 1
+          if (( code == 10 )); then
+            mirror_retryable=true
+            printf '%s Target: %s\n' "$response" "$mirror" >&"$mirror_report_fd"
+            printf '%s Target: %s\n' "$response" "$mirror" >&2
+            return 1
+          fi
           if (( code == 124 )); then
             (( $(cp_remaining) > 0 )) || return 75
             echo "ERROR: (GatewayTimeout) Registry import request should be retried." >&2
@@ -318,6 +334,10 @@ main() {
   cp_deadline 90
   local entries outputs registry registry_id client state remaining payload result index count
   local mirror source digest status rows="" stall run_status=0
+  local mirror_retryable=false mirror_report_fd
+  # shellcheck disable=SC2034
+  local CP_WAIT_TRANSIENT_PREDICATE=mirror_retryable_error
+  exec {mirror_report_fd}>&2
   local import_operation
   local -a operations=() retry_count=() retry_at=()
   entries="$(read_mirrors)" || return 1

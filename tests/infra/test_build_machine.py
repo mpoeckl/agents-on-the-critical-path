@@ -185,6 +185,10 @@ if action == "start":
                       "kind": "async"}))
 else:
     outcome = os.environ["MIRROR_OUTCOME"]
+    if outcome == "poll-retry" and not os.path.exists(os.environ["MIRROR_IMPORT_RETRIED"]):
+        open(os.environ["MIRROR_IMPORT_RETRIED"], "w").close()
+        print("ERROR: (TooManyRequests) retry the poll", file=sys.stderr)
+        sys.exit(10)
     if outcome == "transient" and not os.path.exists(os.environ["MIRROR_IMPORT_RETRIED"]):
         open(os.environ["MIRROR_IMPORT_RETRIED"], "w").close()
         print(json.dumps({"state": "failed", "code": "ServiceUnavailable"}))
@@ -379,8 +383,22 @@ def test_mirror_retries_import_when_short_secret_masks_error_code(
     assert result.returncode == 0, result.stdout + result.stderr
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert sum(call[:2] == ["arm", "start"] for call in calls) == 2
+    assert "Too<redacted>Requests" in result.stderr
     assert "Many" not in result.stdout + result.stderr + log.read_text()
     assert "reader" not in result.stdout + result.stderr + log.read_text()
+
+
+def test_mirror_reports_retryable_poll_error(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env.update({"MIRROR_OUTCOME": "poll-retry", "CP_WAIT_INTERVAL": "0"})
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ERROR: (TooManyRequests) retry the poll" in result.stderr
+    assert "thirdparty/mssql-server" in result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(call[:2] == ["arm", "poll"] for call in calls) == 2
 
 
 def test_mirror_resumes_import_after_operation_conflict(
