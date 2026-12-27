@@ -471,6 +471,7 @@ def test_telemetry_check_updates_mismatched_k8s_extension(tmp_path: Path) -> Non
 
 def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path) -> None:
     environment = _environment(tmp_path)
+    environment["CP_AZ_RETRY"] = "true"
     result = _run(environment, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
     for label in (

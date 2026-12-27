@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: ./deploy.sh telemetry-canary-check <run>
 # Checks that neither zone exports canary values or fields outside the telemetry allowlist.
+# CP_AZ_RETRY defaults to true; its override is for tests only, not an operator setting.
 # shellcheck source=scripts/azure-ops.d/_site.sh
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
