@@ -1210,10 +1210,13 @@ def test_site_up_continues_after_stale_removal_failure(
     result = run_command(UP, env, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
     commands = log.read_text()
-    assert "stack group delete --name cp-site-r111111" in commands
-    assert "stack group delete --name cp-site-r222222" in commands
-    assert f"stack group create --name cp-site-{RUN}" in commands
-    assert "failed" in result.stdout
+    first = commands.index("stack group delete --name cp-site-r111111")
+    second = commands.index("stack group delete --name cp-site-r222222")
+    phase_one = commands.index(f"stack group create --name cp-site-{RUN}")
+    assert first < second < phase_one
+    assert "| r111111 | older than 24 hours | failed |" in result.stdout
+    assert "| r222222 | older than 24 hours | removed |" in result.stdout
+    assert "Some stale runs could not be removed" in result.stdout
 
 
 def test_site_up_rejects_an_address_space_conflict_before_changes(
