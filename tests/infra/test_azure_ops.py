@@ -70,6 +70,66 @@ CP_WAIT_TRANSIENT_PREDICATE=custom_predicate CP_WAIT_INTERVAL=0 cp_wait_progress
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_progress_wait_retries_conflict_after_observing_running_operation(
+    tmp_path: Path,
+) -> None:
+    script = """
+source "$CP_LIBRARY"
+probe() {
+  local count=0
+  [ ! -f "$CALLS" ] || count="$(<"$CALLS")"
+  count=$((count + 1))
+  echo "$count" >"$CALLS"
+  case "$count" in
+    1)
+      echo running
+      CP_WAIT_ACTIVE=true
+      return 1
+      ;;
+    2)
+      echo "ERROR: (Conflict) temporary response." >&2
+      return 1
+      ;;
+  esac
+}
+CP_WAIT_INTERVAL=0 cp_wait_progress test 10 probe
+"""
+    calls = tmp_path / "calls"
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CALLS": str(calls)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls.read_text().strip() == "3"
+
+
+def test_progress_wait_stops_on_unobserved_conflict_and_masks_message(
+    tmp_path: Path,
+) -> None:
+    secret = "A" * 48
+    script = """
+source "$CP_LIBRARY"
+probe() {
+  echo "ERROR: (Conflict) temporary credential TOKEN_VALUE" >&2
+  return 1
+}
+CP_WAIT_INTERVAL=0 cp_wait_progress test 10 probe
+"""
+    result = subprocess.run(
+        ["bash", "-c", script.replace("TOKEN_VALUE", secret)],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "<redacted>" in result.stderr
+    assert secret not in result.stderr
+
+
 @pytest.mark.parametrize(
     "value",
     [

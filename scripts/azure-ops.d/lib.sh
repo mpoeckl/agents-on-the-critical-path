@@ -977,6 +977,7 @@ cp_wait_progress() {
   local transient_predicate="${CP_WAIT_TRANSIENT_PREDICATE:-cp_wait_transient_error}"
   local directory token previous="" signal="waiting for first observation" error="" last_error=""
   local last_progress="$SECONDS" next_progress="$SECONDS" status now remaining delay
+  local operation_observed=false current_active transient_status
   [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[0-9]+$ &&
      "$progress_interval" =~ ^[1-9][0-9]*$ &&
      ( -z "${CP_MAX_END_EPOCH:-}" || "${CP_MAX_END_EPOCH}" =~ ^[0-9]+$ ) ]] || {
@@ -1028,6 +1029,8 @@ cp_wait_progress() {
     if (( status <= 1 )) && ! grep -Eq '^[[:space:]]*ERROR([[:space:]:]|$)' <<<"$error"; then
       error=""
     fi
+    current_active="$CP_WAIT_ACTIVE"
+    [ "$current_active" = true ] && operation_observed=true
     if (( status == 0 )) && [ -z "$error" ]; then
       rm -rf -- "$directory"
       return 0
@@ -1035,8 +1038,14 @@ cp_wait_progress() {
     if [ -n "$error" ]; then
       last_error="$error"
     fi
+    transient_status=1
+    if [ -n "$error" ]; then
+      [ "$operation_observed" = true ] && CP_WAIT_ACTIVE=true
+      "$transient_predicate" "$error" && transient_status=0
+      CP_WAIT_ACTIVE="$current_active"
+    fi
     if { (( status != 1 )) || [ -n "$error" ]; } &&
-      ! { [ -n "$error" ] && "$transient_predicate" "$error"; }; then
+      (( transient_status != 0 )); then
       printf '%s: probe failed (code %s).\n' "$description" \
         "$(cp_az_error_code "$error")" >&2
       [ -z "$error" ] || cp_wait_error_message "$error" >&2
