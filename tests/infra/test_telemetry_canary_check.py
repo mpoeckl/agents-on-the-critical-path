@@ -428,6 +428,7 @@ def _environment(
             ]
         ),
         "PROM_LABEL": "cp.run_id",
+        "CP_AZ_RETRY": "false",
         "PROM_NAMES": json.dumps(
             list(
                 dict.fromkeys(
@@ -1097,6 +1098,7 @@ def test_query_failure_reports_code_and_preserves_other_counts(
     environment = _environment(tmp_path)
     environment["QUERY_FAILURE"] = failure
     if failure in {"series", "names_http"}:
+        environment["CP_AZ_RETRY"] = "true"
         environment["CP_AZ_RETRY_DELAYS"] = "0 0 0"
     result = _run(environment, RUN)
     assert result.returncode == 1
@@ -1128,6 +1130,7 @@ def test_scan_query_failure_reports_code_without_message(
     environment = _environment(tmp_path)
     environment["QUERY_FAILURE"] = failure
     if failure == "scan_series":
+        environment["CP_AZ_RETRY"] = "true"
         environment["CP_AZ_RETRY_DELAYS"] = "0 0 0"
     result = _run(environment, RUN)
     assert result.returncode == 1

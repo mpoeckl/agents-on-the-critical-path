@@ -844,7 +844,7 @@ main() {
   trap telemetry_on_exit EXIT
   trap 'exit 1' INT TERM
   cp_init || return 1
-  export CP_AZ_RETRY=true
+  export CP_AZ_RETRY="${CP_AZ_RETRY:-true}"
   cp_enable_az_retries
   cp_deadline 60 || return 1
   # The pipeline's federated sign-in assertion is valid for five minutes, after which no token
