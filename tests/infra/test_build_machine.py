@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -155,6 +156,10 @@ elif args[:3] == ["vm", "run-command", "show"]:
         sys.exit(1)
     with open(os.environ["MIRROR_RESULT"]) as result:
         output = result.read()
+    if os.environ.get("MIRROR_RUN_PENDING"):
+        print(json.dumps({"properties": {"provisioningState": "Succeeded",
+            "instanceView": {"executionState": os.environ["MIRROR_RUN_PENDING"]}}}))
+        sys.exit(0)
     print(json.dumps({"properties": {"provisioningState": "Succeeded",
         "instanceView": {"executionState": "Succeeded", "exitCode": 0, "output": output}}}))
 elif args[:3] == ["vm", "run-command", "create"]:
@@ -352,6 +357,48 @@ def test_mirror_leaves_running_machine_running(mirror_az: tuple[dict[str, str], 
     assert result.returncode == 0, result.stdout + result.stderr
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert not any(call[:2] in (["vm", "start"], ["vm", "deallocate"]) for call in calls)
+
+
+@pytest.mark.parametrize(("exit_code", "state"), [(4, "Unknown"), (75, "Running")])
+def test_mirror_wait_leaves_started_machine_running_for_resume(
+    mirror_az: tuple[dict[str, str], Path], exit_code: int, state: str
+) -> None:
+    env, log = mirror_az
+    env.update(
+        {
+            "MIRROR_RUN_PENDING": state,
+            "CP_WAIT_INTERVAL": "0",
+            "CP_VM_RUN_COMMAND_STALL_SECONDS": "1" if exit_code == 4 else "60",
+        }
+    )
+    if exit_code == 75:
+        env["CP_MAX_MINUTES"] = "1"
+        env["CP_MAX_END_EPOCH"] = str(int(time.time()) + 5)
+    result = run_azure("mirror-images", env)
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert any(call[:2] == ["vm", "start"] for call in calls)
+    assert any(call[:3] == ["vm", "run-command", "create"] for call in calls)
+    assert not any(call[:2] == ["vm", "deallocate"] for call in calls)
+
+
+@pytest.mark.parametrize("maximum", [None, "1"])
+def test_mirror_deadline_uses_only_caller_maximum(maximum: str | None) -> None:
+    env = os.environ.copy()
+    env.pop("CP_MAX_MINUTES", None)
+    env.pop("CP_MAX_END_EPOCH", None)
+    env["CP_LIBRARY"] = str(ROOT / "scripts/azure-ops.d/lib.sh")
+    if maximum is not None:
+        env["CP_MAX_MINUTES"] = maximum
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_deadline 90; echo "$CP_DEADLINE"'],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    deadline = int(result.stdout.strip())
+    assert deadline == 0 if maximum is None else 0 < deadline <= 60
 
 
 @pytest.mark.parametrize(
