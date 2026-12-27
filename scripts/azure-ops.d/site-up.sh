@@ -85,6 +85,24 @@ site_check_run_secret_expiry() {
   fi
 }
 
+site_validate_telemetry_outputs() {
+  local output variable
+  for output in telemetryDataCollectionEndpointId telemetryDataCollectionRuleId \
+    telemetryLogsEndpoint telemetryTracesEndpoint telemetryMetricsEndpoint; do
+    case "$output" in
+      telemetryDataCollectionEndpointId) variable=CP_DATA_COLLECTION_ENDPOINT_ID ;;
+      telemetryDataCollectionRuleId) variable=CP_TELEMETRY_DATA_COLLECTION_RULE_ID ;;
+      telemetryLogsEndpoint) variable=CP_TELEMETRY_LOGS_ENDPOINT ;;
+      telemetryTracesEndpoint) variable=CP_TELEMETRY_TRACES_ENDPOINT ;;
+      telemetryMetricsEndpoint) variable=CP_TELEMETRY_METRICS_ENDPOINT ;;
+    esac
+    if [ -z "${!variable:-}" ]; then
+      echo "Platform output $output is missing. Run ./deploy.sh platform-up."
+      return 1
+    fi
+  done
+}
+
 main() {
   if [ -n "${CP_SITE_UP_BUDGET_SECONDS:-}" ] &&
     [[ ! "$CP_SITE_UP_BUDGET_SECONDS" =~ ^[0-9]{1,6}$ ]]; then
@@ -159,6 +177,9 @@ main() {
     echo "Some stale runs could not be removed; deployment continues after conflict checks."
   SITE_PHASE="site preflight"
   site_preflight || return $?
+
+  SITE_PHASE="validate telemetry outputs"
+  site_validate_telemetry_outputs || return 1
 
   if [ -n "$version" ]; then
     if ! declare -F cp_release_summary >/dev/null; then

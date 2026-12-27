@@ -903,6 +903,7 @@ case "$1 $2 $3" in
     fi
     if [ "${AZ_CREATE_FAIL:-0}" = "1" ]; then exit 1; fi
     if [ "${AZ_CREATE_FAIL_AT:-0}" = "$((counter + 1))" ]; then exit 1; fi
+    rm -f "$AZ_LOG.deleted.$name"
     ;;
   "rest --method put") ;;
   "resource show "*) echo 4102444800 ;;
@@ -1585,6 +1586,7 @@ def test_site_up_requires_platform_data_collection_endpoint_output(
     assert result.returncode == 1
     assert "Platform output telemetryDataCollectionEndpointId is missing." in result.stdout
     assert "Run ./deploy.sh platform-up." in result.stdout
+    assert "vm list-skus" in log.read_text(encoding="utf-8")
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
@@ -1607,6 +1609,7 @@ def test_site_up_requires_each_telemetry_platform_output(
     assert f"Platform output {output} is missing. Run ./deploy.sh platform-up." in (
         result.stdout + result.stderr
     )
+    assert "vm list-skus" in log.read_text(encoding="utf-8")
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
@@ -1636,8 +1639,8 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
     assert len(creates) == 2
     assert all("--deny-settings-mode none" in line for line in creates)
     assert all("--deny-settings-excluded-actions" not in line for line in creates)
-    assert next(i for i, line in enumerate(lines) if line.startswith("stack group list")) < next(
-        i for i, line in enumerate(lines) if line.startswith("stack group show")
+    assert next(i for i, line in enumerate(lines) if line.startswith("stack group show")) < next(
+        i for i, line in enumerate(lines) if line.startswith("stack group list")
     )
     assert lines.index("build-params:false::false:{}") < lines.index(
         "build-params:false:https://issuer.test:false:{}"
@@ -1893,6 +1896,7 @@ def test_site_up_orders_suspended_platform_and_resumed_release_updates(
     assert [event for event in events if event is not None] == [
         "parameters",
         "parameters",
+        "parameters",
         "stack",
         "parameters",
         "stack",
@@ -1902,8 +1906,8 @@ def test_site_up_orders_suspended_platform_and_resumed_release_updates(
         "flux",
     ]
     parameters = [line for line in lines if line.startswith("build-params:")]
-    assert parameters[2].startswith("build-params:true:https://issuer.test:true:")
-    assert parameters[3].startswith("build-params:true:https://issuer.test:false:")
+    assert parameters[3].startswith("build-params:true:https://issuer.test:true:")
+    assert parameters[4].startswith("build-params:true:https://issuer.test:false:")
     for phase in ("phase two (platform)", "Flux platform", "phase two (releases)", "Flux"):
         assert f"| {phase} |" in result.stdout
 
