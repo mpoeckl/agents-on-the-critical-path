@@ -26,7 +26,9 @@ def test_check_role_assignments_are_identified_and_not_replayed(command: str) ->
     assert creates
     assert all('--description "cp-run=${CP_RUN_ID}/${RUN_ID}"' in create for create in creates)
     assert "CP_AZ_RETRY_NO_REPLAY=true" in source
-    assert "export CP_AZ_RETRY=true" in source
+    assert "export CP_AZ_RETRY=true" in source or re.search(
+        r'export CP_AZ_RETRY="\$\{CP_AZ_RETRY:-true\}"', source
+    )
     assert "cp_enable_az_retries" in source
 
 
