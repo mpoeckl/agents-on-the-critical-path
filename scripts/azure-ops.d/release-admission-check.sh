@@ -137,7 +137,7 @@ admission_wait_restored() {
   (( limit > 0 )) || limit=0
   stop=$((SECONDS + limit))
   while true; do
-    if site_flux_compliant && admission_probe &&
+    if site_flux_compliant >/dev/null && admission_probe &&
       jq -e --arg marker "$ADMISSION_MARKER" \
         --argjson generation "$ADMISSION_POLICY_GENERATION" '
         .marker == $marker and .ready == "True" and .verified == "True" and
