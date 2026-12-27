@@ -297,7 +297,7 @@ except (KeyError, TypeError, ValueError):
 }
 
 cp_deployment_name_available() {
-  local subscription="$1" type="$2" name="$3" namespace api action body response field
+  local subscription="$1" type="$2" name="$3" namespace api action body response field error_file
   case "${type,,}" in
     microsoft.keyvault/vaults) type=Microsoft.KeyVault/vaults; namespace=Microsoft.KeyVault; api=2024-11-01 ;;
     microsoft.containerregistry/registries) type=Microsoft.ContainerRegistry/registries; namespace=Microsoft.ContainerRegistry; api=2023-07-01 ;;
@@ -315,12 +315,18 @@ cp_deployment_name_available() {
   else
     body="$(jq -cn --arg name "$name" --arg type "$type" '{name:$name,type:$type}')"
   fi
-  response="$(az rest --method post \
+  error_file="$(mktemp)" || return 1
+  if response="$(az rest --method post \
     --url "https://management.azure.com/subscriptions/$subscription/providers/$namespace/$action?api-version=$api" \
-    --body "$body" --output json --only-show-errors 2>&1)" || {
-    printf 'Could not check availability of %s: %s\n' "$name" "$(cp_wait_error_message "$response")" >&2
+    --body "$body" --output json --only-show-errors 2>"$error_file")"; then
+    rm -f "$error_file"
+  else
+    response="$(cat "$error_file")"
+    rm -f "$error_file"
+    printf 'Could not check availability of %s: %s\n' "$name" \
+      "$(cp_wait_error_message "$response")" >&2
     return 1
-  }
+  fi
   if jq -e --arg field "$field" '.[$field] == true' <<<"$response" >/dev/null; then
     return 0
   fi

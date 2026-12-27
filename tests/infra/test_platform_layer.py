@@ -684,6 +684,9 @@ case "$1 $2 $3" in
   "version --output json") printf '%s\\n' '{"azure-cli":"2.70.0"}' ;;
   "stack group --help") printf '%s\\n' 'Azure deployment stack commands' ;;
   "rest --method post")
+    if [ "${AZ_NAME_AVAILABILITY_NOTICE:-}" = 1 ]; then
+      echo "Azure CLI deprecation notice" >&2
+    fi
     if [ -n "${AZ_NAME_AVAILABILITY:-}" ]; then printf '%s\\n' "$AZ_NAME_AVAILABILITY"
     else printf '%s\\n' '{"nameAvailable":true,"isSubdomainAvailable":true}'; fi
     ;;
@@ -1037,6 +1040,29 @@ def test_platform_preflight_refuses_taken_registry(
     assert result.returncode == 1
     assert "takenregistry is unavailable: AlreadyExists" in result.stdout
     assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log))
+
+
+def test_platform_preflight_ignores_azure_cli_stderr_notice(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_NAME_AVAILABILITY_NOTICE"] = "1"
+    env["AZ_DEPLOYMENT_WHATIF"] = json.dumps(
+        {
+            "changes": [
+                {
+                    "changeType": "Create",
+                    "resourceId": (
+                        "/subscriptions/test/resourceGroups/rg-test/providers/"
+                        "Microsoft.ContainerRegistry/registries/available"
+                    ),
+                }
+            ]
+        }
+    )
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log))
 
 
 @pytest.mark.parametrize(

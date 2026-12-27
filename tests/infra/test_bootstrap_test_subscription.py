@@ -771,6 +771,67 @@ def test_check_refuses_permission_quota_and_region_gaps(
 
 
 def test_check_reports_api_management_region_gap(environment: dict[str, str]) -> None:
+    compiled = subprocess.run(
+        [
+            shutil.which("bicep") or "bicep",
+            "build",
+            "--stdout",
+            str(ROOT / "infra/platform/main.bicep"),
+        ],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+
+    def has_global_private_dns_zone(
+        template: dict[str, object], parameters: dict[str, object] | None = None
+    ) -> bool:
+        parameters = parameters or {}
+        resources = template.get("resources", [])
+        resources = resources.values() if isinstance(resources, dict) else resources
+        for resource in resources:
+            if not isinstance(resource, dict):
+                continue
+            properties = resource.get("properties")
+            if isinstance(resource.get("type"), str) and (
+                resource["type"].lower() == "microsoft.network/privatednszones"
+            ):
+                location = resource.get("location")
+                match = re.fullmatch(r"\[parameters\('([^']+)'\)\]", location or "", re.I)
+                if match:
+                    location = parameters.get(match.group(1).lower(), location)
+                if isinstance(location, str) and location.lower() == "global":
+                    return True
+            if not isinstance(properties, dict):
+                continue
+            nested = properties.get("template")
+            if not isinstance(nested, dict):
+                continue
+            defaults = nested.get("parameters", {})
+            values = (
+                {
+                    name.lower(): item.get("defaultValue")
+                    for name, item in defaults.items()
+                    if isinstance(defaults, dict) and isinstance(item, dict)
+                }
+                if isinstance(defaults, dict)
+                else {}
+            )
+            passed = properties.get("parameters", {})
+            if isinstance(passed, dict):
+                for name, item in passed.items():
+                    if isinstance(item, dict) and "value" in item:
+                        value = item["value"]
+                        if isinstance(value, str):
+                            match = re.fullmatch(r"\[parameters\('([^']+)'\)\]", value, re.I)
+                            if match:
+                                value = parameters.get(match.group(1).lower(), value)
+                        values[name.lower()] = value
+            if has_global_private_dns_zone(nested, values):
+                return True
+        return False
+
+    assert has_global_private_dns_zone(json.loads(compiled.stdout))
     assert _run(environment, "--no-federation").returncode == 0
     _update_state(environment, apim_region_missing=True, registry_global=True)
     result = _run(environment, "--check", "--no-federation")
