@@ -1586,7 +1586,7 @@ def test_site_up_requires_platform_data_collection_endpoint_output(
     assert result.returncode == 1
     assert "Platform output telemetryDataCollectionEndpointId is missing." in result.stdout
     assert "Run ./deploy.sh platform-up." in result.stdout
-    assert "vm list-skus" in log.read_text(encoding="utf-8")
+    assert log.read_text(encoding="utf-8").count("vm list-skus") == 2
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
@@ -1609,7 +1609,7 @@ def test_site_up_requires_each_telemetry_platform_output(
     assert f"Platform output {output} is missing. Run ./deploy.sh platform-up." in (
         result.stdout + result.stderr
     )
-    assert "vm list-skus" in log.read_text(encoding="utf-8")
+    assert log.read_text(encoding="utf-8").count("vm list-skus") == 2
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
