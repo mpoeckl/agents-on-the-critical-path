@@ -217,6 +217,7 @@ def environment(tmp_path: Path) -> dict[str, str]:
         "FAKE_STATE": str(state),
         "FAKE_LOG": str(tmp_path / "calls.jsonl"),
         "BOOTSTRAP_RETRY_SECONDS": "0",
+        "BOOTSTRAP_PRINCIPAL_RETRY_SECONDS": "0",
         "GITHUB_REPOSITORY": "",
     }
 
@@ -481,9 +482,12 @@ elif args[:3] == ["ad", "sp", "list"]:
     elif state.get("service_principal_missing"):
         print(
             "ERROR: (Authorization_RequestDenied) Insufficient privileges "
-            "to complete the operation.",
+            "to complete the operation. Request ID: a503b.",
             file=sys.stderr,
         )
+        sys.exit(1)
+    if state.get("service_principal_error"):
+        print(state["service_principal_error"], file=sys.stderr)
         sys.exit(1)
     transient_failures = int(state.get("service_principal_transient_failures", 0))
     filter_value = option("--filter")
@@ -1018,7 +1022,7 @@ def test_check_mode_detects_wrong_github_variable(environment: dict[str, str]) -
             1,
             "missing-or-incorrect",
         ),
-        ({}, 1, "missing-or-incorrect"),
+        ({}, 0, "missing (Tier B unavailable)"),
     ],
 )
 def test_check_tags_when_directory_cannot_be_read(
@@ -1032,6 +1036,52 @@ def test_check_tags_when_directory_cannot_be_read(
     row = next(line for line in result.stdout.splitlines() if "Tag cpAzureLocal" in line)
     assert expected_text in row
     assert not _mutations(_calls(environment, "az")[before:])
+
+
+def test_check_after_tier_a_setup_without_directory_access(environment: dict[str, str]) -> None:
+    _update_state(environment, service_principal_missing=True)
+    setup = _run(environment, "--no-federation")
+    assert setup.returncode == 0, _output(setup)
+    before = len(_calls(environment, "az"))
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 0, _output(result)
+    assert "directory read access to the Azure Local service principal was denied" in result.stdout
+    assert (
+        "directory read access to the Kubernetes Runtime service principal was denied"
+        in result.stdout
+    )
+    assert "./deploy.sh prepare again" in result.stdout
+    lookups = [
+        call for call in _calls(environment, "az")[before:] if call[:3] == ["ad", "sp", "list"]
+    ]
+    assert len(lookups) == 2
+    assert not _mutations(_calls(environment, "az")[before:])
+
+
+@pytest.mark.parametrize(
+    ("error", "retries"),
+    [
+        ("ERROR: (Authorization_RequestDenied) request ID a503b", False),
+        ("ERROR: (ResourceNotFound) HTTP 503", False),
+        ("ERROR: request ID a503b", False),
+        ("ERROR: HTTP 503", True),
+        ("ERROR: status 503", True),
+        ("ERROR: (503)", True),
+    ],
+)
+def test_principal_error_classification(
+    environment: dict[str, str], error: str, retries: bool
+) -> None:
+    _update_state(environment, service_principal_error=error)
+    result = _run(environment, "--no-federation")
+    assert result.returncode == 0, _output(result)
+    lookups = [call for call in _calls(environment, "az") if call[:3] == ["ad", "sp", "list"]]
+    assert len(lookups) == (6 if retries else 2)
+    assert ("Retrying service principal lookup" in result.stderr) is retries
+    if "Authorization_RequestDenied" in error:
+        assert (
+            "directory read access to the Azure Local service principal was denied" in result.stdout
+        )
 
 
 def test_setup_retries_transient_service_principal_reads(

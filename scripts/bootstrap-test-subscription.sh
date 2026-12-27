@@ -261,26 +261,39 @@ object_id() {
       return 1
     fi
     error=$(<"$error_file")
-    if grep -Eiq 'TooManyRequests|Throttl(ed|ing)|(^|[^0-9])429([^0-9]|$)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|(^|[^0-9])5[0-9]{2}([^0-9]|$)|connection reset|connection aborted|remote end closed connection' <<<"$error"; then
+    if grep -Eiq 'ServicePrincipalNotFound|ResourceNotFound|NotFound|not found|could not be found' <<<"$error"; then
+      rm -f "$error_file"
+      return 1
+    fi
+    if grep -Eiq 'Authorization_RequestDenied|AuthorizationFailed|Forbidden|Insufficient privileges|does not have permission|access denied' <<<"$error"; then
+      rm -f "$error_file"
+      return 2
+    fi
+    if grep -Eiq 'TooManyRequests|Throttl(ed|ing)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|\((429|5[0-9]{2})\)|(^|[^[:alnum:]_])(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+(429|5[0-9]{2})([^0-9]|$)|connection reset|connection aborted|ConnectionResetError|remote end closed connection' <<<"$error"; then
       if [ "$attempt" -lt 3 ]; then
         printf 'Retrying service principal lookup after transient Azure error (attempt %s/3).\n' "$attempt" >&2
-        sleep "$attempt"
+        sleep "${BOOTSTRAP_PRINCIPAL_RETRY_SECONDS:-$attempt}"
         continue
       fi
       rm -f "$error_file"
       return 3
     fi
     rm -f "$error_file"
-    if grep -Eiq 'ServicePrincipalNotFound|ResourceNotFound|NotFound|not found|could not be found' <<<"$error"; then
-      return 1
-    fi
-    if grep -Eiq 'Authorization_RequestDenied|AuthorizationFailed|Forbidden|Insufficient privileges|does not have permission|access denied' <<<"$error"; then
-      return 2
-    fi
     return 4
   done
   rm -f "$error_file"
   return 4
+}
+
+tier_b_missing_tag_notice() {
+  local name="$1" principal_name="$2" status="$3"
+  case "$status" in
+    1) printf 'Tier B tag %s is missing: the %s service principal was not found; provider registration may still be in progress. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+    2) printf 'Tier B tag %s is missing: directory read access to the %s service principal was denied. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+    3) printf 'Tier B tag %s is missing: the %s service principal lookup still failed after transient Azure errors. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+    0) printf 'Tier B tag %s is missing: the %s service principal was read but the tag has not been set. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+    *) printf 'Tier B tag %s is missing: the %s service principal lookup failed with a non-transient Azure CLI error. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+  esac
 }
 
 credential_correct() {
@@ -563,7 +576,7 @@ wait_for_providers() {
 }
 
 inspect() {
-  local provider state group identity principal client tags expected actual roles cred name subject var value variables credentials identities
+  local provider state group identity principal client tags expected actual roles cred name subject var value variables credentials identities data app_id principal_name status
   GAPS=0
   if [ "$NO_FEDERATION" -eq 1 ]; then
     preflight || exit 2
@@ -577,10 +590,15 @@ inspect() {
   if jq -e --arg loc "$LOCATION" '(.id // "") != "" and ((.location // "" | ascii_downcase | gsub("[^a-z0-9]"; "")) == ($loc | ascii_downcase | gsub("[^a-z0-9]"; "")))' <<<"$group" >/dev/null 2>&1; then report "Resource group $RESOURCE_GROUP" OK
   else report "Resource group $RESOURCE_GROUP" missing-or-wrong-location; fi
   tags=$(jq -c '.tags // {}' <<<"$group")
-  for data in "cpAzureLocalProviderObjectId:$AZURE_LOCAL_APP_ID" "cpKubernetesRuntimeObjectId:$KUBERNETES_RUNTIME_APP_ID"; do
-    name=${data%%:*}; expected=$(az ad sp list --filter "appId eq '${data#*:}'" --query '[0].id' -o tsv 2>/dev/null) || expected=""
+  for data in "cpAzureLocalProviderObjectId:$AZURE_LOCAL_APP_ID:Azure Local" \
+    "cpKubernetesRuntimeObjectId:$KUBERNETES_RUNTIME_APP_ID:Kubernetes Runtime"; do
+    IFS=: read -r name app_id principal_name <<<"$data"
+    if expected=$(object_id "$app_id"); then status=0; else status=$?; fi
     actual=$(jq -r --arg name "$name" '.[$name] // ""' <<<"$tags")
-    if [[ ! "$actual" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    if [ -z "$actual" ]; then
+      printf '| Tag %s | missing (Tier B unavailable) |\n' "$name"
+      tier_b_missing_tag_notice "$name" "$principal_name" "$status"
+    elif [[ ! "$actual" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
       report "Tag $name" missing-or-incorrect
     elif [[ ! "$expected" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
       report "Tag $name" "present, not verified"
@@ -714,12 +732,7 @@ setup() {
       printf '| Tier B tag %s | present, not verified |\n' "$name"
     else
       printf '| Tier B tag %s | missing (Tier B unavailable) |\n' "$name"
-      case "$status" in
-        1) printf 'Tier B tag %s is missing: the %s service principal was not found; provider registration may still be in progress. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
-        2) printf 'Tier B tag %s is missing: directory read access to the %s service principal was denied. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
-        3) printf 'Tier B tag %s is missing: the %s service principal lookup still failed after transient Azure errors. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
-        *) printf 'Tier B tag %s is missing: the %s service principal lookup failed with a non-transient Azure CLI error. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
-      esac
+      tier_b_missing_tag_notice "$name" "$principal_name" "$status"
     fi
   done
   if [ "$NO_FEDERATION" -eq 1 ]; then
