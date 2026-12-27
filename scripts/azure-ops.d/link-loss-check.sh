@@ -1150,13 +1150,16 @@ main() {
     --name kill-switch -o json --only-show-errors 2>/dev/null || return $?
   rule="$CALL_OUTPUT"
   RULE_ORIGINAL="$CP_PRIVATE_ENDPOINT_PREFIX"
-  jq -e --arg prefix "$CP_PRIVATE_ENDPOINT_PREFIX" \
+  if ! jq -e --arg prefix "$CP_PRIVATE_ENDPOINT_PREFIX" \
     '.access == "Allow" and .direction == "Outbound" and .priority == 100 and
      .provisioningState == "Succeeded" and
      ((.destinationAddressPrefix // "") == "" or .destinationAddressPrefix == $prefix) and
      ((.destinationAddressPrefixes // []) == [] or .destinationAddressPrefixes == [$prefix]) and
      (.destinationAddressPrefix == $prefix or .destinationAddressPrefixes == [$prefix])' \
-    <<<"$rule" >/dev/null || return 1
+    <<<"$rule" >/dev/null 2>&1; then
+    echo 'The site kill-switch rule is not in its expected state; run ./deploy.sh site-up <run> with the same run ID before retrying.' >&2
+    return 1
+  fi
   checkpoint "probe before"
   wait_probe open || return $?
   CONFIGURATION_STARTED=true
