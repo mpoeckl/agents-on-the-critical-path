@@ -754,6 +754,19 @@ JSON
     ;;
   "stack group delete") exit 0 ;;
   "stack group list") printf '%s\\n' "${AZ_SITE_STACKS:-[]}" ;;
+  "network vnet list")
+    printf '%s\\n' "${AZ_VNETS:-[]}"
+    ;;
+  "network vnet peering list")
+    printf '%s\\n' "${AZ_VNET_PEERINGS:-[]}"
+    ;;
+  "network vnet show")
+    if [ "${AZ_REMOTE_VNET_MISSING:-}" = 1 ]; then
+      echo "ERROR: (ResourceNotFound) Virtual network was not found." >&2
+      exit 1
+    fi
+    printf '{}\\n'
+    ;;
   "role assignment list")
     if [[ " $* " == *" --scope "* && " $* " == *" -o json "* ]]; then
       printf '%s\\n' "${AZ_GROUP_ASSIGNMENTS:-[]}"
@@ -784,9 +797,13 @@ JSON
     printf '%s\\n' '["10.44.0.4"]'
     ;;
   "network vnet peering")
-    jq -cn --arg state "${AZ_SITE_PEERING_STATE:-Connected}" \
-      --arg remote "$cloud_vnet_id" \
-      '[{peeringState:$state,remoteVirtualNetwork:{id:$remote}}]'
+    if [ "$4" = list ]; then
+      printf '%s\\n' "${AZ_VNET_PEERINGS:-[]}"
+    else
+      jq -cn --arg state "${AZ_SITE_PEERING_STATE:-Connected}" \
+        --arg remote "$cloud_vnet_id" \
+        '[{peeringState:$state,remoteVirtualNetwork:{id:$remote}}]'
+    fi
     ;;
   "network vnet subnet")
     if [ "$query" = "addressPrefix || addressPrefixes[0]" ]; then
@@ -1374,6 +1391,114 @@ def test_cloud_zone_down_deletes_and_detects_remaining_resources(
     result = run_command(DOWN, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "deleteAll" in log.read_text(encoding="utf-8")
+
+
+def test_cloud_zone_down_ignores_automatic_smart_detection_for_live_platform(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    base = "/subscriptions/test/resourceGroups/rg-test/providers"
+    component = f"{base}/Microsoft.Insights/components/appi-cp-abc12345"
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "id": f"{base}/Microsoft.Resources/deploymentStacks/cp-platform",
+                "name": "cp-platform",
+                "resources": [{"id": component}],
+            }
+        ]
+    )
+    env["AZ_REMAINING_RESOURCES"] = json.dumps(
+        [
+            {
+                "id": component,
+                "name": "appi-cp-abc12345",
+                "type": "Microsoft.Insights/components",
+            },
+            {
+                "id": (
+                    f"{base}/Microsoft.Insights/actionGroups/Application Insights Smart Detection"
+                ),
+                "name": "Application Insights Smart Detection",
+                "type": "Microsoft.Insights/actionGroups",
+            },
+            {
+                "id": (
+                    f"{base}/Microsoft.AlertsManagement/smartDetectorAlertRules/"
+                    "Failure Anomalies - appi-cp-abc12345"
+                ),
+                "name": "Failure Anomalies - appi-cp-abc12345",
+                "type": "Microsoft.AlertsManagement/smartDetectorAlertRules",
+            },
+        ]
+    )
+    result = run_command(DOWN, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Soft-deleted Azure AI services accounts" in result.stdout
+    assert "Unmanaged resource:" not in result.stdout
+
+
+def test_cloud_zone_down_reports_untagged_leftover_after_soft_delete_section(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_REMAINING_RESOURCES"] = json.dumps(
+        [
+            {
+                "id": (
+                    "/subscriptions/test/resourceGroups/rg-test/providers/Example/resource/orphan"
+                ),
+                "name": "orphan",
+                "type": "Example/resource",
+                "tags": None,
+            }
+        ]
+    )
+    result = run_command(DOWN, env)
+    assert result.returncode == 1
+    assert "Soft-deleted Azure AI services accounts" in result.stdout
+    assert "Unmanaged resource: Example/resource orphan" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("peer_state", "remote_missing", "message"),
+    [
+        ("Disconnected", False, "Disconnected virtual network peering"),
+        ("Connected", True, "Virtual network peering has a missing remote network"),
+    ],
+)
+def test_cloud_zone_down_reports_broken_platform_peering(
+    fake_az: tuple[dict[str, str], Path],
+    peer_state: str,
+    remote_missing: bool,
+    message: str,
+) -> None:
+    env, _ = fake_az
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "id": "/platform/stack",
+                "name": "cp-platform",
+                "resources": [{"id": "/platform/vnet"}],
+            }
+        ]
+    )
+    env["AZ_REMAINING_RESOURCES"] = "[]"
+    env["AZ_VNETS"] = json.dumps([{"name": "vnet-platform"}])
+    env["AZ_VNET_PEERINGS"] = json.dumps(
+        [
+            {
+                "name": "peer-platform-to-cloud-g123abc",
+                "remoteVirtualNetwork": {"id": "/cloud/vnet"},
+                "peeringState": peer_state,
+            }
+        ]
+    )
+    env["AZ_REMOTE_VNET_MISSING"] = "1" if remote_missing else "0"
+    result = run_command(DOWN, env)
+    assert result.returncode == 1
+    assert message in result.stdout
+    assert "vnet-platform/peer-platform-to-cloud-g123abc" in result.stdout
 
 
 def test_cloud_zone_down_waits_for_resource_removal(

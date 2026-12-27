@@ -1504,8 +1504,30 @@ def test_remove_with_force_refuses_deployment_stacks_before_any_delete(
     calls = _calls(environment, "az")[az_before:]
     assert result.returncode == 1
     assert "cp-platform" in _output(result)
+    assert "./deploy.sh down --all" in _output(result)
     assert any(call[:3] == ["stack", "group", "list"] for call in calls)
     assert not _mutations(calls)
+
+
+def test_remove_checks_each_recovery_backup_management_type(
+    environment: dict[str, str],
+) -> None:
+    assert _run(environment).returncode == 0
+    _update_state(environment, recovery_vault="recovery-vault")
+    az_before = len(_calls(environment, "az"))
+    result = _run(environment, "--remove", "--yes", "--force")
+    assert result.returncode == 0, _output(result)
+    backup_calls = [
+        call
+        for call in _calls(environment, "az")[az_before:]
+        if call[:3] == ["backup", "item", "list"]
+    ]
+    assert [call[call.index("--backup-management-type") + 1] for call in backup_calls] == [
+        "AzureIaasVM",
+        "MAB",
+        "AzureStorage",
+        "AzureWorkload",
+    ]
 
 
 def test_remove_refuses_recovery_vault_with_protected_backup_items(
@@ -1522,8 +1544,10 @@ def test_remove_refuses_recovery_vault_with_protected_backup_items(
     calls = _calls(environment, "az")[az_before:]
     assert result.returncode == 1
     assert "recovery-vault" in _output(result)
-    assert "1 protected backup item" in _output(result)
+    assert "1 protected AzureIaasVM backup item" in _output(result)
+    assert "Stop protection with delete backup data" in _output(result)
     assert any(call[:3] == ["backup", "item", "list"] for call in calls)
+    assert "--backup-management-type" in calls[-1]
     assert not _mutations(calls)
 
 

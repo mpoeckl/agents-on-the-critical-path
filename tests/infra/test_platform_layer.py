@@ -684,6 +684,20 @@ case "$1 $2 $3" in
   "version --output json") printf '%s\\n' '{"azure-cli":"2.70.0"}' ;;
   "stack group --help") printf '%s\\n' 'Azure deployment stack commands' ;;
   "rest --method post")
+    url=""
+    for ((index = 1; index <= $#; index++)); do
+      if [ "${!index}" = "--url" ]; then next=$((index + 1)); url="${!next}"; fi
+    done
+    if [[ "$url" == *"/directoryObjects/getByIds" ]]; then
+      if [ "${AZ_DIRECTORY_LOOKUP_DENIED:-}" = 1 ]; then
+        echo "ERROR: (Authorization_RequestDenied) Directory lookup refused." >&2
+        exit 1
+      fi
+      directory_objects="${AZ_DIRECTORY_OBJECTS:-}"
+      [ -n "$directory_objects" ] || directory_objects='{"value":[]}'
+      printf '%s\\n' "$directory_objects"
+      exit 0
+    fi
     if [ "${AZ_NAME_AVAILABILITY_NOTICE:-}" = 1 ]; then
       echo "Azure CLI deprecation notice" >&2
     fi
@@ -755,6 +769,7 @@ PY
       printf '%s\\n' "${AZ_ROLE_POLICY:-None}"
     fi
     ;;
+  "network vnet list") printf '%s\\n' "${AZ_VNETS:-[]}" ;;
   "role assignment create") exit 0 ;;
   "stack group show")
     case "$query" in
@@ -1456,6 +1471,7 @@ def test_verify_empty_reports_orphaned_group_role_assignments(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, _ = fake_az
+    env["AZ_DIRECTORY_OBJECTS"] = json.dumps({"value": []})
     assignments_path = f"{env['AZ_GROUP_ID']}/providers/Microsoft.Authorization/roleAssignments"
     env["AZ_GROUP_ASSIGNMENTS"] = json.dumps(
         [
@@ -1482,6 +1498,30 @@ def test_verify_empty_reports_orphaned_group_role_assignments(
     assert "Orphaned role assignment: Reader" in result.stdout
     assert "assignment orphan" in result.stdout
     assert "inherited" not in result.stdout
+
+
+def test_verify_empty_does_not_fail_when_directory_lookup_is_denied(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_DIRECTORY_LOOKUP_DENIED"] = "1"
+    env["AZ_GROUP_ASSIGNMENTS"] = json.dumps(
+        [
+            {
+                "id": (
+                    f"{env['AZ_GROUP_ID']}/providers/Microsoft.Authorization/roleAssignments/live"
+                ),
+                "name": "live",
+                "scope": env["AZ_GROUP_ID"],
+                "principalType": "ServicePrincipal",
+                "principalId": GUID,
+                "roleDefinitionName": "Reader",
+            }
+        ]
+    )
+    result = run_azure("verify-empty", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("Orphaned role assignments were not verified") == 1
 
 
 @pytest.mark.parametrize("shared_group", [False, True])

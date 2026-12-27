@@ -2024,8 +2024,9 @@ cp_stack_state() {
 
 # Lists resources not managed by a remaining stack and role assignments with unknown principals.
 cp_verify_empty_group() {
-  local group="$1" group_data identity resources stacks managed assignments rows role_rows
-  local name type role principal assignment
+  local group="$1" group_data identity resources stacks managed assignments rows
+  local name type principal_ids directory_objects directory_ids assignment principal role
+  local vnets vnet_name peerings remote_id peer_state remote_result
   local group_id status=0
   if group_data="$(az group show --name "$group" -o json --only-show-errors 2>&1)"; then
     :
@@ -2059,6 +2060,8 @@ cp_verify_empty_group() {
   }
   managed="$(jq -c '[.[] | .resources[]?.id | strings | ascii_downcase]' <<<"$stacks")" || return 1
   rows="$(jq -r --argjson managed "$managed" --arg identity "${identity,,}" '
+    ([$managed[] as $id | select($id | contains("/providers/microsoft.insights/components/")) | $id]) as $components |
+    ([ $components[] | split("/") | last ]) as $component_names |
     .[] as $resource |
     if (($resource.type | ascii_downcase) == "microsoft.managedidentity/userassignedidentities"
         and ($resource.name | ascii_downcase) == $identity) then
@@ -2069,6 +2072,14 @@ cp_verify_empty_group() {
       empty
     elif (($resource.type | ascii_downcase) == "microsoft.sql/servers/databases"
         and ($resource.name | ascii_downcase | endswith("/master") or . == "master")) then
+      empty
+    elif (($resource.type | ascii_downcase) == "microsoft.insights/actiongroups"
+        and ($resource.name | ascii_downcase) == "application insights smart detection"
+        and ($component_names | length) > 0) then
+      empty
+    elif (($resource.type | ascii_downcase) == "microsoft.alertsmanagement/smartdetectoralertrules"
+        and any($component_names[]; ($resource.name | ascii_downcase) ==
+          ("failure anomalies - " + ascii_downcase))) then
       empty
     elif (($resource.type | ascii_downcase) == "microsoft.compute/disks"
         and (($resource.managedBy // "" | ascii_downcase) as $owner
@@ -2090,21 +2101,76 @@ cp_verify_empty_group() {
   fi
   assignments="$(az role assignment list --scope "$group_id" --fill-principal-name false \
     -o json --only-show-errors)" || return 1
-  role_rows="$(jq -r --arg scope "${group_id,,}" '
-    if type != "array" then error("Invalid role assignments") else .[] end
-    | select((.scope // "" | ascii_downcase) == $scope)
-    | select((.principalType // "" | ascii_downcase) == "unknown")
-    | [(.roleDefinitionName // "unknown"),
-       (.principalId // "unknown"),
-       (.name // (.id // "" | split("/") | last) | if test("^[A-Za-z0-9-]{1,100}$") then . else "unknown" end)]
-    | @tsv' <<<"$assignments")" || return 1
-  if [ -n "$role_rows" ]; then
-    status=1
-    while IFS=$'\t' read -r role principal assignment; do
-      printf 'Orphaned role assignment: %s principal %s assignment %s\n' \
-        "$role" "$principal" "$assignment"
-    done <<<"$role_rows"
+  principal_ids="$(jq -c --arg scope "${group_id,,}" '
+    if type != "array" then error("Invalid role assignments") else
+      [.[] | select((.scope // "" | ascii_downcase) == $scope)
+        | .principalId // empty | strings | ascii_downcase
+        | select(test("^[0-9a-f-]{36}$"))] | unique
+    end' <<<"$assignments")" || return 1
+  if [ "$(jq 'length' <<<"$principal_ids")" -gt 0 ]; then
+    if directory_objects="$(az rest --method post \
+      --url "https://graph.microsoft.com/v1.0/directoryObjects/getByIds" \
+      --headers Content-Type=application/json --body "{\"ids\":$principal_ids}" \
+      --only-show-errors 2>/dev/null)" &&
+      jq -e 'type == "object" and (.value | type == "array")' \
+        <<<"$directory_objects" >/dev/null 2>&1; then
+      directory_ids="$(jq -c '[.value[] | .id | strings | ascii_downcase]' \
+        <<<"$directory_objects")" || directory_ids='[]'
+      rows="$(jq -r --arg scope "${group_id,,}" --argjson existing "$directory_ids" '
+        .[] | select((.scope // "" | ascii_downcase) == $scope)
+        | select((.principalId // "" | ascii_downcase) as $id
+          | ($existing | index($id)) == null)
+        | [(.roleDefinitionName // "unknown"), (.principalId // "unknown"),
+           (.name // (.id // "" | split("/") | last) |
+             if test("^[A-Za-z0-9-]{1,100}$") then . else "unknown" end)] | @tsv' \
+        <<<"$assignments")" || return 1
+      if [ -n "$rows" ]; then
+        status=1
+        while IFS=$'\t' read -r role principal assignment; do
+          printf 'Orphaned role assignment: %s principal %s assignment %s\n' \
+            "$role" "$principal" "$assignment"
+        done <<<"$rows"
+      fi
+    else
+      echo "Orphaned role assignments were not verified because directory object lookup was denied or unavailable."
+    fi
   fi
+  vnets="$(az network vnet list --resource-group "$group" -o json --only-show-errors)" || return 1
+  jq -e 'type == "array" and all(.[]; (.name | type) == "string")' <<<"$vnets" >/dev/null || {
+    echo "Virtual network inventory is malformed." >&2
+    return 1
+  }
+  while IFS= read -r vnet_name; do
+    [ -n "$vnet_name" ] || continue
+    peerings="$(az network vnet peering list --resource-group "$group" --vnet-name "$vnet_name" \
+      -o json --only-show-errors)" || return 1
+    jq -e 'type == "array"' <<<"$peerings" >/dev/null || {
+      printf 'Peering inventory for virtual network %s is malformed.\n' "$vnet_name" >&2
+      return 1
+    }
+    while IFS=$'\t' read -r name remote_id peer_state; do
+      [ -n "$name" ] || continue
+      if [ "${peer_state,,}" = disconnected ]; then
+        printf 'Disconnected virtual network peering: %s/%s remote %s\n' \
+          "$vnet_name" "$name" "${remote_id:-unknown}"
+        status=1
+      elif [ -n "$remote_id" ]; then
+        if remote_result="$(az network vnet show --ids "$remote_id" -o json \
+          --only-show-errors 2>&1)"; then
+          :
+        elif cp_is_not_found "$remote_result"; then
+          printf 'Virtual network peering has a missing remote network: %s/%s remote %s\n' \
+            "$vnet_name" "$name" "$remote_id"
+          status=1
+        else
+          printf 'Could not verify the remote network for peering %s/%s.\n' \
+            "$vnet_name" "$name" >&2
+          status=1
+        fi
+      fi
+    done < <(jq -r '.[] | [(.name // ""), (.remoteVirtualNetwork.id // ""),
+      (.peeringState // "")] | @tsv' <<<"$peerings")
+  done < <(jq -r '.[].name' <<<"$vnets")
   if [ "$status" -eq 0 ]; then
     printf 'Resource group %s has no unmanaged resources or orphaned role assignments.\n' "$group"
   fi

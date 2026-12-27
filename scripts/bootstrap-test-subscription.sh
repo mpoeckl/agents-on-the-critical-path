@@ -865,7 +865,7 @@ soft_deleted() {
 
 remove() {
   local group_exists group resources identities identity principal roles id stacks stack_names
-  local vault_names vault backup_items backup_count
+  local vault_names vault backup_items backup_count backup_type
   group_exists=$(az group exists --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o tsv) || return 1
   resources='[]'
   identity='{}'
@@ -908,30 +908,34 @@ remove() {
   if [ -n "$stack_names" ]; then
     printf 'Deployment stacks block resource group removal:\n'
     printf '  %s\n' "$stack_names"
-    echo "Remove the deployment stacks before retrying bootstrap --remove; --force does not bypass this check." >&2
+    echo "Run ./deploy.sh down --all, then retry bootstrap --remove; --force does not bypass this check." >&2
     return 1
   else
     echo "Deployment stacks: none"
   fi
   while IFS= read -r vault; do
     [ -n "$vault" ] || continue
-    backup_items=$(az backup item list --resource-group "$RESOURCE_GROUP" --vault-name "$vault" \
-      --subscription "$SUBSCRIPTION" --only-show-errors -o json) || {
-      printf 'Could not inspect backup items in Recovery Services vault %s; refusing removal.\n' \
-        "$vault" >&2
-      return 1
-    }
-    jq -e 'type == "array"' <<<"$backup_items" >/dev/null || {
-      printf 'Backup item inventory for Recovery Services vault %s is malformed; refusing removal.\n' \
-        "$vault" >&2
-      return 1
-    }
-    backup_count=$(jq -er 'length' <<<"$backup_items") || return 1
-    if [ "$backup_count" -gt 0 ]; then
-      printf 'Recovery Services vault %s has %s protected backup item(s); remove them before resource group removal.\n' \
-        "$vault" "$backup_count" >&2
-      return 1
-    fi
+    for backup_type in AzureIaasVM MAB AzureStorage AzureWorkload; do
+      backup_items=$(az backup item list --resource-group "$RESOURCE_GROUP" --vault-name "$vault" \
+        --backup-management-type "$backup_type" --subscription "$SUBSCRIPTION" \
+        --only-show-errors -o json) || {
+        printf 'Could not inspect %s backup items in Recovery Services vault %s; refusing removal.\n' \
+          "$backup_type" "$vault" >&2
+        return 1
+      }
+      jq -e 'type == "array"' <<<"$backup_items" >/dev/null || {
+        printf '%s backup item inventory for Recovery Services vault %s is malformed; refusing removal.\n' \
+          "$backup_type" "$vault" >&2
+        return 1
+      }
+      backup_count=$(jq -er 'length' <<<"$backup_items") || return 1
+      if [ "$backup_count" -gt 0 ]; then
+        printf 'Recovery Services vault %s has %s protected %s backup item(s).\n' \
+          "$vault" "$backup_count" "$backup_type" >&2
+        echo "Stop protection with delete backup data for the listed items, remove the vault, then retry bootstrap --remove." >&2
+        return 1
+      fi
+    done
   done <<<"$vault_names"
   if [ -n "$principal" ]; then
     roles=$(az role assignment list --assignee-object-id "$principal" --all --subscription "$SUBSCRIPTION" -o json) || return 1
