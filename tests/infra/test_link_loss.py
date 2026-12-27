@@ -253,6 +253,16 @@ def _calls(log: Path) -> list[list[str]]:
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
 
+def _precondition_read(call: list[str]) -> bool:
+    return call[:3] == ["stack", "group", "show"] or (
+        call[:4] == ["network", "nsg", "rule", "show"]
+        and "--query" in call
+        and call[call.index("--query") + 1 :][:1] == ["access"]
+        and "--name" in call
+        and call[call.index("--name") + 1 :][:1] == ["kill-switch"]
+    )
+
+
 def _source() -> str:
     source = COMMAND.read_text(encoding="utf-8")
     for name in ("_site.sh", "_partner.sh"):
@@ -665,7 +675,7 @@ main r123abc
     assert result.returncode == 1
     assert f"Tier A checks at {label} (status 1)" in result.stdout
     calls = _calls(log)
-    assert all(call[:3] == ["stack", "group", "show"] for call in calls)
+    assert all(_precondition_read(call) for call in calls)
     assert not any("outputs.serverAddress.value" in call for call in calls)
     assert any("outputs.agentNodeNames.value" in call for call in calls) == (profile == "lean")
 
@@ -922,7 +932,7 @@ def test_stack_preconditions_fail_before_changes(
     assert result.returncode != 0
     calls = _calls(log)
     assert calls
-    assert all(call[:3] == ["stack", "group", "show"] for call in calls)
+    assert all(_precondition_read(call) for call in calls)
 
 
 @pytest.mark.parametrize(
@@ -2500,6 +2510,9 @@ def test_interrupted_nested_tier_a_removes_parameters(tmp_path: Path) -> None:
 cp_run_id_ok() { return 0; }
 cp_init() { RG_SITE=rg-test; }
 cp_deadline() { return 0; }
+cp_enable_az_retries() { :; }
+cp_remaining() { echo 125; }
+cp_stack_settle() { cp_stack_state "$@"; }
 cp_sanitise() { cat; }
 cp_stack_state() { touch "$MARKER"; sleep 100 || return 1; }
 """,
@@ -2530,7 +2543,7 @@ bounded_call 300 bash "{tier}" r123abc
         stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + 5
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert marker.exists()
