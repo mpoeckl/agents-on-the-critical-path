@@ -33,6 +33,7 @@ param queueIds object
 param registryLoginServer string
 param serviceBusHost string
 param images object
+param workerImages object = images
 param deployApps bool
 param deployTelemetryCanary bool = false
 param deployPartnerPath bool
@@ -249,6 +250,7 @@ module apps 'modules/apps.bicep' = {
     sqlAdminIdentityId: data.outputs.sqlAdminIdentityId
     sqlAdminClientId: data.outputs.sqlAdminClientId
     images: images
+    workerImages: workerImages
     deployApps: deployApps
     deployTelemetryCanary: deployTelemetryCanary
     registryLoginServer: registryLoginServer

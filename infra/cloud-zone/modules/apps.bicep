@@ -16,6 +16,7 @@ param deploymentEnvironment string
 param sqlAdminIdentityId string
 param sqlAdminClientId string
 param images object
+param workerImages object = images
 param deployApps bool
 param deployTelemetryCanary bool
 param registryLoginServer string
@@ -45,6 +46,12 @@ var validatedImages = empty(images) && !deployApps ? noImages : {
   'exchange-relay': imageValid('exchange-relay', registryLoginServer, images) ? images['exchange-relay'] : fail('Invalid exchange-relay image digest.')
   'notification-service': imageValid('notification-service', registryLoginServer, images) ? images['notification-service'] : fail('Invalid notification-service image digest.')
   'partner-exchange': imageValid('partner-exchange', registryLoginServer, images) ? images['partner-exchange'] : fail('Invalid partner-exchange image digest.')
+}
+var validatedWorkerImages = !deployApps ? noImages : {
+  'workflow-host': imageValid('workflow-host', registryLoginServer, workerImages) ? workerImages['workflow-host'] : fail('Invalid worker workflow-host image digest.')
+  'exchange-relay': imageValid('exchange-relay', registryLoginServer, workerImages) ? workerImages['exchange-relay'] : fail('Invalid worker exchange-relay image digest.')
+  'notification-service': imageValid('notification-service', registryLoginServer, workerImages) ? workerImages['notification-service'] : fail('Invalid worker notification-service image digest.')
+  'partner-exchange': imageValid('partner-exchange', registryLoginServer, workerImages) ? workerImages['partner-exchange'] : fail('Invalid worker partner-exchange image digest.')
 }
 var validatedTelemetryCollectorImage = !deployApps ? '' : imageValid(
   'thirdparty/opentelemetry-collector-contrib',
@@ -226,7 +233,7 @@ resource apps 'Microsoft.App/containerApps@2025-01-01' = [
         containers: [
           {
             name: worker.name
-            image: validatedImages[worker.name]
+            image: validatedWorkerImages[worker.name]
             resources: { cpu: json('0.5'), memory: '1Gi' }
             probes: probes
             volumeMounts: worker.mounts
@@ -492,7 +499,7 @@ resource telemetryCanary 'Microsoft.App/jobs@2025-01-01' = if (deployApps && dep
       containers: [
         {
           name: 'telemetry-canary'
-          image: validatedImages['workflow-host']
+          image: validatedWorkerImages['workflow-host']
           command: ['python', '-m', 'critical_path.telemetry.canary']
           resources: { cpu: json('0.25'), memory: '0.5Gi' }
           env: [

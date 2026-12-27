@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./deploy.sh cloud-zone-up [<release version>]
+# Usage: ./deploy.sh cloud-zone-up [<release version> | --remove-apps]
 # Creates or updates the cloud zone stack cp-cloud for a test session
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -11,13 +11,19 @@ CP_BICEP_BIN="${CP_BICEP_BIN:-bicep}"
 cloud_preflight_done=false
 
 if [ "$#" -gt 1 ]; then
-  echo "Usage: cloud-zone-up [<release version>]" >&2
+  echo "Usage: ./deploy.sh cloud-zone-up [<release version> | --remove-apps]" >&2
   exit 2
 fi
-if [ "$#" -eq 1 ]; then
-  cp_release_version_check "$1" || exit $?
+version="${1:-}"
+remove_apps=false
+if [ "$version" = --remove-apps ]; then
+  remove_apps=true
+  version=""
 fi
-if [ "$#" -eq 1 ] && ! declare -F cp_release_images >/dev/null; then
+if [ -n "$version" ]; then
+  cp_release_version_check "$version" || exit $?
+fi
+if [ -n "$version" ] && ! declare -F cp_release_images >/dev/null; then
   echo "Release image lookup is not available. Run ./deploy.sh cloud-zone-up without a version."
   exit 1
 fi
@@ -126,6 +132,54 @@ execution_finished() {
 # The worker apps and the telemetry collector; each must report a healthy latest revision.
 CLOUD_APPS=(workflow-host exchange-relay notification-service partner-exchange telemetry-collector)
 
+existing_cloud_apps() {
+  local state resources unit containers image
+  CP_EXISTING_APPS=false
+  CP_WORKER_IMAGES='{}'
+  state="$(cp_stack_state cp-cloud "$RG_CLOUD")" || return 1
+  [ "$state" != not-found ] || return 0
+  resources="$(az stack group show --name cp-cloud --resource-group "$RG_CLOUD" \
+    --query resources -o json --only-show-errors)" || {
+    echo "Could not read cloud stack resources." >&2
+    return 1
+  }
+  jq -e 'type == "array" and all(.[]; (.id | type) == "string")' \
+    <<<"$resources" >/dev/null || {
+    echo "Cloud stack resources are invalid." >&2
+    return 1
+  }
+  if jq -e 'any(.[]; .id | ascii_downcase |
+    test("/providers/microsoft\\.app/containerapps/cp-(workflow-host|exchange-relay|notification-service|partner-exchange|telemetry-collector)$"))' \
+    <<<"$resources" >/dev/null; then
+    CP_EXISTING_APPS=true
+  fi
+  [ "$CP_EXISTING_APPS" = true ] || return 0
+  if [ -z "$version" ] && [ "$remove_apps" = false ]; then
+    echo "Cloud worker apps exist. Run ./deploy.sh cloud-zone-up <version>, or use --remove-apps to remove them." >&2
+    return 1
+  fi
+  [ "$remove_apps" = false ] || return 0
+  for unit in "${CLOUD_APPS[@]}"; do
+    containers="$(az containerapp show --name "cp-$unit" --resource-group "$RG_CLOUD" \
+      --query properties.template.containers -o json --only-show-errors)" || {
+      echo "Could not read the deployed image for cp-$unit." >&2
+      return 1
+    }
+    image="$(jq -er --arg unit "$unit" \
+      '[.[] | select(.name == $unit) | .image | select(type == "string" and length > 0)] | select(length == 1) | .[0]' \
+      <<<"$containers")" || {
+      echo "The deployed image for cp-$unit is missing or invalid." >&2
+      return 1
+    }
+    if [ "$unit" = telemetry-collector ]; then
+      CP_TELEMETRY_COLLECTOR_IMAGE="$image"
+    else
+      CP_WORKER_IMAGES="$(jq -cn --argjson images "$CP_WORKER_IMAGES" \
+        --arg unit "$unit" --arg image "$image" '$images + {($unit): $image}')"
+    fi
+  done
+}
+
 revision() {
   local app="$1" latest
   latest="$(az containerapp show --name "$app" --resource-group "$RG_CLOUD" \
@@ -170,7 +224,7 @@ main() {
   cp_deployment_tool_preflight || cp_fail "Deployment tool preflight failed."
   cp_deployment_provider_preflight "$root/infra/cloud-zone/main.bicep" ||
     cp_fail "Resource provider preflight failed."
-  local version="${1:-}" state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
+  local state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
   local job execution job_status healthy provisioning_log follower wait_status group_id gateways gateway_id
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
   [ "$state" = "succeeded" ] || {
@@ -219,6 +273,8 @@ main() {
   cp_wait_progress "Cloud deployment stack permission" "${CP_STALL_SECONDS:-1200}" \
     cp_stack_permission_visible "$group_id" || return $?
   CP_TELEMETRY_COLLECTOR_IMAGE="$(telemetry_collector_image)" || return 1
+  local desired_collector_image="$CP_TELEMETRY_COLLECTOR_IMAGE"
+  existing_cloud_apps || return 1
   jq -e 'type == "object" and length > 0 and all(.[]; type == "string" and length > 0)' \
     <<<"$CP_QUEUE_IDS" >/dev/null || {
     echo "The platform queue outputs are invalid. Run ./deploy.sh platform-up first."
@@ -269,7 +325,12 @@ main() {
       return 1
     }
   fi
-  export CP_CLOUD_IMAGES CP_DEPLOY_APPS
+  if [ "$CP_EXISTING_APPS" = true ] && [ "$remove_apps" = false ]; then
+    CP_DEPLOY_APPS=true
+  else
+    CP_WORKER_IMAGES="$CP_CLOUD_IMAGES"
+  fi
+  export CP_CLOUD_IMAGES CP_WORKER_IMAGES CP_DEPLOY_APPS CP_TELEMETRY_COLLECTOR_IMAGE
 
   parameters_file="$(mktemp)"
   CP_CLOUD_PARAMETERS_FILE="$parameters_file"
@@ -344,7 +405,9 @@ main() {
       cp_provisioning_lines <"$provisioning_log"
     fi
     CP_DEPLOY_APPS=true
-    export CP_DEPLOY_APPS
+    CP_WORKER_IMAGES="$CP_CLOUD_IMAGES"
+    CP_TELEMETRY_COLLECTOR_IMAGE="$desired_collector_image"
+    export CP_DEPLOY_APPS CP_WORKER_IMAGES CP_TELEMETRY_COLLECTOR_IMAGE
     deploy_stack "$parameters_file" || return 1
     healthy=true
     cp_wait "cloud app health" 600 apps_healthy || healthy=false

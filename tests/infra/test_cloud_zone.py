@@ -640,6 +640,12 @@ JSON
       deployment='/subscriptions/test/resourceGroups/rg-test/providers/'
       deployment+='Microsoft.Resources/deployments/deploy-cp-cloud'
       printf '%s\\n' "$deployment"
+    elif [ "$query" = "resources" ]; then
+      if [ -n "${AZ_CLOUD_STACK_READ_FAIL:-}" ]; then
+        echo "Stack resources read refused." >&2
+        exit 1
+      fi
+      printf '%s\\n' "${AZ_CLOUD_STACK_RESOURCES:-[]}"
     elif [ "$query" = "outputs.${AZ_MISSING_OUTPUT:-never}.value" ]; then printf 'null\\n'
     elif [ "$query" = "outputs.openAiAccountName.value" ]; then printf '%s\\n' '"oai-cp-test"'
     elif [ "$query" = "outputs.openAiDeploymentName.value" ]; then printf '%s\\n' '"gpt-5.4-mini"'
@@ -841,7 +847,20 @@ JSON
   "containerapp job logs")
     printf '%s\\n' 'failed:provisioning step=connection error=RuntimeError'
     ;;
-  "containerapp show "*) printf '%s\\n' 'revision-1' ;;
+  "containerapp show "*)
+    if [ "$query" = "properties.template.containers" ]; then
+      if [ "${AZ_APP_IMAGE_FAIL:-}" = "$name" ]; then
+        echo "Container app read failed." >&2
+        exit 1
+      fi
+      unit="${name#cp-}"
+      digest='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+      repository="$unit"
+      [ "$unit" != telemetry-collector ] || repository='thirdparty/opentelemetry-collector-contrib'
+      jq -cn --arg unit "$unit" --arg image "registry.example.test/$repository@sha256:$digest" \\
+        '[{name:$unit,image:$image}]'
+    else printf '%s\\n' 'revision-1'; fi
+    ;;
   "containerapp revision show")
     printf '%s' '{"properties":{"provisioningState":"Provisioned",'
     printf '%s\\n' '"runningState":"Running","healthState":"Healthy"}}'
@@ -887,6 +906,7 @@ values = {
     "telemetryMetricsEndpoint": os.environ["CP_TELEMETRY_METRICS_ENDPOINT"],
     "deploymentEnvironment": "tier-a",
     "images": json.loads(os.environ["CP_CLOUD_IMAGES"]),
+    "workerImages": json.loads(os.environ["CP_WORKER_IMAGES"]),
     "deployApps": json.loads(os.environ["CP_DEPLOY_APPS"]),
     "keyVaultId": os.environ["CP_KEY_VAULT_ID"],
     "deployPartnerPath": True,

@@ -24,6 +24,7 @@ param queueIds = json(readEnvironmentVariable('CP_QUEUE_IDS', '{}'))
 param registryLoginServer = readEnvironmentVariable('CP_REGISTRY_LOGIN_SERVER', '')
 param serviceBusHost = readEnvironmentVariable('CP_SERVICE_BUS_HOST', '')
 param images = json(readEnvironmentVariable('CP_CLOUD_IMAGES', '{}'))
+param workerImages = json(readEnvironmentVariable('CP_WORKER_IMAGES', readEnvironmentVariable('CP_CLOUD_IMAGES', '{}')))
 param deployApps = json(readEnvironmentVariable('CP_DEPLOY_APPS', 'false'))
 param deployTelemetryCanary = true
 param deployPartnerPath = true
