@@ -1190,9 +1190,8 @@ site_unlabelled_unknown_role_assignments() {
 }
 
 site_tagged_resources() {
-  local resources identities assignments id type name run_tag remote peerings principal_id scope_id
+  local resources identities assignments id type name run_tag remote peerings scope_id
   local identity row
-  local -A principals=()
   local -a identity_names=()
   resources="$(az resource list --resource-group "$RG_SITE" -o json \
     --only-show-errors 2>&1)" || {
@@ -1231,13 +1230,12 @@ site_tagged_resources() {
     echo "Could not verify the run identity list." >&2
     return 1
   }
-  while IFS=$'\t' read -r identity principal_id; do
+  while IFS= read -r identity; do
     [ -n "$identity" ] || continue
     identity_names+=("$identity")
-    [[ "$principal_id" =~ ^[0-9a-fA-F-]{36}$ ]] && principals["${principal_id,,}"]=1
   done < <(jq -r --arg run "$CP_RUN_ID" '
     .[] | select((.tags.run // "") == $run or ((.name // "") | endswith("-" + $run)))
-    | [(.name // ""), (.principalId // "")] | @tsv
+    | .name // ""
   ' <<<"$identities")
   for identity in "${identity_names[@]}"; do
     if ! assignments="$(az identity federated-credential list --identity-name "$identity" \
@@ -1283,14 +1281,12 @@ site_tagged_resources() {
       echo "Informational: malformed unlabelled Unknown role-assignment data; review manually." >&2
     fi
   fi
-  jq -r --arg prefix "$scope_id" --arg run "$CP_RUN_ID" \
-    --argjson principals "$(printf '%s\n' "${!principals[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')" '
-    .[] | ((.principalId // "") | ascii_downcase) as $principal |
+  jq -r --arg prefix "$scope_id" --arg run "$CP_RUN_ID" '
+    .[] |
     ((.description // "") | startswith("cp-run=" + $run + "/")) as $run_description |
     (($prefix | ascii_downcase)) as $group |
     ((.scope // "") | ascii_downcase) as $scope |
-    select(($scope == $group or ($scope | startswith($group + "/"))) and
-      (($principals | index($principal)) != null or $run_description))
+    select(($scope == $group or ($scope | startswith($group + "/"))) and $run_description)
     | [(.id // ""), "Microsoft.Authorization/roleAssignments"] | @tsv
   ' <<<"$assignments"
 
@@ -1316,10 +1312,10 @@ site_tagged_resources() {
 }
 
 site_remove_run() {
-  local leftovers state identities assignments identity principal_id principal_json
+  local leftovers state identities assignments identity
   local response name vault_id resources id type run_tag vnet_name peerings remote peering_id scope_id
   local error_message cleanup_failed=0 settle_status=0
-  local -A principals=() seen_ids=()
+  local -A seen_ids=()
   local -a identity_names=()
   export CP_AZ_RETRY=true
   cp_enable_az_retries
@@ -1348,15 +1344,13 @@ site_remove_run() {
         identities='[]'
     fi
   fi
-  while IFS=$'\t' read -r identity principal_id; do
+  while IFS= read -r identity; do
     [ -n "$identity" ] || continue
     identity_names+=("$identity")
-    [[ "$principal_id" =~ ^[0-9a-fA-F-]{36}$ ]] && principals["${principal_id,,}"]=1
   done < <(jq -r --arg run "$CP_RUN_ID" '
     .[]? | select((.tags.run // "") == $run or ((.name // "") | endswith("-" + $run)))
-    | [(.name // ""), (.principalId // "")] | @tsv
+    | .name // ""
   ' <<<"$identities")
-  principal_json="$(printf '%s\n' "${!principals[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
   scope_id="$(az account show --query id -o tsv --only-show-errors 2>/dev/null)" || {
     echo "Could not determine the resource group scope for run cleanup." >&2
     cleanup_failed=1
@@ -1375,14 +1369,12 @@ site_remove_run() {
           "$(cp_az_error_code "$response")" "${error_message:+: $error_message}" >&2
         cleanup_failed=1
       fi
-    done < <(jq -r --arg prefix "$scope_id" --arg run "$CP_RUN_ID" \
-      --argjson principals "$principal_json" '
-      .[] | ((.principalId // "") | ascii_downcase) as $principal |
+    done < <(jq -r --arg prefix "$scope_id" --arg run "$CP_RUN_ID" '
+      .[] |
       ((.description // "") | startswith("cp-run=" + $run + "/")) as $run_description |
       (($prefix | ascii_downcase)) as $group |
       ((.scope // "") | ascii_downcase) as $scope |
-      select(($scope == $group or ($scope | startswith($group + "/"))) and
-        (($principals | index($principal)) != null or $run_description))
+      select(($scope == $group or ($scope | startswith($group + "/"))) and $run_description)
       | .id // empty
     ' <<<"$assignments")
   elif ! cp_is_not_found "$assignments"; then

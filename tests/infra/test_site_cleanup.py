@@ -501,9 +501,16 @@ az() {
         "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","tags":{"run":"r1a2b3c"}}]' ;;
     "role assignment list")
       echo '[{"id":"/assignments/run","scope":"/subscriptions/sub/resourcegroups/rg-site",
-        "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+        "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "description":"cp-run=r1a2b3c/t123456"},
         {"id":"/assignments/other-group","scope":"/subscriptions/sub/resourceGroups/rg-other",
+        "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "description":"cp-run=r1a2b3c/t123456"},
+        {"id":"/assignments/unlabelled","scope":"/subscriptions/sub/resourceGroups/rg-site",
         "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+        {"id":"/assignments/other-run","scope":"/subscriptions/sub/resourceGroups/rg-site",
+        "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "description":"cp-run=r654321/t123456"},
         {"id":"/assignments/unknown","scope":"/subscriptions/sub/resourceGroups/rg-site",
         "principalId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
         "principalType":"Unknown","description":"cp-run=r1a2b3c/t123456"},
@@ -531,6 +538,8 @@ site_tagged_resources
         for line in lines
     )
     assert not any(line.startswith("/assignments/unrelated\t") for line in lines)
+    assert not any(line.startswith("/assignments/unlabelled\t") for line in lines)
+    assert not any(line.startswith("/assignments/other-run\t") for line in lines)
     assert not any(line.startswith("/assignments/other-group\t") for line in lines)
     assert any(line.startswith("boundary-gateway-r1a2b3c\t") for line in lines)
     assert any(line.startswith("osdisk-cp-site-r1a2b3c-0\t") for line in lines)
@@ -596,9 +605,11 @@ site_unlabelled_unknown_role_assignments "$ASSIGNMENTS" \
 
 
 @pytest.mark.parametrize("vault_group", ["rg-site", "rg-other", "discovery-failed"])
+@pytest.mark.parametrize("assignment_remains", [False, True])
 def test_site_run_cleanup_removes_assignments_before_stack_and_secrets_after(
     tmp_path: Path,
     vault_group: str,
+    assignment_remains: bool,
 ) -> None:
     # Direct cleanup replaces redeployment and is confined to the shared resource group.
     result = run_shell(
@@ -652,14 +663,27 @@ az() {
       if [ -f "$STATE_DIR/stack-deleted" ]; then
         unowned_id=/subscriptions/sub/resourceGroups/rg-site/providers/
         unowned_id+=Microsoft.Authorization/roleAssignments/unowned-unknown
-        echo '[{"id":"'"$unowned_id"'",
+        retained=''
+        if [ "$ASSIGNMENT_REMAINS" = true ]; then
+          retained='{"id":"/assignments/unknown",
+            "scope":"/subscriptions/sub/resourceGroups/rg-site",
+            "principalType":"Unknown","description":"cp-run=r1a2b3c/t123456"},'
+        fi
+        echo '['"$retained"'{"id":"'"$unowned_id"'",
           "scope":"/subscriptions/sub/resourceGroups/rg-site",
           "principalType":"Unknown"}]'
       else
         echo '[{"id":"/assignments/run","scope":"/subscriptions/sub/resourcegroups/rg-site",
-          "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+          "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+          "description":"cp-run=r1a2b3c/t123456"},
           {"id":"/assignments/other-group","scope":"/subscriptions/sub/resourceGroups/rg-other",
+          "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+          "description":"cp-run=r1a2b3c/t123456"},
+          {"id":"/assignments/unlabelled","scope":"/subscriptions/sub/resourceGroups/rg-site",
           "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+          {"id":"/assignments/other-run","scope":"/subscriptions/sub/resourceGroups/rg-site",
+          "principalId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+          "description":"cp-run=r654321/t123456"},
           {"id":"/assignments/unknown","scope":"/subscriptions/sub/resourceGroups/rg-site",
           "principalId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","principalType":"Unknown",
           "description":"cp-run=r1a2b3c/t123456"},
@@ -687,11 +711,16 @@ az() {
 }
 site_remove_run
 """,
-        {"STATE_DIR": str(tmp_path), "VAULT_GROUP": vault_group},
+        {
+            "STATE_DIR": str(tmp_path),
+            "VAULT_GROUP": vault_group,
+            "ASSIGNMENT_REMAINS": str(assignment_remains).lower(),
+        },
     )
-    assert result.returncode == (0 if vault_group == "rg-site" else 1), (
+    assert result.returncode == (0 if vault_group == "rg-site" and not assignment_remains else 1), (
         result.stdout + result.stderr
     )
+    assert ("Remaining resource: /assignments/unknown" in result.stdout) == assignment_remains
     commands = result.stdout.splitlines()
     role_deletes = [
         i for i, line in enumerate(commands) if line.startswith("role assignment delete")
@@ -714,6 +743,11 @@ site_remove_run
     )
     assert not any(
         "role assignment delete --ids /assignments/other-group" in line for line in commands
+    )
+    assert not any(
+        "role assignment delete --ids /assignments/unlabelled" in line
+        or "role assignment delete --ids /assignments/other-run" in line
+        for line in commands
     )
     assert any("role assignment delete --ids /assignments/run" in line for line in commands)
     assert any("resource delete --ids /peer-old" in line for line in commands)
