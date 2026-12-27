@@ -123,37 +123,6 @@ execution_finished() {
   [[ "$status" == Succeeded || "$status" == Failed || "$status" == Stopped ]]
 }
 
-cloud_stack_permission_visible() {
-  local group_id="$1" response
-  response="$(az rest --method get \
-    --url "https://management.azure.com${group_id}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01" \
-    --output json --only-show-errors)" || return $?
-  python3 -c '
-import fnmatch
-import json
-import sys
-
-try:
-    permissions = json.load(sys.stdin)["value"]
-    action = "microsoft.resources/deploymentstacks/managedenysetting/action"
-    for permission in permissions:
-        actions = permission["actions"]
-        excluded = permission.get("notActions", [])
-        if (not isinstance(actions, list) or not isinstance(excluded, list)
-                or not all(isinstance(item, str) for item in actions + excluded)):
-            raise ValueError()
-        matches = lambda patterns: any(fnmatch.fnmatchcase(action, item.lower()) for item in patterns)
-        if matches(actions) and not matches(excluded):
-            print("deployment stack permission visible")
-            sys.exit(0)
-    print("deployment stack permission not visible")
-    sys.exit(1)
-except (KeyError, TypeError, ValueError):
-    print("ERROR: (InvalidPermissions) Could not read effective deployment permissions.", file=sys.stderr)
-    sys.exit(2)
-' <<<"$response"
-}
-
 # The worker apps and the telemetry collector; each must report a healthy latest revision.
 CLOUD_APPS=(workflow-host exchange-relay notification-service partner-exchange telemetry-collector)
 
@@ -199,7 +168,8 @@ main() {
   cp_deadline 75 || return 1
 
   cp_deployment_tool_preflight || cp_fail "Deployment tool preflight failed."
-  cp_deployment_provider_preflight || cp_fail "Resource provider preflight failed."
+  cp_deployment_provider_preflight "$root/infra/cloud-zone/main.bicep" ||
+    cp_fail "Resource provider preflight failed."
   local version="${1:-}" state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
   local job execution job_status healthy provisioning_log follower wait_status group_id
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
@@ -247,7 +217,7 @@ main() {
     return 1
   }
   cp_wait_progress "Cloud deployment stack permission" "${CP_STALL_SECONDS:-1200}" \
-    cloud_stack_permission_visible "$group_id" || return $?
+    cp_stack_permission_visible "$group_id" || return $?
   CP_TELEMETRY_COLLECTOR_IMAGE="$(telemetry_collector_image)" || return 1
   jq -e 'type == "object" and length > 0 and all(.[]; type == "string" and length > 0)' \
     <<<"$CP_QUEUE_IDS" >/dev/null || {

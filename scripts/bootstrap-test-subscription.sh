@@ -27,7 +27,8 @@
 # group after deployments have been removed. --force also permits other resources
 # in that group to be deleted. Removal never changes GitHub and lists soft-deleted
 # resources and purge commands without purging them.
-# Every mode reports capabilities; the table never requests quota.
+# Every mode reports capabilities; compiled regional resource checks run in --check.
+# The table never requests quota.
 #
 #   bash scripts/bootstrap-test-subscription.sh --subscription <id> --github-federation --repo <owner/repo>
 #   bash scripts/bootstrap-test-subscription.sh --subscription <id> --no-federation
@@ -297,10 +298,19 @@ capability() {
 regional_template_resource_types() {
   python3 - "$ROOT/infra/platform/main.bicep" "$ROOT/infra/cloud-zone/main.bicep" <<'PY'
 import json
+import re
 import subprocess
 import sys
 
 types = set()
+
+def resolve(value, parameters):
+    if isinstance(value, str):
+        match = re.fullmatch(r"\[parameters\('([^']+)'\)\]", value, re.I)
+        if match:
+            return parameters.get(match.group(1).lower(), value)
+    return value
+
 for path in sys.argv[1:]:
     result = subprocess.run(
         ["bicep", "build", "--stdout", path],
@@ -312,24 +322,43 @@ for path in sys.argv[1:]:
         raise SystemExit(1)
     template = json.loads(result.stdout)
 
-    def visit(value):
+    def visit(value, parameters):
         if isinstance(value, dict):
             resource_type = value.get("type")
             if (
                 isinstance(resource_type, str)
                 and isinstance(value.get("apiVersion"), str)
                 and "location" in value
+                and str(resolve(value["location"], parameters)).lower() != "global"
                 and resource_type.startswith("Microsoft.")
                 and resource_type.lower() != "microsoft.resources/deployments"
             ):
                 types.add(resource_type)
+            properties = value.get("properties", {})
+            if (isinstance(resource_type, str)
+                    and resource_type.lower() == "microsoft.resources/deployments"
+                    and isinstance(properties, dict)
+                    and isinstance(properties.get("template"), dict)):
+                nested = properties["template"]
+                nested_parameters = {
+                    key.lower(): resolve(item.get("defaultValue"), parameters)
+                    for key, item in nested.get("parameters", {}).items()
+                    if isinstance(item, dict)
+                }
+                nested_parameters.update({
+                    key.lower(): resolve(item["value"], parameters)
+                    for key, item in properties.get("parameters", {}).items()
+                    if isinstance(item, dict) and "value" in item
+                })
+                visit(nested, nested_parameters)
+                return
             for child in value.values():
-                visit(child)
+                visit(child, parameters)
         elif isinstance(value, list):
             for child in value:
-                visit(child)
+                visit(child, parameters)
 
-    visit(template)
+    visit(template, {})
 
 if not types:
     raise SystemExit(1)
@@ -454,9 +483,10 @@ capabilities() {
       if jq -e --arg type "$resource_type" --arg location "$LOCATION" '
         any(.resourceTypes[]?;
           ((.resourceType // "") | ascii_downcase) == ($type | ascii_downcase) and
-          any(.locations[]?;
+          (.locations | type) == "array" and
+          ((.locations | length) == 0 or any(.locations[];
             (ascii_downcase | gsub("[^a-z0-9]"; "")) ==
-            ($location | ascii_downcase | gsub("[^a-z0-9]"; ""))))
+            ($location | ascii_downcase | gsub("[^a-z0-9]"; "")))))
       ' <<<"$regional" >/dev/null 2>&1; then
         capability "$provider/$resource_type in $LOCATION" offered offered OK
       else

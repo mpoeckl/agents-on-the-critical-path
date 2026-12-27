@@ -433,11 +433,13 @@ elif args[:2] == ["provider", "show"]:
                 save()
             types = type_map.get(provider, [])
             if provider == "Microsoft.ApiManagement" and state.get("apim_region_missing"):
+                locations = ["westeurope"]
+            elif provider == "Microsoft.ContainerRegistry" and state.get("registry_global"):
                 locations = []
             else:
                 locations = ["swedencentral"]
         if provider == "Microsoft.ApiManagement" and state.get("apim_region_missing"):
-            locations = []
+            locations = ["westeurope"]
         emit({"resourceTypes": [
             {"resourceType": resource_type, "locations": locations}
             for resource_type in types
@@ -770,11 +772,16 @@ def test_check_refuses_permission_quota_and_region_gaps(
 
 def test_check_reports_api_management_region_gap(environment: dict[str, str]) -> None:
     assert _run(environment, "--no-federation").returncode == 0
-    _update_state(environment, apim_region_missing=True)
+    _update_state(environment, apim_region_missing=True, registry_global=True)
     result = _run(environment, "--check", "--no-federation")
     assert result.returncode == 1, _output(result)
     assert "Microsoft.ApiManagement/service in swedencentral" in _output(result)
     assert "unavailable" in _output(result)
+    assert "Microsoft.Network/privateDnsZones in swedencentral" not in _output(result)
+    registry = (
+        "| Microsoft.ContainerRegistry/registries in swedencentral | offered | offered | OK |"
+    )
+    assert registry in _output(result)
 
 
 def test_check_refuses_missing_tool(environment: dict[str, str], tmp_path: Path) -> None:

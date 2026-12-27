@@ -623,6 +623,9 @@ import sys
 if sys.argv[1:] == ["--version"]:
     print("Bicep CLI version 0.40.2")
     raise SystemExit(0)
+if sys.argv[1:3] == ["build", "--stdout"]:
+    print(json.dumps({"resources": [{"type": "Microsoft.KeyVault/vaults", "apiVersion": "1"}]}))
+    raise SystemExit(0)
 
 output = os.environ.get("CP_BICEP_OUTPUT")
 if output is None:
@@ -680,9 +683,14 @@ done
 case "$1 $2 $3" in
   "version --output json") printf '%s\\n' '{"azure-cli":"2.70.0"}' ;;
   "stack group --help") printf '%s\\n' 'Azure deployment stack commands' ;;
+  "rest --method post")
+    if [ -n "${AZ_NAME_AVAILABILITY:-}" ]; then printf '%s\\n' "$AZ_NAME_AVAILABILITY"
+    else printf '%s\\n' '{"nameAvailable":true,"isSubdomainAvailable":true}'; fi
+    ;;
   "provider list"*)
     python3 - <<'PY'
 import json
+import os
 import re
 from pathlib import Path
 
@@ -690,7 +698,12 @@ text = Path("scripts/bootstrap-test-subscription.sh").read_text(encoding="utf-8"
 loop = re.search(r"for ns in (.*?); do", text, re.S)
 assert loop is not None
 names = re.findall(r"Microsoft\\.[A-Za-z]+", loop.group(1))
-print(json.dumps([{"namespace": name, "registrationState": "Registered"} for name in names]))
+print(json.dumps([
+    {"namespace": name, "registrationState": (
+        "NotRegistered" if name == os.environ.get("AZ_UNREGISTERED_PROVIDER") else "Registered"
+    )}
+    for name in names
+]))
 PY
     ;;
   "provider show "*)
@@ -698,14 +711,15 @@ PY
     else printf '{}\\n'; fi
     ;;
   "keyvault show-deleted "*)
+    if [ "${AZ_VAULT_DELETED:-}" = 1 ]; then printf '{}\\n'; exit 0; fi
     echo "ERROR: (ResourceNotFound) Key Vault was not found." >&2
     exit 1
     ;;
-  "cognitiveservices account show-deleted "*)
+  "cognitiveservices account show-deleted")
     echo "ERROR: (ResourceNotFound) Azure AI account was not found." >&2
     exit 1
     ;;
-  "apim deletedservice show "*)
+  "apim deletedservice show")
     echo "ERROR: (ResourceNotFound) API Management service was not found." >&2
     exit 1
     ;;
@@ -815,7 +829,7 @@ PY
       printf '%s\\n' "$AZ_DEPLOYMENT_WHATIF"
     else
       cat <<'JSON'
-{"changes":[{"resourceId":"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.KeyVault/vaults/kv-cp-12345678"}]}
+{"changes":[{"changeType":"Create","resourceId":"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.KeyVault/vaults/kv-cp-12345678"}]}
 JSON
     fi
     ;;
@@ -946,6 +960,140 @@ def avm_registry_unavailable(stderr: str) -> bool:
         and bool(errors)
         and all(re.search(r": Error (?:BCP192|BCP062|BCP104):", line) for line in errors)
     )
+
+
+def test_platform_preflight_ignores_child_resource_names(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_DEPLOYMENT_WHATIF"] = json.dumps(
+        {
+            "changes": [
+                {
+                    "changeType": "Create",
+                    "resourceId": (
+                        "/subscriptions/test/resourceGroups/rg-test/providers/"
+                        "Microsoft.KeyVault/vaults/vault/secrets/child"
+                    ),
+                },
+                {
+                    "changeType": "NoChange",
+                    "resourceId": (
+                        "/subscriptions/test/resourceGroups/rg-test/providers/"
+                        "Microsoft.KeyVault/vaults/existing"
+                    ),
+                },
+            ]
+        }
+    )
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not any(call[:2] == ["keyvault", "show-deleted"] for call in read_az_calls(log))
+
+
+def test_platform_preflight_detects_lowercase_soft_deleted_vault(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_VAULT_DELETED"] = "1"
+    env["AZ_DEPLOYMENT_WHATIF"] = json.dumps(
+        {
+            "changes": [
+                {
+                    "changeType": "Create",
+                    "resourceId": (
+                        "/subscriptions/test/resourcegroups/rg-test/providers/"
+                        "microsoft.keyvault/vaults/deleted-vault"
+                    ),
+                }
+            ]
+        }
+    )
+    result = run_azure("platform-up", env)
+    assert result.returncode == 1
+    assert "deleted-vault is soft-deleted" in result.stdout
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log))
+
+
+def test_platform_preflight_refuses_taken_registry(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_NAME_AVAILABILITY"] = '{"nameAvailable":false,"reason":"AlreadyExists"}'
+    env["AZ_DEPLOYMENT_WHATIF"] = json.dumps(
+        {
+            "changes": [
+                {
+                    "changeType": "Create",
+                    "resourceId": (
+                        "/subscriptions/test/resourceGroups/rg-test/providers/"
+                        "Microsoft.ContainerRegistry/registries/takenregistry"
+                    ),
+                }
+            ]
+        }
+    )
+    result = run_azure("platform-up", env)
+    assert result.returncode == 1
+    assert "takenregistry is unavailable: AlreadyExists" in result.stdout
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log))
+
+
+@pytest.mark.parametrize(
+    ("resource_type", "action", "field"),
+    [
+        ("Microsoft.KeyVault/vaults", "Microsoft.KeyVault/checkNameAvailability", "name"),
+        (
+            "Microsoft.ContainerRegistry/registries",
+            "Microsoft.ContainerRegistry/checkNameAvailability",
+            "name",
+        ),
+        ("Microsoft.Storage/storageAccounts", "Microsoft.Storage/checkNameAvailability", "name"),
+        (
+            "Microsoft.ApiManagement/service",
+            "Microsoft.ApiManagement/checkNameAvailability",
+            "name",
+        ),
+        (
+            "Microsoft.CognitiveServices/accounts",
+            "Microsoft.CognitiveServices/checkDomainAvailability",
+            "subdomainName",
+        ),
+    ],
+)
+def test_platform_preflight_checks_global_name_availability(
+    fake_az: tuple[dict[str, str], Path], resource_type: str, action: str, field: str
+) -> None:
+    env, log = fake_az
+    env["AZ_DEPLOYMENT_WHATIF"] = json.dumps(
+        {
+            "changes": [
+                {
+                    "changeType": "Create",
+                    "resourceId": (
+                        f"/subscriptions/test/resourceGroups/rg-test/providers/{resource_type}/example"
+                    ),
+                }
+            ]
+        }
+    )
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    call = next(call for call in read_az_calls(log) if call[:3] == ["rest", "--method", "post"])
+    assert action in call[call.index("--url") + 1]
+    assert json.loads(call[call.index("--body") + 1])[field] == "example"
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected"), [("Microsoft.KeyVault", 1), ("Microsoft.AzureStackHCI", 0)]
+)
+def test_platform_preflight_checks_only_template_providers(
+    fake_az: tuple[dict[str, str], Path], provider: str, expected: int
+) -> None:
+    env, _ = fake_az
+    env["AZ_UNREGISTERED_PROVIDER"] = provider
+    result = run_azure("platform-up", env)
+    assert result.returncode == expected, result.stdout + result.stderr
 
 
 def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(

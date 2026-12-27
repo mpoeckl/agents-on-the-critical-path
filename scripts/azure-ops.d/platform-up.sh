@@ -86,52 +86,6 @@ deployer_is_owner() {
   [ -n "$owner_assignment" ] && [ "$owner_assignment" != "None" ]
 }
 
-stack_permission_visible() {
-  local group_id="$1" response error_file status
-  error_file="$(mktemp)" || return 2
-  if response="$(az rest --method get \
-    --url "https://management.azure.com${group_id}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01" \
-    --output json --only-show-errors 2>"$error_file")"; then
-    rm -f "$error_file"
-  else
-    status=$?
-    if [ -s "$error_file" ]; then
-      cat "$error_file" >&2
-    else
-      echo "ERROR: (PermissionsReadFailed) Could not read effective deployment permissions." >&2
-    fi
-    rm -f "$error_file"
-    return "$status"
-  fi
-  python3 -c '
-import fnmatch
-import json
-import sys
-
-try:
-    permissions = json.load(sys.stdin)["value"]
-    if not isinstance(permissions, list):
-        raise ValueError()
-    action = "microsoft.resources/deploymentstacks/managedenysetting/action"
-    allowed = False
-    count = 0
-    for permission in permissions:
-        actions, excluded = permission["actions"], permission.get("notActions", [])
-        if not isinstance(actions, list) or not isinstance(excluded, list):
-            raise ValueError()
-        if not all(isinstance(item, str) for item in actions + excluded):
-            raise ValueError()
-        count += len(actions)
-        matches = lambda patterns: any(fnmatch.fnmatchcase(action, item.lower()) for item in patterns)
-        allowed |= matches(actions) and not matches(excluded)
-    print(f"permissions:{count}")
-    sys.exit(0 if allowed else 1)
-except (KeyError, TypeError, ValueError):
-    print("ERROR: (InvalidPermissions) Could not read effective deployment permissions.", file=sys.stderr)
-    sys.exit(2)
-' <<<"$response"
-}
-
 update_stack() {
   local parameters_file="$1" generation="$2" remaining status
   remaining="$(cp_remaining)"
@@ -292,7 +246,8 @@ main() {
   cp_init
   cp_deadline 75
   cp_deployment_tool_preflight || cp_fail "Deployment tool preflight failed."
-  cp_deployment_provider_preflight || cp_fail "Resource provider preflight failed."
+  cp_deployment_provider_preflight "$root/infra/platform/main.bicep" ||
+    cp_fail "Resource provider preflight failed."
   local started="$SECONDS" group_id principal_id principal_type principal_info stacks dependent
   local generation outputs output_names rows stack_status=0 parameters_file
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" ||
@@ -329,7 +284,7 @@ main() {
     ensure_role "$principal_id" "$principal_type" "$group_id" "Monitoring Data Reader"
   fi
   cp_wait_progress "Deployment stack permission" "${CP_STALL_SECONDS:-1200}" \
-    stack_permission_visible "$group_id" || return $?
+    cp_stack_permission_visible "$group_id" || return $?
 
   restore_build_disk "$parameters_file"
   update_stack "$parameters_file" "$generation" >/dev/null || stack_status=$?

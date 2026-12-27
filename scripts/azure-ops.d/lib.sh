@@ -196,20 +196,33 @@ cp_deployment_tool_preflight() {
 }
 
 cp_deployment_provider_preflight() {
-  local root providers namespace state missing="" inventory
-  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-  providers="$(python3 - "$root/scripts/bootstrap-test-subscription.sh" <<'PY'
-import re
+  local template="$1" providers namespace state missing="" inventory
+  providers="$(python3 - "${CP_BICEP_BIN:-bicep}" "$template" <<'PY'
+import json
+import subprocess
 import sys
 
-text = open(sys.argv[1], encoding="utf-8").read()
-match = re.search(r"for ns in (.*?); do", text, re.S)
-if match is None:
+result = subprocess.run([sys.argv[1], "build", "--stdout", sys.argv[2]], capture_output=True, check=True)
+template = json.loads(result.stdout)
+names = set()
+
+def visit(value):
+    if isinstance(value, dict):
+        resource_type = value.get("type")
+        if isinstance(resource_type, str) and isinstance(value.get("apiVersion"), str):
+            namespace = resource_type.split("/", 1)[0]
+            if namespace.lower().startswith("microsoft.") and namespace.lower() != "microsoft.resources":
+                names.add(namespace)
+        for item in value.values():
+            visit(item)
+    elif isinstance(value, list):
+        for item in value:
+            visit(item)
+
+visit(template)
+if not names:
     raise SystemExit(1)
-names = re.findall(r"Microsoft\.[A-Za-z]+", match.group(1))
-if not names or len(names) != len(set(names)):
-    raise SystemExit(1)
-print("\n".join(names))
+print("\n".join(sorted(names, key=str.lower)))
 PY
 )" || {
     echo "Could not read the required resource providers." >&2
@@ -237,9 +250,92 @@ PY
   fi
 }
 
+cp_stack_permission_visible() {
+  local group_id="$1" response error_file status
+  error_file="$(mktemp)" || return 2
+  if response="$(az rest --method get \
+    --url "https://management.azure.com${group_id}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01" \
+    --output json --only-show-errors 2>"$error_file")"; then
+    rm -f "$error_file"
+  else
+    status=$?
+    if [ -s "$error_file" ]; then
+      cat "$error_file" >&2
+    else
+      echo "ERROR: (PermissionsReadFailed) Could not read effective deployment permissions." >&2
+    fi
+    rm -f "$error_file"
+    return "$status"
+  fi
+  python3 -c '
+import fnmatch
+import json
+import sys
+
+try:
+    permissions = json.load(sys.stdin)["value"]
+    if not isinstance(permissions, list):
+        raise ValueError()
+    action = "microsoft.resources/deploymentstacks/managedenysetting/action"
+    allowed = False
+    count = 0
+    for permission in permissions:
+        actions, excluded = permission["actions"], permission.get("notActions", [])
+        if not isinstance(actions, list) or not isinstance(excluded, list):
+            raise ValueError()
+        if not all(isinstance(item, str) for item in actions + excluded):
+            raise ValueError()
+        count += len(actions)
+        matches = lambda patterns: any(fnmatch.fnmatchcase(action, item.lower()) for item in patterns)
+        allowed |= matches(actions) and not matches(excluded)
+    print(f"permissions:{count}")
+    sys.exit(0 if allowed else 1)
+except (KeyError, TypeError, ValueError):
+    print("ERROR: (InvalidPermissions) Could not read effective deployment permissions.", file=sys.stderr)
+    sys.exit(2)
+' <<<"$response"
+}
+
+cp_deployment_name_available() {
+  local subscription="$1" type="$2" name="$3" namespace api action body response field
+  case "${type,,}" in
+    microsoft.keyvault/vaults) type=Microsoft.KeyVault/vaults; namespace=Microsoft.KeyVault; api=2024-11-01 ;;
+    microsoft.containerregistry/registries) type=Microsoft.ContainerRegistry/registries; namespace=Microsoft.ContainerRegistry; api=2023-07-01 ;;
+    microsoft.storage/storageaccounts) type=Microsoft.Storage/storageAccounts; namespace=Microsoft.Storage; api=2023-05-01 ;;
+    microsoft.apimanagement/service) type=Microsoft.ApiManagement/service; namespace=Microsoft.ApiManagement; api=2024-05-01 ;;
+    microsoft.cognitiveservices/accounts) type=Microsoft.CognitiveServices/accounts; namespace=Microsoft.CognitiveServices; api=2024-10-01 ;;
+    *) return 1 ;;
+  esac
+  action=checkNameAvailability
+  field=nameAvailable
+  if [ "$namespace" = Microsoft.CognitiveServices ]; then
+    action=checkDomainAvailability
+    field=isSubdomainAvailable
+    body="$(jq -cn --arg name "$name" --arg type "$type" '{subdomainName:$name,type:$type}')"
+  else
+    body="$(jq -cn --arg name "$name" --arg type "$type" '{name:$name,type:$type}')"
+  fi
+  response="$(az rest --method post \
+    --url "https://management.azure.com/subscriptions/$subscription/providers/$namespace/$action?api-version=$api" \
+    --body "$body" --output json --only-show-errors 2>&1)" || {
+    printf 'Could not check availability of %s: %s\n' "$name" "$(cp_wait_error_message "$response")" >&2
+    return 1
+  }
+  if jq -e --arg field "$field" '.[$field] == true' <<<"$response" >/dev/null; then
+    return 0
+  fi
+  if jq -e --arg field "$field" '.[$field] == false' <<<"$response" >/dev/null; then
+    printf 'Computed name %s is unavailable: %s\n' "$name" \
+      "$(jq -r '[.reason, .message] | map(select(type == "string" and length > 0)) | join(": ")' <<<"$response" | cp_mask_text)" >&2
+  else
+    printf 'Could not read availability of %s.\n' "$name" >&2
+  fi
+  return 1
+}
+
 cp_deployment_soft_delete_preflight() {
   local resource_group="$1" template="$2" parameters="$3" location="$4"
-  local changes name type result
+  local changes name type result candidates subscription check_deleted
   changes="$(az deployment group what-if --resource-group "$resource_group" \
     --name cp-read-only-preflight --template-file "$template" \
     --parameters "@$parameters" --result-format ResourceIdOnly \
@@ -252,8 +348,19 @@ cp_deployment_soft_delete_preflight() {
     echo "Could not read computed resource names from the deployment preflight." >&2
     return 1
   }
-  while IFS=$'\t' read -r type name; do
+  candidates="$(jq -r '
+    [.changes[] | select(.changeType == "Create")
+    | (.resourceId // "") as $id
+    | select($id | test("^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.(KeyVault/vaults|CognitiveServices/accounts|ApiManagement/service|ContainerRegistry/registries|Storage/storageAccounts)/[^/]+$"; "i"))
+    | ($id | capture("^/subscriptions/(?<subscription>[^/]+)/resourceGroups/[^/]+/providers/(?<type>Microsoft\\.[^/]+/[^/]+)/(?<name>[^/]+)$"; "i"))
+    | [.subscription, .type, .name] | @tsv] | .[]
+  ' <<<"$changes")" || {
+    echo "Could not read computed resource names from the deployment preflight." >&2
+    return 1
+  }
+  while IFS=$'\t' read -r subscription type name; do
     [ -n "$name" ] || continue
+    check_deleted=true
     case "${type,,}" in
       microsoft.keyvault/vaults)
         result="$(az keyvault show-deleted --name "$name" --location "$location" \
@@ -276,20 +383,15 @@ cp_deployment_soft_delete_preflight() {
           return 1
         }
         ;;
-      *) continue ;;
+      *) check_deleted=false ;;
     esac
-    cp_is_not_found "$result" || {
-      printf 'Could not check soft-deleted name %s (code %s).\n' "$name" \
-        "$(cp_az_error_code "$result")" >&2
+    if [ "$check_deleted" = true ] && ! cp_is_not_found "$result"; then
+      printf 'Could not check soft-deleted name %s: %s\n' "$name" \
+        "$(cp_wait_error_message "$result")" >&2
       return 1
-    }
-  done < <(jq -r '
-    .changes[]?
-    | (.resourceId // "") as $id
-    | select($id | test("/providers/Microsoft\\.(KeyVault/vaults|CognitiveServices/accounts|ApiManagement/service)/"; "i"))
-    | [($id | capture("/providers/(?<type>Microsoft\\.[^/]+/[^/]+)/").type),
-       ($id | split("/")[-1])] | @tsv
-  ' <<<"$changes")
+    fi
+    cp_deployment_name_available "$subscription" "$type" "$name" || return 1
+  done <<<"$candidates"
 }
 
 cp_init() {

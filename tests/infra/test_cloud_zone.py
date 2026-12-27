@@ -571,12 +571,15 @@ PY
   "rest --method get")
     printf '%s\\n' '{"value":[{"actions":["*"],"notActions":[]}]}'
     ;;
+  "rest --method post")
+    printf '%s\\n' '{"nameAvailable":true,"isSubdomainAvailable":true}'
+    ;;
   "deployment group what-if")
     if [ -n "${AZ_DEPLOYMENT_WHATIF:-}" ]; then
       printf '%s\\n' "$AZ_DEPLOYMENT_WHATIF"
     else
       cat <<'JSON'
-{"changes":[{"resourceId":"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.CognitiveServices/accounts/oai-cp-test"},{"resourceId":"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.ApiManagement/service/apim-cp-test"}]}
+{"changes":[{"changeType":"Create","resourceId":"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.CognitiveServices/accounts/oai-cp-test"},{"changeType":"Create","resourceId":"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.ApiManagement/service/apim-cp-test"}]}
 JSON
     fi
     ;;
@@ -836,6 +839,11 @@ import sys
 
 if sys.argv[1:] == ["--version"]:
     print("Bicep CLI version 0.30.0")
+    raise SystemExit(0)
+if sys.argv[1:3] == ["build", "--stdout"]:
+    print(json.dumps({"resources": [
+        {"type": "Microsoft.CognitiveServices/accounts", "apiVersion": "1"}
+    ]}))
     raise SystemExit(0)
 if sys.argv[1:] != ["build-params", "infra/cloud-zone/test.bicepparam", "--stdout"]:
     raise SystemExit(2)
