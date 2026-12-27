@@ -1153,14 +1153,19 @@ def test_repository_read_failure_explains_how_to_retry(
         assert not _calls(environment, "gh")
 
 
-def test_missing_service_principal_explains_likely_causes(environment: dict[str, str]) -> None:
+def test_setup_succeeds_when_tier_b_service_principals_cannot_be_read(
+    environment: dict[str, str],
+) -> None:
     _update_state(environment, service_principal_missing=True)
     result = _run(environment)
-    assert result.returncode != 0
-    assert "Provider registration" in _output(result)
-    assert "few minutes" in _output(result)
-    assert "directory read access" in _output(result)
-    assert "external guest" in _output(result)
+    assert result.returncode == 0, _output(result)
+    assert "Tier B tag cpAzureLocalProviderObjectId | missing" in result.stdout
+    assert "Tier B tag cpKubernetesRuntimeObjectId | missing" in result.stdout
+    assert "directory read access" not in _output(result)
+    updates = [call for call in _calls(environment, "az") if call[:2] == ["group", "update"]]
+    assert len(updates) == 1
+    assert not any("cpAzureLocalProviderObjectId=" in arg for arg in updates[0])
+    assert not any("cpKubernetesRuntimeObjectId=" in arg for arg in updates[0])
 
 
 @pytest.mark.parametrize(

@@ -3,14 +3,16 @@
 # Azure Cloud Shell (Bash), or a Linux or WSL shell.
 #
 # Prerequisites: subscription Owner, or Contributor together with User Access
-# Administrator or Role Based Access Control Administrator; directory read access
-# to service principals; az, bicep, python3, openssl, timeout and jq. Federation
+# Administrator or Role Based Access Control Administrator; az, bicep, python3,
+# openssl, timeout and jq. Tier B setup requires directory read access to its
+# service principals. Federation
 # setup also needs curl and the GitHub CLI signed in with repository administration
 # rights, or use --skip-github.
 #
 # Setup registers the deployment providers, creates the resource group with project,
-# purpose and Azure Local and Kubernetes runtime service principal object ID tags,
-# and optionally creates a user-assigned managed identity. It trusts two GitHub Actions
+# purpose tags and adds Azure Local and Kubernetes runtime service principal object ID
+# tags when they can be read. Missing Tier B tags do not block Tier A setup. It
+# optionally creates a user-assigned managed identity. It trusts two GitHub Actions
 # federated credentials for main only: one subject uses names, the other immutable
 # owner and repository IDs, because GitHub can issue either form. It assigns
 # Contributor and Role Based Access Control Administrator on the group, with a
@@ -245,16 +247,10 @@ role_condition() {
 }
 
 object_id() {
-  local app_id="$1" id attempt
-  for attempt in 1 2 3 4 5 6; do
-    id=$(az ad sp list --filter "appId eq '$app_id'" --query '[0].id' -o tsv 2>/dev/null || true)
-    if [[ "$id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
-      printf '%s\n' "$id"; return 0
-    fi
-    [ "$attempt" -eq 6 ] || sleep "${BOOTSTRAP_RETRY_SECONDS:-20}"
-  done
-  echo "Service principal $app_id was not found or cannot be read. Provider registration may not have created it yet; run the script again in a few minutes. The signed-in account may lack directory read access to service principals; external guest accounts often cannot read them, so use an account with directory read access." >&2
-  return 1
+  local app_id="$1" id
+  id=$(az ad sp list --filter "appId eq '$app_id'" --query '[0].id' -o tsv 2>/dev/null) || return 1
+  [[ "$id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || return 1
+  printf '%s\n' "$id"
 }
 
 credential_correct() {
@@ -658,17 +654,34 @@ setup() {
       group=$(az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json) ;;
     *) echo "Could not determine whether the resource group exists." >&2; return 1 ;;
   esac
-  local_id=$(object_id "$AZURE_LOCAL_APP_ID")
-  runtime_id=$(object_id "$KUBERNETES_RUNTIME_APP_ID")
+  local_id="$(object_id "$AZURE_LOCAL_APP_ID" 2>/dev/null)" || local_id=""
+  runtime_id="$(object_id "$KUBERNETES_RUNTIME_APP_ID" 2>/dev/null)" || runtime_id=""
+  args=(--set "tags.project=agents-on-the-critical-path" "tags.purpose=test")
+  [ -z "$local_id" ] || args+=("tags.cpAzureLocalProviderObjectId=$local_id")
+  [ -z "$runtime_id" ] || args+=("tags.cpKubernetesRuntimeObjectId=$runtime_id")
   if ! jq -e --arg local "$local_id" --arg runtime "$runtime_id" '
     .tags.project == "agents-on-the-critical-path" and .tags.purpose == "test" and
-    ((.tags.cpAzureLocalProviderObjectId // "" | ascii_downcase) == ($local | ascii_downcase)) and
-    ((.tags.cpKubernetesRuntimeObjectId // "" | ascii_downcase) == ($runtime | ascii_downcase))
+    ($local == "" or
+      ((.tags.cpAzureLocalProviderObjectId // "" | ascii_downcase) == ($local | ascii_downcase))) and
+    ($runtime == "" or
+      ((.tags.cpKubernetesRuntimeObjectId // "" | ascii_downcase) == ($runtime | ascii_downcase)))
   ' <<<"$group" >/dev/null; then
     az group update --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" \
-      --set "tags.project=agents-on-the-critical-path" "tags.purpose=test" \
-      "tags.cpAzureLocalProviderObjectId=$local_id" "tags.cpKubernetesRuntimeObjectId=$runtime_id" --output none
+      "${args[@]}" --output none
   fi
+  for data in "cpAzureLocalProviderObjectId:$local_id" "cpKubernetesRuntimeObjectId:$runtime_id"; do
+    name=${data%%:*}; value=${data#*:}
+    if [ -n "$value" ]; then
+      printf '| Tier B tag %s | present |\n' "$name"
+    elif jq -e --arg name "$name" '
+      (.tags[$name] // "") | type == "string" and
+      test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    ' <<<"$group" >/dev/null; then
+      printf '| Tier B tag %s | present, not verified |\n' "$name"
+    else
+      printf '| Tier B tag %s | missing (Tier B unavailable) |\n' "$name"
+    fi
+  done
   if [ "$NO_FEDERATION" -eq 1 ]; then
     echo "Federation and deployment identity setup skipped."
     GAPS=0

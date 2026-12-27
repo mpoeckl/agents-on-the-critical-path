@@ -653,7 +653,7 @@ def test_flux_formatter_masks_match_site_node_flux() -> None:
     [
         ("tier-b-up R1a2b3c", {}, "Invalid run ID"),
         ("tier-b-up r1a2b3c badregion", {}, "not supported by LocalBox"),
-        ("tier-b-up r1a2b3c", {"tags": {}}, "bootstrap-test-subscription.sh"),
+        ("tier-b-up r1a2b3c", {"tags": {}}, "./deploy.sh prepare"),
         (
             "tier-b-up r1a2b3c",
             {"platform_state": "Failed"},
