@@ -5,10 +5,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -207,12 +209,78 @@ def test_partner_gateway_waits_before_functional_checks(
     assert "network application-gateway show-backend-health" in log.read_text()
 
 
+def test_partner_gateway_probe_matches_openapi_operation(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    requests = [
+        json.loads(line) for line in Path(env["CURL_ARGUMENT_CAPTURE"]).read_text().splitlines()
+    ]
+    probe = next(args for args in requests if any(arg.endswith("/readiness.body") for arg in args))
+    method = (
+        probe[probe.index("--request") + 1].lower()
+        if "--request" in probe
+        else "post"
+        if "--data-binary" in probe
+        else "get"
+    )
+    path = urlsplit(probe[-1]).path
+    contract = yaml.safe_load(
+        (ROOT / "contracts/api/partner-api.openapi.yaml").read_text(encoding="utf-8")
+    )
+    template = "/partner/v1/messages/{messageId}"
+    operation = contract["paths"][template][method]
+    message_id = path.removeprefix("/partner/v1/messages/")
+    assert path == template.replace("{messageId}", message_id)
+    assert re.fullmatch(operation["parameters"][0]["schema"]["pattern"], message_id)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/partner/v1/messages"),
+        ("GET", "/partner/v1/missing"),
+        ("DELETE", "/partner/v1/messages/msg-01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+    ],
+)
+def test_fake_readiness_rejects_undefined_operation(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path, method: str, path: str
+) -> None:
+    env, _ = fake_az
+    result = subprocess.run(
+        [
+            str(tmp_path / "curl"),
+            "--cert",
+            "test.crt",
+            "--request",
+            method,
+            "--output",
+            str(tmp_path / "body"),
+            f"https://gateway.example{path}",
+        ],
+        capture_output=True,
+        check=True,
+        text=True,
+        env=env,
+        cwd=ROOT,
+    )
+    assert result.stdout.strip() == "404"
+
+
 @pytest.mark.parametrize(
     ("variables", "expected", "message"),
     [
         ({"AZ_BACKEND_UNHEALTHY_COUNT": "9999"}, 4, "backend: stalled"),
         ({"AZ_BACKEND_READ_FAIL": "1"}, 1, "Backend health read refused"),
         ({"CURL_READINESS_STATUS": "403"}, 1, "Partner gateway returned HTTP 403"),
+        (
+            {"CURL_READINESS_STATUS": "404", "CURL_READINESS_404_BODY": "private body"},
+            1,
+            "Partner gateway returned HTTP 404; response body: <redacted>",
+        ),
     ],
 )
 def test_partner_gateway_stops_before_checks_when_not_ready(
@@ -230,6 +298,7 @@ def test_partner_gateway_stops_before_checks_when_not_ready(
     result = _run_up(env, "123abcd-1")
     assert result.returncode == expected, result.stdout + result.stderr
     assert message in result.stdout + result.stderr
+    assert "private body" not in result.stdout + result.stderr
     assert "partner call\t" not in result.stdout
 
 

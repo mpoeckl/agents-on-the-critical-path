@@ -243,7 +243,8 @@ cp_partner_gateway_probe() {
   code="$(curl --silent --connect-timeout 5 --max-time 15 \
     --cacert "$work/gateway.crt" --cert "$work/client-0.crt" --key "$work/client-0.key" \
     --output "$work/readiness.body" --write-out '%{http_code}' \
-    "https://$gateway/partner/v1/messages" 2>"$work/readiness.error")" || status=$?
+    "https://$gateway/partner/v1/messages/msg-01ARZ3NDEKTSV4RRFFQ69G5FAV" \
+    2>"$work/readiness.error")" || status=$?
   if [ "$status" -ne 0 ]; then
     case "$status" in
       5|6|7|28|52|55|56) code=000 ;;
@@ -261,7 +262,8 @@ cp_partner_gateway_probe() {
   fi
   case "$code" in
     000|401|429|5??) return 1 ;;
-    *) printf 'ERROR: (UnexpectedGatewayResponse) Partner gateway returned HTTP %s.\n' "$code" >&2
+    *) printf 'ERROR: (UnexpectedGatewayResponse) Partner gateway returned HTTP %s; response body: <redacted> (%s).\n' \
+         "$code" "$(cp_partner_responder "$work/readiness.body")" >&2
        return 2 ;;
   esac
 }

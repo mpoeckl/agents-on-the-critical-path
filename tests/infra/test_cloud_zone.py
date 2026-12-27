@@ -913,8 +913,12 @@ print(json.dumps({"parametersJson": json.dumps(parameters), "templateSpecId": No
 import base64
 import json
 import os
+import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
+
+import yaml
 
 args = sys.argv[1:]
 with open(os.environ["CURL_ARGUMENT_CAPTURE"], "a", encoding="utf-8") as capture:
@@ -970,17 +974,42 @@ if authorization:
     unknown_client = claims.get("azp") == "00000000-0000-4000-8000-000000000000"
 
 screening_response = False
-if has_certificate and not authorization and url.endswith("/partner/v1/messages"):
+if has_certificate and not authorization:
     if os.environ.get("CURL_READINESS_NOTICE"):
         print("curl notice", file=sys.stderr)
     counter_path = Path(os.environ["CURL_READINESS_COUNT"])
     count = int(counter_path.read_text()) if counter_path.exists() else 0
     counter_path.write_text(str(count + 1))
-    status = 502 if count < int(os.environ.get("CURL_READINESS_502_COUNT", "0")) else 401
-    status = int(os.environ.get("CURL_READINESS_STATUS", status))
+    with open(os.environ["CURL_PARTNER_CONTRACT"], encoding="utf-8") as contract_file:
+        paths = yaml.safe_load(contract_file)["paths"]
+    method = (
+        args[args.index("--request") + 1].lower() if "--request" in args
+        else args[args.index("-X") + 1].lower() if "-X" in args
+        else "head" if "--head" in args or "-I" in args
+        else "post" if "--data-binary" in args else "get"
+    )
+    path = urlsplit(url).path
+    matched = any(
+        re.fullmatch(
+            "".join(
+                "[^/]+" if part.startswith("{") and part.endswith("}") else re.escape(part)
+                for part in re.split(r"(\\{[^{}]+\\})", template)
+            ),
+            path,
+        ) and method in operations
+        for template, operations in paths.items()
+    )
+    status = 404 if not matched else (
+        502 if count < int(os.environ.get("CURL_READINESS_502_COUNT", "0")) else 401
+    )
+    if matched:
+        status = int(os.environ.get("CURL_READINESS_STATUS", status))
     if output and status == 401:
         with open(output, "w", encoding="utf-8") as response:
             json.dump({"statusCode": 401}, response)
+    if output and status == 404:
+        with open(output, "w", encoding="utf-8") as response:
+            response.write(os.environ.get("CURL_READINESS_404_BODY", "not found"))
 elif "://cp-partner-exchange." in url:
     status = 200 if fail == "direct partner-exchange" else 7
 elif "azure-api.net" in url:
@@ -1048,7 +1077,7 @@ if screening_response:
     pass
 elif output == "/dev/null":
     pass
-elif output and status in (202, 401):
+elif output and status in (202, 401, 404):
     pass
 elif output:
     open(output, "w", encoding="utf-8").close()
@@ -1083,6 +1112,7 @@ print(status)
             '"tags":{"run":"r123abc"}}]'
         ),
         "CURL_PARTNER_REQUEST_CAPTURE": str(tmp_path / "curl-partner-requests"),
+        "CURL_PARTNER_CONTRACT": str(ROOT / "contracts/api/partner-api.openapi.yaml"),
         "CURL_READINESS_COUNT": str(tmp_path / "curl-readiness-count"),
         "CURL_HEADER_MODE_CAPTURE": str(tmp_path / "curl-header-modes"),
         "AZURE_RESOURCE_GROUP": "rg-test",
