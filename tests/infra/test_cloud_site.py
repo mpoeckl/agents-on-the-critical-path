@@ -792,6 +792,15 @@ case "$1 $2 $3" in
     else echo test-tenant; fi
     ;;
   "stack group list") printf '%s\\n' "${AZ_SITE_STACKS:-[]}" ;;
+  "deployment operation group")
+    polls="$(cat "$AZ_LOG.polls" 2>/dev/null || echo 0)"
+    if [ "$polls" -le "${AZ_SITE_PENDING_POLLS:-0}" ] &&
+      [ "${AZ_SITE_PENDING_POLLS:-0}" -gt 0 ]; then
+      printf '[{"properties":{"provisioningState":"Running","timestamp":"%s"}}]\\n' "$polls"
+    else
+      echo '[]'
+    fi
+    ;;
   "stack group show")
     if [ "$name" = "${AZ_ABSENT_PERSISTENT_STACK:-}" ]; then
       echo 'ERROR: (ResourceNotFound) stack not found' >&2
