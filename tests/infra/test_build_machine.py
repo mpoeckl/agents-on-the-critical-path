@@ -172,12 +172,31 @@ elif args[:3] == ["vm", "run-command", "create"]:
     if os.environ.get("MIRROR_REQUIRE_PADDING") and not params[2][1].endswith("="):
         sys.exit(1)
     entries = json.loads(base64.b64decode(params[2][1], validate=True))
-    statuses = [os.environ.get("MIRROR_FIRST", "absent")] + ["present"] * (len(entries) - 1)
+    first = os.environ.get("MIRROR_FIRST", "absent")
+    if (os.environ.get("MIRROR_THROTTLE_ONCE")
+            and not os.path.exists(os.environ["MIRROR_THROTTLED"])):
+        first = "throttled"
+        open(os.environ["MIRROR_THROTTLED"], "w").close()
+    elif os.path.exists(os.environ["MIRROR_IMPORTED"]):
+        first = "present"
+    statuses = [first] + ["present"] * (len(entries) - 1)
     with open(os.environ["MIRROR_RESULT"], "w") as result:
         result.write("MIRROR_RESULT=" + json.dumps(statuses))
-elif args[:2] == ["acr", "import"] and os.environ.get("MIRROR_IMPORT_FAIL"):
-    print(os.environ.get("MIRROR_IMPORT_ERROR", ""), file=sys.stderr)
-    sys.exit(1)
+elif args[:2] == ["acr", "import"]:
+    if "--no-wait" not in args:
+        sys.exit(1)
+    if (os.environ.get("MIRROR_IMPORT_RETRY_ONCE")
+            and not os.path.exists(os.environ["MIRROR_IMPORT_RETRIED"])):
+        open(os.environ["MIRROR_IMPORT_RETRIED"], "w").close()
+        print("ERROR: (TooManyRequests) retry the import", file=sys.stderr)
+        sys.exit(1)
+    if os.environ.get("MIRROR_IMPORT_FAIL"):
+        error = os.environ.get("MIRROR_IMPORT_ERROR", "")
+        print(error, file=sys.stderr)
+        if "operation is in progress" in error.lower():
+            open(os.environ["MIRROR_IMPORTED"], "w").close()
+        sys.exit(1)
+    open(os.environ["MIRROR_IMPORTED"], "w").close()
 elif args[:2] == ["vm", "deallocate"] and os.environ.get("MIRROR_DEALLOCATE_FAIL"):
     sys.exit(1)
 """,
@@ -190,6 +209,9 @@ elif args[:2] == ["vm", "deallocate"] and os.environ.get("MIRROR_DEALLOCATE_FAIL
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "MIRROR_LOG": str(log),
             "MIRROR_RESULT": str(tmp_path / "mirror-result"),
+            "MIRROR_IMPORTED": str(tmp_path / "mirror-imported"),
+            "MIRROR_IMPORT_RETRIED": str(tmp_path / "mirror-import-retried"),
+            "MIRROR_THROTTLED": str(tmp_path / "mirror-throttled"),
             "AZURE_RESOURCE_GROUP": "rg-test",
             "AZURE_LOCATION": "swedencentral",
         },
@@ -203,6 +225,7 @@ elif args[:2] == ["vm", "deallocate"] and os.environ.get("MIRROR_DEALLOCATE_FAIL
         ("absent", False, "imported", 0),
         ("present", False, "present", 0),
         ("failed", False, "failed", 1),
+        ("unauthorized", False, "unauthorized", 1),
         ("absent", True, "failed", 1),
     ],
 )
@@ -219,13 +242,21 @@ def test_mirror_imports_only_verified_missing_entries(
         env["MIRROR_IMPORT_FAIL"] = "1"
     result = run_azure("mirror-images", env)
     assert result.returncode == exit_code, result.stdout + result.stderr
-    assert f"| thirdparty/mssql-server | {expected} |" in result.stdout
+    if first in ("failed", "unauthorized") or import_failure:
+        assert "probe failed" in result.stderr
+        if first == "unauthorized":
+            assert "(Unauthorized)" in result.stderr
+    else:
+        assert f"| thirdparty/mssql-server | {expected} |" in result.stdout
     calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 1
+    assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == (
+        1 if first in ("failed", "unauthorized") or import_failure else 2
+    )
     imports = [call for call in calls if call[:2] == ["acr", "import"]]
     assert len(imports) == (1 if first == "absent" else 0)
     if imports:
         args = imports[0]
+        assert "--no-wait" in args
         assert args[args.index("--source") + 1] == (
             "mcr.microsoft.com/mssql/server@sha256:"
             "a0940e0af6193bb62879290dc0f0546368e22389f34c4df1ddf9c6698068a228"
@@ -249,15 +280,55 @@ def test_mirror_import_reports_masked_error(
     )
     result = run_azure("mirror-images", env)
     assert result.returncode == 1
-    assert result.stderr.splitlines()[0] == (
-        "Image import thirdparty/mssql-server failed (code ImportDenied)."
-    )
     lines = result.stderr.splitlines()
-    assert len(lines) == 2
+    assert lines[0].startswith(
+        "starting image import thirdparty/mssql-server: probe failed (code ImportDenied)."
+    )
     assert lines[1].startswith("ERROR: (ImportDenied) blocked <id> <token>")
     assert len(lines[1]) <= 240
     assert "11111111-2222-4333-8444-555555555555" not in result.stdout + result.stderr
     assert "eyJ" + "x" * 50 not in result.stdout + result.stderr
+
+
+def test_mirror_retries_throttled_manifest_read(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env["MIRROR_THROTTLE_ONCE"] = "1"
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| thirdparty/mssql-server | imported |" in result.stdout
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 3
+
+
+def test_mirror_retries_throttled_import_request(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env["MIRROR_IMPORT_RETRY_ONCE"] = "1"
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| thirdparty/mssql-server | imported |" in result.stdout
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    imports = [call for call in calls if call[:2] == ["acr", "import"]]
+    assert len(imports) == 2
+    assert all("--no-wait" in call for call in imports)
+
+
+def test_mirror_resumes_import_after_operation_conflict(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env["MIRROR_IMPORT_FAIL"] = "1"
+    env["MIRROR_IMPORT_ERROR"] = "ERROR: (Conflict) Another operation is in progress."
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| thirdparty/mssql-server | imported |" in result.stdout
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    imports = [call for call in calls if call[:2] == ["acr", "import"]]
+    assert len(imports) == 1
+    assert "--no-wait" in imports[0]
 
 
 @pytest.mark.parametrize("failure", ["run", "deallocate"])
@@ -284,7 +355,15 @@ def test_mirror_leaves_running_machine_running(mirror_az: tuple[dict[str, str], 
 
 
 @pytest.mark.parametrize(
-    ("http_status", "expected"), [(200, "present"), (404, "absent"), (403, "failed")]
+    ("http_status", "expected"),
+    [
+        (200, "present"),
+        (404, "absent"),
+        (401, "unauthorized"),
+        (403, "forbidden"),
+        (429, "throttled"),
+        (503, "server-error"),
+    ],
 )
 def test_mirror_vm_checks_authenticated_manifest(
     monkeypatch: pytest.MonkeyPatch,
