@@ -6,15 +6,16 @@
 # Administrator or Role Based Access Control Administrator; az, bicep, python3,
 # openssl, timeout and jq. Tier B setup requires directory read access to its
 # service principals. Federation
-# setup also needs curl and the GitHub CLI signed in with repository administration
-# rights, or use --skip-github.
+# setup (--github-federation) also needs curl and the GitHub CLI signed in with
+# repository administration rights, or use --skip-github.
 #
 # Setup registers the deployment providers, creates the resource group with project,
 # purpose tags and adds Azure Local and Kubernetes runtime service principal object ID
 # tags when they can be read. Missing Tier B tags do not block Tier A setup. It
-# optionally creates a user-assigned managed identity. It trusts two GitHub Actions
-# federated credentials for main only: one subject uses names, the other immutable
-# owner and repository IDs, because GitHub can issue either form. It assigns
+# optionally creates a user-assigned managed identity. When `--github-federation`
+# is supplied, it trusts two GitHub Actions federated credentials for main only:
+# one subject uses names, the other immutable owner and repository IDs, because
+# GitHub can issue either form. It assigns
 # Contributor and Role Based Access Control Administrator on the group, with a
 # condition preventing assignment or removal of Owner, User Access Administrator
 # and Role Based Access Control Administrator, and Reader on the subscription.
@@ -247,10 +248,39 @@ role_condition() {
 }
 
 object_id() {
-  local app_id="$1" id
-  id=$(az ad sp list --filter "appId eq '$app_id'" --query '[0].id' -o tsv 2>/dev/null) || return 1
-  [[ "$id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || return 1
-  printf '%s\n' "$id"
+  local app_id="$1" id error_file error attempt
+  error_file=$(mktemp) || return 4
+  for attempt in 1 2 3; do
+    if id=$(az ad sp list --filter "appId eq '$app_id'" --query '[0].id' -o tsv \
+      --only-show-errors 2>"$error_file"); then
+      rm -f "$error_file"
+      if [[ "$id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+        printf '%s\n' "$id"
+        return 0
+      fi
+      return 1
+    fi
+    error=$(<"$error_file")
+    if grep -Eiq 'TooManyRequests|Throttl(ed|ing)|(^|[^0-9])429([^0-9]|$)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|(^|[^0-9])5[0-9]{2}([^0-9]|$)|connection reset|connection aborted|remote end closed connection' <<<"$error"; then
+      if [ "$attempt" -lt 3 ]; then
+        printf 'Retrying service principal lookup after transient Azure error (attempt %s/3).\n' "$attempt" >&2
+        sleep "$attempt"
+        continue
+      fi
+      rm -f "$error_file"
+      return 3
+    fi
+    rm -f "$error_file"
+    if grep -Eiq 'ServicePrincipalNotFound|ResourceNotFound|NotFound|not found|could not be found' <<<"$error"; then
+      return 1
+    fi
+    if grep -Eiq 'Authorization_RequestDenied|AuthorizationFailed|Forbidden|Insufficient privileges|does not have permission|access denied' <<<"$error"; then
+      return 2
+    fi
+    return 4
+  done
+  rm -f "$error_file"
+  return 4
 }
 
 credential_correct() {
@@ -654,8 +684,11 @@ setup() {
       group=$(az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json) ;;
     *) echo "Could not determine whether the resource group exists." >&2; return 1 ;;
   esac
-  local_id="$(object_id "$AZURE_LOCAL_APP_ID" 2>/dev/null)" || local_id=""
-  runtime_id="$(object_id "$KUBERNETES_RUNTIME_APP_ID" 2>/dev/null)" || runtime_id=""
+  local_id=""
+  runtime_id=""
+  local local_status runtime_status
+  if local_id="$(object_id "$AZURE_LOCAL_APP_ID")"; then local_status=0; else local_status=$?; fi
+  if runtime_id="$(object_id "$KUBERNETES_RUNTIME_APP_ID")"; then runtime_status=0; else runtime_status=$?; fi
   args=(--set "tags.project=agents-on-the-critical-path" "tags.purpose=test")
   [ -z "$local_id" ] || args+=("tags.cpAzureLocalProviderObjectId=$local_id")
   [ -z "$runtime_id" ] || args+=("tags.cpKubernetesRuntimeObjectId=$runtime_id")
@@ -669,8 +702,9 @@ setup() {
     az group update --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" \
       "${args[@]}" --output none
   fi
-  for data in "cpAzureLocalProviderObjectId:$local_id" "cpKubernetesRuntimeObjectId:$runtime_id"; do
-    name=${data%%:*}; value=${data#*:}
+  for data in "cpAzureLocalProviderObjectId:$local_id:$local_status:Azure Local" \
+    "cpKubernetesRuntimeObjectId:$runtime_id:$runtime_status:Kubernetes Runtime"; do
+    IFS=: read -r name value status principal_name <<<"$data"
     if [ -n "$value" ]; then
       printf '| Tier B tag %s | present |\n' "$name"
     elif jq -e --arg name "$name" '
@@ -680,6 +714,12 @@ setup() {
       printf '| Tier B tag %s | present, not verified |\n' "$name"
     else
       printf '| Tier B tag %s | missing (Tier B unavailable) |\n' "$name"
+      case "$status" in
+        1) printf 'Tier B tag %s is missing: the %s service principal was not found; provider registration may still be in progress. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+        2) printf 'Tier B tag %s is missing: directory read access to the %s service principal was denied. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+        3) printf 'Tier B tag %s is missing: the %s service principal lookup still failed after transient Azure errors. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+        *) printf 'Tier B tag %s is missing: the %s service principal lookup failed with a non-transient Azure CLI error. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+      esac
     fi
   done
   if [ "$NO_FEDERATION" -eq 1 ]; then

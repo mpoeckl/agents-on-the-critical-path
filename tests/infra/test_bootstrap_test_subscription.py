@@ -232,8 +232,10 @@ command = Path(sys.argv[0]).name
 args = sys.argv[1:]
 state_path = Path(os.environ["FAKE_STATE"])
 state = json.loads(state_path.read_text(encoding="utf-8"))
-with Path(os.environ["FAKE_LOG"]).open("a", encoding="utf-8") as log:
+log_path = Path(os.environ["FAKE_LOG"])
+with log_path.open("a", encoding="utf-8") as log:
     log.write(json.dumps({"command": command, "args": args}) + "\\n")
+    log.flush()
 
 def option(name, default=""):
     try:
@@ -473,7 +475,26 @@ elif args[:2] == ["group", "delete"]:
     state["identity"] = False
     save()
 elif args[:3] == ["ad", "sp", "list"]:
-    if state.get("service_principal_missing"):
+    if state.get("service_principal_not_found"):
+        emit("")
+        sys.exit(0)
+    elif state.get("service_principal_missing"):
+        print(
+            "ERROR: (Authorization_RequestDenied) Insufficient privileges "
+            "to complete the operation.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    transient_failures = int(state.get("service_principal_transient_failures", 0))
+    filter_value = option("--filter")
+    attempts = sum(
+        1 for line in log_path.read_text(encoding="utf-8").splitlines()
+        if (entry := json.loads(line))["command"] == "az"
+        and entry["args"][:3] == ["ad", "sp", "list"]
+        and filter_value in entry["args"]
+    )
+    if attempts <= transient_failures:
+        print("ERROR: (ServiceUnavailable) temporary Azure service failure.", file=sys.stderr)
         sys.exit(1)
     emit(local_id if "1412d89f" in option("--filter") else runtime_id)
 elif args[:2] == ["identity", "show"]:
@@ -1013,6 +1034,33 @@ def test_check_tags_when_directory_cannot_be_read(
     assert not _mutations(_calls(environment, "az")[before:])
 
 
+def test_setup_retries_transient_service_principal_reads(
+    environment: dict[str, str],
+) -> None:
+    _update_state(environment, service_principal_transient_failures=1)
+    result = _run(environment)
+    assert result.returncode == 0, _output(result)
+    assert "Retrying service principal lookup after transient Azure error" in result.stderr
+    lookups = [call for call in _calls(environment, "az") if call[:3] == ["ad", "sp", "list"]]
+    assert len(lookups) == 4
+    assert "Tier B tag cpAzureLocalProviderObjectId | present" in result.stdout
+    assert "Tier B tag cpKubernetesRuntimeObjectId | present" in result.stdout
+
+
+def test_setup_reports_missing_service_principals_without_retrying(
+    environment: dict[str, str],
+) -> None:
+    _update_state(environment, service_principal_not_found=True)
+    result = _run(environment)
+    assert result.returncode == 0, _output(result)
+    assert "service principal was not found" in result.stdout
+    assert "provider registration may still be in progress" in result.stdout
+    assert "./deploy.sh prepare again" in result.stdout
+    assert (
+        len([call for call in _calls(environment, "az") if call[:3] == ["ad", "sp", "list"]]) == 2
+    )
+
+
 def test_check_rejects_an_incorrect_readable_tag(environment: dict[str, str]) -> None:
     assert _run(environment).returncode == 0
     state = json.loads(Path(environment["FAKE_STATE"]).read_text(encoding="utf-8"))
@@ -1161,7 +1209,14 @@ def test_setup_succeeds_when_tier_b_service_principals_cannot_be_read(
     assert result.returncode == 0, _output(result)
     assert "Tier B tag cpAzureLocalProviderObjectId | missing" in result.stdout
     assert "Tier B tag cpKubernetesRuntimeObjectId | missing" in result.stdout
-    assert "directory read access" not in _output(result)
+    assert "directory read access to the Azure Local service principal was denied" in result.stdout
+    assert (
+        "directory read access to the Kubernetes Runtime service principal was denied"
+        in result.stdout
+    )
+    assert "./deploy.sh prepare again" in result.stdout
+    lookups = [call for call in _calls(environment, "az") if call[:3] == ["ad", "sp", "list"]]
+    assert len(lookups) == 2
     updates = [call for call in _calls(environment, "az") if call[:2] == ["group", "update"]]
     assert len(updates) == 1
     assert not any("cpAzureLocalProviderObjectId=" in arg for arg in updates[0])
