@@ -158,6 +158,17 @@ def test_configured_retry_delays_preserve_attempt_count_and_mask_code(
     assert (azure[1].parent / "delays").read_text().splitlines() == ["1", "2", "3"]
 
 
+def test_invalid_retry_delays_fail_with_configuration_error(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = azure
+    env["CP_AZ_RETRY_DELAYS"] = "1 2"
+    result, count = run(azure, [{"status": 1, "err": "ERROR: (TooManyRequests)"}])
+    assert result.returncode == 1
+    assert count == 0
+    assert result.stderr == ("CP_AZ_RETRY_DELAYS must contain three non-negative integers\n")
+
+
 def test_retry_call_accepts_unlimited_command_deadline(azure: tuple[dict[str, str], Path]) -> None:
     result, count = run(azure, [{"out": "{}\n"}], "cp_deadline 15; az resource show")
     assert result.returncode == 0, result.stderr

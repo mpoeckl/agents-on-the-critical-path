@@ -387,10 +387,10 @@ try:
     ]
 except ValueError:
     print("CP_AZ_RETRY_DELAYS must contain three non-negative integers", file=sys.stderr)
-    sys.exit(2)
+    sys.exit(1)
 if len(retry_delays) != 3 or any(delay < 0 for delay in retry_delays):
     print("CP_AZ_RETRY_DELAYS must contain three non-negative integers", file=sys.stderr)
-    sys.exit(2)
+    sys.exit(1)
 
 def code_for(error):
     codes = re.findall(r"(?im)^\s*ERROR:\s*\(([A-Za-z][A-Za-z0-9_.-]{0,63})\)", error)
