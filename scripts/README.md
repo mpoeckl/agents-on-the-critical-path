@@ -123,7 +123,7 @@ local deployment lock. This lock does not coordinate operators on different mach
 | `./deploy.sh info rg` | Lists resources in the test resource group. | No | |
 | `./deploy.sh info deployments` | Lists test resource group deployments and failed deployment errors. | No | |
 | `./deploy.sh build-release` | Builds and publishes a signed release on the private build machine. | Yes | 85 |
-| `./deploy.sh cancel-check <version>` | Interrupts a deploying site, sweeps the run and verifies cleanup. | Yes | 75 |
+| `./deploy.sh cancel-check <version> [after-arc]` | Interrupts a deploying site before or after Arc connects, sweeps the run and verifies cleanup. | Yes | 75 |
 | `./deploy.sh check` | Checks local tools, subscription access, deployment capabilities and soft-deleted resources. | No | |
 | `./deploy.sh up [--tier-b]` | Deploys the platform, release, cloud zone and Tier A site in order. | Yes | |
 | `./deploy.sh verify <run> [--tier-b]` | Runs the documented Tier A checks and optionally the Tier B checks in order. | Yes | |
@@ -159,7 +159,7 @@ local deployment lock. This lock does not coordinate operators on different mach
 | `./deploy.sh site-whatif <lean\|fidelity\|gpu>` | Summarises cloud-site changes without deploying them. | No | 55 |
 | `./deploy.sh soft-deleted [purge]` | Lists matching soft-deleted resources, or purges them when requested and permitted. | Yes | 30 |
 | `./deploy.sh status` | Lists test environment stacks, runs, machines, gateways, unmanaged and soft-deleted resources. | No | |
-| `./deploy.sh sweep [--all]` | Removes stale or abandoned cloud-site runs. | Yes | |
+| `./deploy.sh sweep [--all\|<run>]` | Removes stale or abandoned cloud-site runs, or removes the selected run. | Yes | |
 | `./deploy.sh tier-a-run <version>` | Deploys, tests and removes a Tier A run in one job. Deployment waits reserve five minutes of the step limit for a failure report; a blocking Azure call can still interrupt it. | Yes | 110 |
 | `./deploy.sh tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results; when the job or its results do not arrive in time, prints the Flux configuration states, the Container insights records of the site in the platform workspace, the Azure state of the monitoring extension and the node diagnostics. Tier A test configuration cleanup and site-up failure reporting and cleanup use separate 1800-second budgets that can extend beyond `--max-minutes`. | Yes | 30 |
 | `./deploy.sh telemetry-canary-check <run>` | Sends filtered and raw telemetry canaries through the site and cloud collectors, then scans the candidate monitoring tables that the workspace has and checks metrics. | Yes | 60 |
