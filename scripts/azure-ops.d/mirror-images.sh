@@ -212,35 +212,111 @@ PY
 }
 
 mirror_start_import() {
-  local registry="$1" resource_group="$2" source="$3" digest="$4" mirror="$5"
-  local response status=0 remaining
+  local registry_id="$1" source="$2" digest="$3" mirror="$4"
+  local response status=0 remaining request
   remaining="$(cp_remaining)"
   (( remaining > 0 )) || return 75
-  response="$(timeout "$remaining" az acr import --name "${registry%%.*}" --resource-group "$resource_group" \
-    --source "$source@$digest" --repository "$mirror" --no-wait \
-    --output none --only-show-errors 2>&1)" || status=$?
-  (( status == 0 )) && return 0
+  request="$(jq -cn --arg id "$registry_id" --arg source "$source" --arg digest "$digest" \
+    --arg mirror "$mirror" '{action:"start",registry_id:$id,source:$source,digest:$digest,mirror:$mirror}')"
+  response="$(timeout "$remaining" python3 "$root/scripts/azure-ops.d/mirror-arm.py" \
+    <<<"$request" 2>&1)" || status=$?
+  if (( status == 0 )); then
+    import_operation="$response"
+    return 0
+  fi
   case "$status" in
     4|75) return "$status" ;;
     124)
-      (( $(cp_remaining) > 0 )) && return 1 || return 75
+      (( $(cp_remaining) > 0 )) || return 75
+      echo "ERROR: (GatewayTimeout) Registry import request should be retried." >&2
+      return 1
       ;;
   esac
-  if grep -Eiq 'HCRP409|OperationInProgress|AnotherOperationInProgress|Conflict.*(operation|progress)|operation.{0,100}in[ _-]*progress' \
-    <<<"$response"; then
-    return 0
-  fi
-  response="${response:-ERROR: (ImportFailed) Image import request failed.}"
-  printf '%s\n' "$response" >&2
+  printf '%s\n' "${response:-ERROR: (ImportFailed) Image import request failed.}" >&2
   return "$status"
+}
+
+mirror_imports_probe() {
+  local registry_id="$1" resource_group="$2" registry="$3" client="$4" payload="$5" entries="$6"
+  local result index count mirror source digest operation state request response remaining code message now
+  mirror_manifest_probe "$resource_group" "$machine" "$registry" "$client" "$payload" || return $?
+  result="$mirror_result"
+  count="$(jq 'length' <<<"$entries")"
+  for ((index = 0; index < count; index++)); do
+    [ "$(jq -r ".[$index]" <<<"$result")" = present ] && continue
+    mirror="$(jq -r ".[$index].mirror" <<<"$entries")"
+    operation="${operations[$index]:-}"
+    if [ "$operation" = retry ]; then
+      now="$(date +%s)"
+      if (( now < retry_at[index] )); then
+        continue
+      fi
+      source="$(jq -r ".[$index].source" <<<"$entries")"
+      digest="$(jq -r ".[$index].digest" <<<"$entries")"
+      mirror_start_import "$registry_id" "$source" "$digest" "$mirror" || return $?
+      operation="$import_operation"
+      operations[index]="$operation"
+    fi
+    state="$(jq -r '.state // empty' <<<"$operation")"
+    case "$state" in
+      running)
+        remaining="$(cp_remaining)"
+        (( remaining > 0 )) || return 75
+        request="$(jq -c --arg id "$registry_id" '. + {action:"poll",registry_id:$id}' <<<"$operation")"
+        response="$(timeout "$remaining" python3 "$root/scripts/azure-ops.d/mirror-arm.py" \
+          <<<"$request" 2>&1)" || {
+          code=$?
+          if (( code == 124 )); then
+            (( $(cp_remaining) > 0 )) || return 75
+            echo "ERROR: (GatewayTimeout) Registry import request should be retried." >&2
+            return 1
+          fi
+          printf '%s Target: %s\n' "${response:-ERROR: (ImportOutcomeFailed) Import outcome could not be read.}" \
+            "$mirror" >&2
+          return "$code"
+        }
+        state="$(jq -r '.state // empty' <<<"$response")"
+        case "$state" in
+          running) ;;
+          succeeded) operations[index]='{"state":"succeeded"}' ;;
+          failed)
+            code="$(jq -r '.code // "ImportFailed"' <<<"$response")"
+            message="$(jq -r '.message // ""' <<<"$response")"
+            case "$code" in
+              TooManyRequests|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout)
+                retry_count[index]=$(( ${retry_count[index]:-0} + 1 ))
+                remaining=$((1 << (retry_count[index] < 6 ? retry_count[index] : 6)))
+                retry_at[index]=$(( $(date +%s) + remaining ))
+                operations[index]=retry
+                continue
+                ;;
+              *) echo "ERROR: ($code) Image import failed for $mirror. $message" >&2; return 2 ;;
+            esac
+            ;;
+          *) echo "ERROR: (InvalidArmResponse) Invalid import outcome for $mirror." >&2; return 2 ;;
+        esac
+        ;;
+      conflict)
+        retry_count[index]=$(( ${retry_count[index]:-0} + 1 ))
+        remaining=$((1 << (retry_count[index] < 6 ? retry_count[index] : 6)))
+        retry_at[index]=$(( $(date +%s) + remaining ))
+        operations[index]=retry
+        ;;
+      succeeded) ;;
+      *) echo "ERROR: (InvalidArmResponse) Invalid import outcome for $mirror." >&2; return 2 ;;
+    esac
+  done
+  [ "$(jq '[.[] | select(. == "present")] | length' <<<"$result")" -eq "$count" ]
 }
 
 main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh mirror-images"
   cp_init
   cp_deadline 90
-  local entries outputs registry client state remaining payload result index count
+  local entries outputs registry registry_id client state remaining payload result index count
   local mirror source digest status rows="" stall run_status=0
+  local import_operation
+  local -a operations=() retry_count=() retry_at=()
   entries="$(read_mirrors)" || return 1
   remaining="$(cp_remaining)"
   outputs="$(timeout "$remaining" az stack group show --name cp-platform \
@@ -248,6 +324,8 @@ main() {
     cp_fail "Could not read platform outputs."
   registry="$(jq -er '.registryLoginServer.value | strings' <<<"$outputs")" ||
     cp_fail "The registry login server is missing."
+  registry_id="$(jq -er '.registryId.value | strings' <<<"$outputs")" ||
+    cp_fail "The registry resource ID is missing."
   client="$(jq -er '.buildIdentityClientId.value | strings' <<<"$outputs")" ||
     cp_fail "The build identity is missing."
   machine="$(jq -er '.buildMachineName.value | strings' <<<"$outputs")" ||
@@ -294,7 +372,8 @@ main() {
     status="$(jq -r ".[$index]" <<<"$result")"
     if [ "$status" = absent ]; then
       if cp_wait_progress "starting image import $mirror" "$stall" \
-        mirror_start_import "$registry" "$RG_PLATFORM" "$source" "$digest" "$mirror"; then
+        mirror_start_import "$registry_id" "$source" "$digest" "$mirror"; then
+        operations[index]="$import_operation"
         status=imported
       else
         run_status=$?
@@ -307,7 +386,7 @@ main() {
     rows+="${mirror}"$'\t'"${status}"$'\n'
   done
   cp_wait_progress "third-party image imports" "$stall" \
-    mirror_manifest_probe "$RG_PLATFORM" "$machine" "$registry" "$client" "$payload" true ||
+    mirror_imports_probe "$registry_id" "$RG_PLATFORM" "$registry" "$client" "$payload" "$entries" ||
     run_status=$?
   if (( run_status != 0 )); then
     case "$run_status" in
