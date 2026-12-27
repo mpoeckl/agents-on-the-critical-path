@@ -381,6 +381,16 @@ no_replay = os.environ.get("CP_AZ_RETRY_NO_REPLAY") == "true"
 transient_exit = os.environ.get("CP_AZ_RETRY_TRANSIENT_EXIT") == "true"
 not_found_retry = read and os.environ.get("CP_AZ_RETRY_NOT_FOUND") == "true"
 expected_not_found = read and os.environ.get("CP_AZ_EXPECT_NOT_FOUND") == "true"
+try:
+    retry_delays = [
+        int(delay) for delay in os.environ.get("CP_AZ_RETRY_DELAYS", "30 60 120").split()
+    ]
+except ValueError:
+    print("CP_AZ_RETRY_DELAYS must contain three non-negative integers", file=sys.stderr)
+    sys.exit(2)
+if len(retry_delays) != 3 or any(delay < 0 for delay in retry_delays):
+    print("CP_AZ_RETRY_DELAYS must contain three non-negative integers", file=sys.stderr)
+    sys.exit(2)
 
 def code_for(error):
     codes = re.findall(r"(?im)^\s*ERROR:\s*\(([A-Za-z][A-Za-z0-9_.-]{0,63})\)", error)
@@ -500,7 +510,7 @@ for attempt in range(1, 5):
         if transient_exit and result.returncode == 75:
             sys.exit(1)
         sys.exit(result.returncode if result.returncode > 0 else 1)
-    delay = 30 * 2 ** (attempt - 1)
+    delay = retry_delays[attempt - 1]
     if deadline is not None and time.monotonic() + delay >= deadline:
         if max_limited:
             select.select([], [], [], max(0, deadline - time.monotonic()))

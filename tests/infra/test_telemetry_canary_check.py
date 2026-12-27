@@ -1096,6 +1096,8 @@ def test_query_failure_reports_code_and_preserves_other_counts(
 ) -> None:
     environment = _environment(tmp_path)
     environment["QUERY_FAILURE"] = failure
+    if failure in {"series", "names_http"}:
+        environment["CP_AZ_RETRY_DELAYS"] = "0 0 0"
     result = _run(environment, RUN)
     assert result.returncode == 1
     assert message in result.stdout
@@ -1125,6 +1127,8 @@ def test_scan_query_failure_reports_code_without_message(
 ) -> None:
     environment = _environment(tmp_path)
     environment["QUERY_FAILURE"] = failure
+    if failure == "scan_series":
+        environment["CP_AZ_RETRY_DELAYS"] = "0 0 0"
     result = _run(environment, RUN)
     assert result.returncode == 1
     assert message in result.stdout
