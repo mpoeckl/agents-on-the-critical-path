@@ -212,7 +212,7 @@ revision() {
 apps_healthy() {
   local unit state
   for unit in "${CLOUD_APPS[@]}"; do
-    state="$(revision "cp-$unit")" || return 1
+    state="$(revision "${CP_CLOUD_NAME_PREFIX}-$unit")" || return 1
     jq -e '.properties.healthState == "Healthy"' <<<"$state" >/dev/null || return 1
   done
 }
@@ -220,8 +220,8 @@ apps_healthy() {
 report_app_states() {
   local unit state
   for unit in "${CLOUD_APPS[@]}"; do
-    state="$(revision "cp-$unit" 2>/dev/null || printf '{}')"
-    jq -r --arg name "cp-$unit" \
+    state="$(revision "${CP_CLOUD_NAME_PREFIX}-$unit" 2>/dev/null || printf '{}')"
+    jq -r --arg name "${CP_CLOUD_NAME_PREFIX}-$unit" \
       '[$name, (.properties.provisioningState // "unknown"), (.properties.runningState // "unknown"), (.properties.healthState // "unknown")] | @tsv' \
       <<<"$state"
   done | cp_table "App" "Provisioning" "Running" "Health"
@@ -244,6 +244,7 @@ main() {
   cp_deployment_tool_preflight || cp_fail "Deployment tool preflight failed."
   cp_deployment_provider_preflight "$root/infra/cloud-zone/main.bicep" ||
     cp_fail "Resource provider preflight failed."
+  CP_CLOUD_NAME_PREFIX="$(cp_name_prefix cloud-zone)" || cp_fail "Could not read the cloud-zone name prefix."
   local state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
   local job execution job_status healthy provisioning_log follower wait_status group_id gateways gateway_id
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1

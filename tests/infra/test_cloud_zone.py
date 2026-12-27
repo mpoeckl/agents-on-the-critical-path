@@ -893,6 +893,12 @@ if sys.argv[1:3] == ["build", "--stdout"]:
         {"type": "Microsoft.CognitiveServices/accounts", "apiVersion": "1"}
     ]}))
     raise SystemExit(0)
+if (len(sys.argv) == 4 and sys.argv[1] == "build-params"
+        and sys.argv[2].endswith("/infra/cloud-zone/test.bicepparam")
+        and sys.argv[3] == "--stdout"):
+    parameters = {"parameters": {"namePrefix": {"value": os.environ.get("TEST_NAME_PREFIX", "cp")}}}
+    print(json.dumps({"parametersJson": json.dumps(parameters)}))
+    raise SystemExit(0)
 if sys.argv[1:] != ["build-params", "infra/cloud-zone/test.bicepparam", "--stdout"]:
     raise SystemExit(2)
 values = {
@@ -1496,6 +1502,25 @@ def test_cloud_zone_up_waits_for_the_collector_with_the_workers() -> None:
     for function in ("apps_healthy() {", "report_app_states() {"):
         body = script.split(function, 1)[1].split("\n}\n", 1)[0]
         assert 'for unit in "${CLOUD_APPS[@]}"; do' in body
+
+
+def test_apps_healthy_uses_configured_prefix() -> None:
+    script = UP.read_text(encoding="utf-8")
+    body = "apps_healthy() {" + script.split("apps_healthy() {", 1)[1].split("\n}\n", 1)[0] + "\n}"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "CP_CLOUD_NAME_PREFIX=xy; CLOUD_APPS=(workflow-host telemetry-collector); "
+            "revision() { printf '%s\\n' \"$1\" >&2; "
+            'printf \'{"properties":{"healthState":"Healthy"}}\\n\'; }; ' + body + "; apps_healthy",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.splitlines() == ["xy-workflow-host", "xy-telemetry-collector"]
 
 
 def test_existing_resources_are_not_read_before_the_deployment_creates_them() -> None:

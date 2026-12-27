@@ -23,7 +23,9 @@ main() {
   cp_init
   cp_deadline 30 || return 1
 
-  local key_vaults ai_accounts apim_services resources rows
+  local key_vaults ai_accounts apim_services resources rows platform_prefix cloud_prefix
+  platform_prefix="$(cp_name_prefix platform)" || cp_fail "Could not read the platform name prefix."
+  cloud_prefix="$(cp_name_prefix cloud-zone)" || cp_fail "Could not read the cloud-zone name prefix."
   key_vaults="$(cp_az keyvault list-deleted -o json \
     --only-show-errors 2>/dev/null)" || cp_fail "Could not list soft-deleted Key Vaults."
   ai_accounts="$(cp_az cognitiveservices account list-deleted -o json \
@@ -33,6 +35,8 @@ main() {
 
   resources="$(jq -cn \
     --arg location "$CP_LOCATION" \
+    --arg platformPrefix "$platform_prefix" \
+    --arg cloudPrefix "$cloud_prefix" \
     --argjson keyVaults "$key_vaults" \
     --argjson aiAccounts "$ai_accounts" \
     --argjson apimServices "$apim_services" '
@@ -67,18 +71,18 @@ main() {
         end;
       [
         ($keyVaults | map(select(in_location and ((.name // "") |
-          (startswith("kv-cp-") or test("^localbox-kv-[a-z0-9]{5}$"))))
+          (startswith("kv-" + $platformPrefix + "-") or test("^localbox-kv-[a-z0-9]{5}$"))))
           | . as $resource
           | ($resource | dates) + {name: .name, type: "Key Vault", resourceGroup: "-"})),
         ($aiAccounts | map(select(in_location and
-          ((.name // "") | (startswith("oai-cp-") or startswith("cs-cp-"))))
+          ((.name // "") | (startswith("oai-" + $cloudPrefix + "-") or startswith("cs-" + $cloudPrefix + "-"))))
           | . as $resource
           | ($resource | dates) + {
               name: .name, type: "Azure AI services",
               resourceGroup: (($resource | resource_group) // "-")
             })),
         ($apimServices | map(select(in_location and
-          (((.name // .serviceName // "") | startswith("apim-cp-"))))
+          (((.name // .serviceName // "") | startswith("apim-" + $cloudPrefix + "-"))))
           | . as $resource
           | ($resource | dates) + {
               name: ($resource.name // $resource.serviceName),
@@ -107,13 +111,22 @@ main() {
       result_rows+="$name"$'\t'"$type"$'\t'"$deletion_date"$'\t'"$purge_date"$'\t'"review manually"$'\n'
       continue
     fi
-    [[ "$name" =~ ^(kv-cp-|oai-cp-|cs-cp-|apim-cp-)[A-Za-z0-9-]+$ ]] || {
+    [[ "$name" =~ ^[A-Za-z0-9-]+$ ]] || {
       name="unresolved"
       result="failed"
       failed=1
       result_rows+="$name"$'\t'"$type"$'\t'"$deletion_date"$'\t'"$purge_date"$'\t'"$result"$'\n'
       continue
     }
+    case "$type:$name" in
+      "Key Vault:kv-${platform_prefix}-"?*|"Azure AI services:oai-${cloud_prefix}-"?*|\
+      "Azure AI services:cs-${cloud_prefix}-"?*|"API Management:apim-${cloud_prefix}-"?*) ;;
+      *)
+        failed=1
+        result_rows+="unresolved"$'\t'"$type"$'\t'"$deletion_date"$'\t'"$purge_date"$'\t'"failed"$'\n'
+        continue
+        ;;
+    esac
 
     case "$type" in
       "Key Vault")

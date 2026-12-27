@@ -14,7 +14,8 @@ main() {
   cp_init || return 1
   cp_deadline 60 || return 1
 
-  local stacks site_stack remaining deleted rows wait_seconds
+  local stacks site_stack remaining deleted rows wait_seconds cloud_prefix
+  cloud_prefix="$(cp_name_prefix cloud-zone)" || cp_fail "Could not read the cloud-zone name prefix."
   wait_seconds="${CP_CLOUD_DOWN_WAIT_SECONDS:-900}"
   if [[ ! "$wait_seconds" =~ ^[0-9]+$ ]]; then
     echo "CP_CLOUD_DOWN_WAIT_SECONDS must be an integer."
@@ -48,7 +49,7 @@ main() {
 
   cp_section "Soft-deleted Azure AI services accounts"
   deleted="$(az cognitiveservices account list-deleted -o json --only-show-errors)" || return 1
-  rows="$(jq -r '.[] | select(.name | startswith("oai-cp-") or startswith("cs-cp-")) |
+  rows="$(jq -r --arg prefix "$cloud_prefix" '.[] | select(.name | startswith("oai-" + $prefix + "-") or startswith("cs-" + $prefix + "-")) |
     [.name, (.deletionDate // .deletedDate // .properties.deletionDate
       // .properties.deletedDate // .systemData.deletedAt // "unknown"),
       (.scheduledPurgeDate // .properties.scheduledPurgeDate // "unknown")] | @tsv' \

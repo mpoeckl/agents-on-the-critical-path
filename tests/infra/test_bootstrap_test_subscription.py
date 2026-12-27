@@ -258,7 +258,7 @@ def emit(value):
 
 rg_id = "/subscriptions/test-subscription/resourceGroups/rg-test"
 identity_id = (rg_id + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/"
-               "id-critical-path-github")
+               + state.get("identity_name", "id-critical-path-github"))
 principal = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 client = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 tenant = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
@@ -504,16 +504,18 @@ elif args[:3] == ["ad", "sp", "list"]:
 elif args[:2] == ["identity", "show"]:
     if state.get("identity_read_fails"):
         sys.exit(1)
-    if not state.get("identity"):
+    if not state.get("identity") or option("--name") != state.get(
+            "identity_name", "id-critical-path-github"):
         sys.exit(3)
     query = option("--query")
     emit({"clientId": client, "principalId": principal}.get(
         query, {"clientId": client, "principalId": principal, "id": identity_id}))
 elif args[:2] == ["identity", "list"]:
-    emit([{"id": identity_id, "name": "id-critical-path-github"}]
+    emit([{"id": identity_id, "name": state.get("identity_name", "id-critical-path-github")}]
          if state.get("identity") else [])
 elif args[:2] == ["identity", "create"]:
     state["identity"] = True
+    state["identity_name"] = option("--name")
     save()
 elif args[:3] == ["identity", "federated-credential", "show"]:
     credential = state.get("credentials", {}).get(option("--name"))
@@ -536,7 +538,7 @@ elif args[:2] == ["resource", "list"]:
     if state.get("malformed_resources"):
         print("not-json")
         sys.exit(0)
-    resources = [{"id": identity_id, "name": "id-critical-path-github",
+    resources = [{"id": identity_id, "name": state.get("identity_name", "id-critical-path-github"),
                   "type": "Microsoft.ManagedIdentity/userAssignedIdentities"}]
     if state.get("extra_resources"):
         resources.append({"id": rg_id + "/providers/Microsoft.Storage/storageAccounts/other",
@@ -570,6 +572,26 @@ def test_no_federation_prepares_resources_without_github(environment: dict[str, 
     assert not any(call[:2] == ["role", "assignment"] and call[2:3] == ["create"] for call in calls)
     assert not _calls(environment, "gh")
     assert not _calls(environment, "curl")
+
+
+def test_custom_identity_is_tagged_and_reused(environment: dict[str, str]) -> None:
+    result = _run(environment, "--identity-name", "custom-pipeline")
+    assert result.returncode == 0, _output(result)
+    state = json.loads(Path(environment["FAKE_STATE"]).read_text(encoding="utf-8"))
+    assert state["tags"]["cpPipelineIdentityName"] == "custom-pipeline"
+    assert state["identity_name"] == "custom-pipeline"
+    before = len(_calls(environment, "az"))
+    result = _run(environment)
+    assert result.returncode == 0, _output(result)
+    assert not _mutations(_calls(environment, "az")[before:])
+    result = _run(environment, "--check")
+    assert result.returncode == 0, _output(result)
+    result = _run(environment, "--remove")
+    assert result.returncode == 0, _output(result)
+    assert "custom-pipeline" in result.stdout
+    result = _run(environment, "--identity-name", "other-pipeline", "--remove")
+    assert result.returncode == 1
+    assert "differs from the resource group identity tag" in _output(result)
 
 
 def test_default_setup_does_not_create_federation(environment: dict[str, str]) -> None:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Partner-path test credentials and checks for cloud-zone-up.
 
-CP_PARTNER_TOKEN_ISSUER='https://test-issuer.example.org/partners'
+CP_PARTNER_TOKEN_ISSUER="${CP_PARTNER_TOKEN_ISSUER:-https://test-issuer.example.org/partners}"
 CP_PARTNER_TOKEN_AUDIENCE='api://agents-on-the-critical-path/partner'
 
 cp_partner_b64url() {
@@ -59,7 +59,7 @@ cp_partner_generate() {
   umask 077
   mkdir -p "$directory" || return 1
   chmod 700 "$directory" || return 1
-  CP_PARTNER_GATEWAY_DNS_LABEL="cp${CP_GENERATION}partner"
+  CP_PARTNER_GATEWAY_DNS_LABEL="${CP_CLOUD_NAME_PREFIX}${CP_GENERATION}partner"
   gateway_name="${CP_PARTNER_GATEWAY_DNS_LABEL}.${CP_LOCATION}.cloudapp.azure.com"
   CP_PARTNER_KEY_FILE="$directory/issuer.key"
 

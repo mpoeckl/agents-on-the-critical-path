@@ -414,6 +414,16 @@ cp_init() {
   done
 }
 
+cp_name_prefix() {
+  local layer="$1" root output prefix
+  case "$layer" in platform|cloud-zone) ;; *) return 1 ;; esac
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 1
+  output="$("${CP_BICEP_BIN:-bicep}" build-params "$root/infra/$layer/test.bicepparam" --stdout)" || return 1
+  prefix="$(jq -er '.parametersJson | fromjson | .parameters.namePrefix.value |
+    select(type == "string" and test("^[a-z0-9][a-z0-9-]*$"))' <<<"$output")" || return 1
+  printf '%s\n' "$prefix"
+}
+
 # jq definition: cp_epoch converts a time as Azure returns it (ISO 8601 with optional fractional
 # seconds and Z or a numeric offset, such as 2026-12-02T20:50:30.812101+00:00) to seconds since
 # the epoch; the built-in fromdateiso8601 accepts only whole seconds with Z.

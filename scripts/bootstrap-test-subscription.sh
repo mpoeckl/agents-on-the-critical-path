@@ -51,6 +51,7 @@ SUBSCRIPTION=""
 LOCATION="swedencentral"
 RESOURCE_GROUP="rg-critical-path-test"
 IDENTITY="id-critical-path-github"
+IDENTITY_EXPLICIT=0
 REPO=""
 WEBHOOK_URL=""
 WEBHOOK_SECRET=""
@@ -67,17 +68,18 @@ KUBERNETES_RUNTIME_APP_ID="087fca6e-4606-4d41-b3f6-5ebdf75b8b4c"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-  echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--github-federation --repo <owner/repo> [--confirm-subjects] [--skip-github]] [--no-federation] [--webhook-url <url> --webhook-secret <secret>] [--check | --remove [--yes] [--force]]"
+  echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--identity-name <name>] [--github-federation --repo <owner/repo> [--confirm-subjects] [--skip-github]] [--no-federation] [--webhook-url <url> --webhook-secret <secret>] [--check | --remove [--yes] [--force]]"
   echo "Default: set up the subscription. --check: inspect without changes. --remove: preview removal; add --yes to remove."
 }
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --subscription|--location|--resource-group|--repo|--webhook-url|--webhook-secret)
+    --subscription|--location|--resource-group|--identity-name|--repo|--webhook-url|--webhook-secret)
       if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]]; then usage >&2; exit 1; fi
       case "$1" in
         --subscription) SUBSCRIPTION="$2" ;;
         --location) LOCATION="$2" ;;
         --resource-group) RESOURCE_GROUP="$2" ;;
+        --identity-name) IDENTITY="$2"; IDENTITY_EXPLICIT=1 ;;
         --repo) REPO="$2" ;;
         --webhook-url) WEBHOOK_URL="$2" ;;
         --webhook-secret) WEBHOOK_SECRET="$2" ;;
@@ -97,6 +99,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ -n "$SUBSCRIPTION" ] || { echo "--subscription is required" >&2; exit 1; }
+[[ "$IDENTITY" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$ ]] || {
+  echo "Invalid managed identity name." >&2; exit 1
+}
 if [ "$FEDERATION_REQUESTED" -eq 1 ] && [ "$NO_FEDERATION_REQUESTED" -eq 1 ]; then
   echo "--github-federation and --no-federation cannot be combined." >&2; exit 1
 fi
@@ -294,6 +299,20 @@ tier_b_missing_tag_notice() {
     0) printf 'Tier B tag %s is missing: the %s service principal was read but the tag has not been set. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
     *) printf 'Tier B tag %s is missing: the %s service principal lookup failed with a non-transient Azure CLI error. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
   esac
+}
+
+identity_from_group() {
+  local group="$1" stored
+  stored="$(jq -er '.tags.cpPipelineIdentityName // "" | strings' <<<"$group")" || return 1
+  [ -n "$stored" ] || return 0
+  [[ "$stored" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$ ]] || {
+    echo "The pipeline identity tag is invalid." >&2; return 1
+  }
+  if [ "$IDENTITY_EXPLICIT" -eq 1 ] && [ "${IDENTITY,,}" != "${stored,,}" ]; then
+    echo "The specified identity differs from the resource group identity tag." >&2
+    return 1
+  fi
+  IDENTITY="$stored"
 }
 
 credential_correct() {
@@ -587,6 +606,7 @@ inspect() {
     if [ "${state,,}" = registered ]; then report "Provider $provider" OK; else report "Provider $provider" "${state:-unavailable}"; fi
   done
   group=$(az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || group='{}'
+  identity_from_group "$group" || return 1
   if jq -e --arg loc "$LOCATION" '(.id // "") != "" and ((.location // "" | ascii_downcase | gsub("[^a-z0-9]"; "")) == ($loc | ascii_downcase | gsub("[^a-z0-9]"; "")))' <<<"$group" >/dev/null 2>&1; then report "Resource group $RESOURCE_GROUP" OK
   else report "Resource group $RESOURCE_GROUP" missing-or-wrong-location; fi
   tags=$(jq -c '.tags // {}' <<<"$group")
@@ -702,16 +722,22 @@ setup() {
       group=$(az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json) ;;
     *) echo "Could not determine whether the resource group exists." >&2; return 1 ;;
   esac
+  identity_from_group "$group" || return 1
   local_id=""
   runtime_id=""
   local local_status runtime_status
   if local_id="$(object_id "$AZURE_LOCAL_APP_ID")"; then local_status=0; else local_status=$?; fi
   if runtime_id="$(object_id "$KUBERNETES_RUNTIME_APP_ID")"; then runtime_status=0; else runtime_status=$?; fi
   args=(--set "tags.project=agents-on-the-critical-path" "tags.purpose=test")
+  if [ "$NO_FEDERATION" -eq 0 ] || [ "$IDENTITY_EXPLICIT" -eq 1 ]; then
+    args+=("tags.cpPipelineIdentityName=$IDENTITY")
+  fi
   [ -z "$local_id" ] || args+=("tags.cpAzureLocalProviderObjectId=$local_id")
   [ -z "$runtime_id" ] || args+=("tags.cpKubernetesRuntimeObjectId=$runtime_id")
-  if ! jq -e --arg local "$local_id" --arg runtime "$runtime_id" '
+  if ! jq -e --arg local "$local_id" --arg runtime "$runtime_id" \
+    --arg identity "$IDENTITY" --argjson identityRequired "$((1 - NO_FEDERATION + IDENTITY_EXPLICIT > 0))" '
     .tags.project == "agents-on-the-critical-path" and .tags.purpose == "test" and
+    ($identityRequired == 0 or (.tags.cpPipelineIdentityName // "") == $identity) and
     ($local == "" or
       ((.tags.cpAzureLocalProviderObjectId // "" | ascii_downcase) == ($local | ascii_downcase))) and
     ($runtime == "" or
@@ -837,13 +863,14 @@ soft_deleted() {
 }
 
 remove() {
-  local group_exists resources identities identity principal roles id
+  local group_exists group resources identities identity principal roles id
   group_exists=$(az group exists --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o tsv) || return 1
   resources='[]'
   identity='{}'
   case "$group_exists" in
     true)
-      az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json >/dev/null || return 1
+      group=$(az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json) || return 1
+      identity_from_group "$group" || return 1
       resources=$(az resource list --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json) || return 1
       jq -e 'type == "array" and all(.[]; (.type | type) == "string" and (.type | length) > 0 and (.name | type) == "string" and (.name | length) > 0)' <<<"$resources" >/dev/null || {
         echo "Resource inventory is malformed; refusing removal." >&2; return 1

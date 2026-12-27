@@ -254,6 +254,34 @@ def test_listing_filters_by_resource_prefix_and_location(
     assert apim_list == "apim deletedservice list -o json --only-show-errors"
 
 
+def test_listing_uses_compiled_custom_prefix(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = fake_az
+    bicep = tmp_path / "bicep"
+    bicep.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json\n"
+        "print(json.dumps({'parametersJson': json.dumps("
+        "{'parameters': {'namePrefix': {'value': 'xy'}}})}))\n",
+        encoding="utf-8",
+    )
+    bicep.chmod(0o755)
+    env["AZ_KEYVAULTS"] = json.dumps(
+        [
+            {"name": "kv-xy-test", "location": "swedencentral"},
+            {"name": "kv-cp-other", "location": "swedencentral"},
+        ]
+    )
+    result = run_command(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "kv-xy-test" in result.stdout
+    assert "kv-cp-other" not in result.stdout
+    result = run_command(env, "purge")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "keyvault purge --name kv-xy-test" in log.read_text(encoding="utf-8")
+
+
 def test_purge_continues_and_reports_each_result(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:

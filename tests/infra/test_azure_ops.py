@@ -839,6 +839,7 @@ case "$1 $2 $3" in
     fi
     ;;
   "stack group delete") exit 0 ;;
+  group\\ show\\ *) printf '%s\\n' "${AZ_PIPELINE_IDENTITY:-}" ;;
   group\\ list\\ *) printf '%s\\n' "${AZ_GROUPS:-[]}" ;;
   "connectedk8s list") printf '%s\\n' "${AZ_CLUSTERS:-[]}" ;;
   "vm list -d")
@@ -1033,6 +1034,29 @@ def test_status_lists_a_shared_group_once_and_skips_endpoint_interfaces(
     assert result.stdout.count("| leftover | Example/leftover |") == 1
     assert "networkInterfaces" not in result.stdout
     assert "\n\n## Site runs\n" in result.stdout
+
+
+def test_status_recognises_tagged_pipeline_identity(fake_az: tuple[dict[str, str], Path]) -> None:
+    env, _ = fake_az
+    env["AZ_PIPELINE_IDENTITY"] = "custom-pipeline"
+    env["AZ_RESOURCES"] = json.dumps(
+        [
+            {
+                "id": "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/custom-pipeline",
+                "name": "custom-pipeline",
+                "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+            },
+            {
+                "id": "/providers/Example/unrelated/custom-pipeline",
+                "name": "custom-pipeline",
+                "type": "Example/unrelated",
+            },
+        ]
+    )
+    result = run_azure("status", env)
+    assert result.returncode == 0, result.stdout
+    assert "pipeline identity (not managed by a stack)" in result.stdout
+    assert "| custom-pipeline | Example/unrelated |" in result.stdout
 
 
 def test_status_reads_stack_lists_larger_than_one_argument(

@@ -35,7 +35,7 @@ The preparation and optional federation setup create or check the following item
 | --- | --- |
 | Resource providers | Registration of the providers that the deployments use; the setup waits for progress until all are registered |
 | Resource group | `rg-critical-path-test` by default (`--resource-group`), in `swedencentral` by default (`--location`), with tags for the project, the purpose and the object IDs of the Azure Local and Kubernetes runtime service principals |
-| Identity | Optional user-assigned managed identity `id-critical-path-github` |
+| Identity | Optional user-assigned managed identity `id-critical-path-github` by default; `./deploy.sh github-federation --identity-name <name>` selects another name, recorded in the resource group tag `cpPipelineIdentityName` |
 | Federated credentials | Optional federation creates two credentials for the `main` branch, one by names and one by immutable owner and repository IDs |
 | Role assignments | Optional federation grants Contributor and a constrained Role Based Access Control Administrator on the resource group, and Reader on the subscription |
 | Repository variables | Optional federation sets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` and `AZURE_LOCATION` |
