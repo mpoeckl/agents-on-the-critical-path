@@ -187,6 +187,52 @@ def test_api_management_forwards_to_the_partner_exchange_app() -> None:
     assert "https://partner-exchange." not in checks
 
 
+def test_partner_gateway_waits_before_functional_checks(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, log = fake_az
+    _release_stub(tmp_path, env)
+    env["CP_WAIT_INTERVAL"] = "0"
+    env["CURL_READINESS_502_COUNT"] = "2"
+    env["AZ_BACKEND_UNHEALTHY_COUNT"] = "2"
+    env["AZ_BACKEND_NOTICE"] = "1"
+    env["CURL_READINESS_NOTICE"] = "1"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Application Gateway API Management backend: waiting" in result.stdout
+    assert "Partner gateway API Management readiness: waiting" in result.stdout
+    assert "partner call\tpassed (submit 202" in result.stdout
+    assert Path(env["CURL_READINESS_COUNT"]).read_text() == "3"
+    assert Path(env["AZ_BACKEND_COUNT"]).read_text().strip() == "3"
+    assert "network application-gateway show-backend-health" in log.read_text()
+
+
+@pytest.mark.parametrize(
+    ("variables", "expected", "message"),
+    [
+        ({"AZ_BACKEND_UNHEALTHY_COUNT": "9999"}, 4, "backend: stalled"),
+        ({"AZ_BACKEND_READ_FAIL": "1"}, 1, "Backend health read refused"),
+        ({"CURL_READINESS_STATUS": "403"}, 1, "Partner gateway returned HTTP 403"),
+    ],
+)
+def test_partner_gateway_stops_before_checks_when_not_ready(
+    tmp_path: Path,
+    fake_az: tuple[dict[str, str], Path],
+    variables: dict[str, str],
+    expected: int,
+    message: str,
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    env.update(variables)
+    env["CP_WAIT_INTERVAL"] = "0"
+    env["CP_STALL_SECONDS"] = "1"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert message in result.stdout + result.stderr
+    assert "partner call\t" not in result.stdout
+
+
 def test_partner_call_and_all_direct_access_checks_pass(
     tmp_path: Path, fake_az: tuple[dict[str, str], Path]
 ) -> None:

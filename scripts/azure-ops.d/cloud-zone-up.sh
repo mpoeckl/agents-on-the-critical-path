@@ -171,7 +171,7 @@ main() {
   cp_deployment_provider_preflight "$root/infra/cloud-zone/main.bicep" ||
     cp_fail "Resource provider preflight failed."
   local version="${1:-}" state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
-  local job execution job_status healthy provisioning_log follower wait_status group_id
+  local job execution job_status healthy provisioning_log follower wait_status group_id gateways gateway_id
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
   [ "$state" = "succeeded" ] || {
     echo "The cp-platform stack must have succeeded. Run ./deploy.sh platform-up first."
@@ -353,6 +353,20 @@ main() {
     [ "$healthy" = true ] || return 1
     cp_section "Partner path checks"
     cp_partner_directory || return 1
+    gateways="$(az network application-gateway list --resource-group "$RG_CLOUD" \
+      --output json --only-show-errors)" || return 1
+    gateway_id="$(jq -er --arg host "$api_management_gateway_host" '
+      [.[] | select(any(.backendAddressPools[]?.backendAddresses[]?;
+        (.fqdn // "" | ascii_downcase) == ($host | ascii_downcase))) | .id]
+      | select(length == 1) | .[0] | select(type == "string" and length > 0)
+    ' <<<"$gateways")" || {
+      echo "Could not identify the Application Gateway for API Management." >&2
+      return 1
+    }
+    cp_wait_progress "Application Gateway API Management backend" "${CP_STALL_SECONDS:-1200}" \
+      cp_partner_backend_health "$gateway_id" || return $?
+    cp_wait_progress "Partner gateway API Management readiness" "${CP_STALL_SECONDS:-1200}" \
+      cp_partner_gateway_probe "$CP_PARTNER_TEMP_DIR" "$partner_gateway_host" || return $?
     if ! cp_partner_checks "$CP_PARTNER_TEMP_DIR" "$partner_gateway_host" \
       "$api_management_gateway_host" "$(cp_stack_output cp-cloud "$RG_CLOUD" appsEnvironmentDefaultDomain | jq -er 'strings')"; then
       return 1

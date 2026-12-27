@@ -209,6 +209,63 @@ cp_partner_request() {
   printf '%s' "$code"
 }
 
+cp_partner_backend_health() {
+  local gateway_id="$1" response error_file status states
+  error_file="$(mktemp)" || return 2
+  if response="$(az network application-gateway show-backend-health --ids "$gateway_id" \
+    --output json --only-show-errors 2>"$error_file")"; then
+    rm -f "$error_file"
+  else
+    status=$?
+    printf 'ERROR: (BackendHealthReadFailed) %s\n' \
+      "$(cp_wait_error_message "$(<"$error_file")")" >&2
+    rm -f "$error_file"
+    return "$status"
+  fi
+  states="$(jq -er '
+    if (.backendAddressPools | type) != "array" then error("invalid backend health") else . end
+    |
+    [.backendAddressPools[]?
+      | select((.backendAddressPool.id // "" | ascii_downcase) | endswith("/backendaddresspools/api-management"))
+      | .backendHttpSettingsCollection[]?.servers[]?
+      | .health | select(type == "string")]
+    | sort | join(",")
+  ' <<<"$response")" || {
+    echo "ERROR: (InvalidBackendHealth) Could not read Application Gateway backend health." >&2
+    return 2
+  }
+  printf 'API Management backend: %s\n' "${states:-not reported}"
+  [[ "$states" =~ ^Healthy(,Healthy)*$ ]]
+}
+
+cp_partner_gateway_probe() {
+  local work="$1" gateway="$2" code status=0
+  code="$(curl --silent --connect-timeout 5 --max-time 15 \
+    --cacert "$work/gateway.crt" --cert "$work/client-0.crt" --key "$work/client-0.key" \
+    --output "$work/readiness.body" --write-out '%{http_code}' \
+    "https://$gateway/partner/v1/messages" 2>"$work/readiness.error")" || status=$?
+  if [ "$status" -ne 0 ]; then
+    case "$status" in
+      5|6|7|28|52|55|56) code=000 ;;
+      *) printf 'ERROR: (GatewayProbeFailed) %s\n' \
+           "$(cp_wait_error_message "$(<"$work/readiness.error")")" >&2; return 2 ;;
+    esac
+  fi
+  [[ "$code" =~ ^[0-9]{3}$ ]] || {
+    echo "ERROR: (InvalidGatewayResponse) Could not read the gateway HTTP status." >&2
+    return 2
+  }
+  printf 'Partner gateway HTTP %s\n' "$code"
+  if [ "$code" = 401 ] && jq -e '.statusCode == 401' "$work/readiness.body" >/dev/null 2>&1; then
+    return 0
+  fi
+  case "$code" in
+    000|401|429|5??) return 1 ;;
+    *) printf 'ERROR: (UnexpectedGatewayResponse) Partner gateway returned HTTP %s.\n' "$code" >&2
+       return 2 ;;
+  esac
+}
+
 # Names the component that answered a partner path request, never its content:
 # the gateway's error page, an API Management error, a problem type of
 # partner-exchange or a partner-exchange message.

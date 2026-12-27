@@ -542,6 +542,29 @@ if [ -z "$cloud_vnet_id" ]; then
   cloud_vnet_id+='/resourceGroups/rg-test/providers/Microsoft.Network/virtualNetworks/vnet-cp-cloud'
 fi
 case "$1 $2 $3" in
+  "network application-gateway list")
+    printf '%s' '[{"id":"/subscriptions/test/resourceGroups/rg-test/providers/'
+    printf '%s' 'Microsoft.Network/applicationGateways/gateway",'
+    printf '%s' '"backendAddressPools":[{"backendAddresses":'
+    printf '%s\\n' '[{"fqdn":"apim-cp-test.azure-api.net"}]}]}]'
+    ;;
+  "network application-gateway show-backend-health")
+    [ "${AZ_BACKEND_NOTICE:-}" != 1 ] || echo 'Azure CLI notice' >&2
+    if [ "${AZ_BACKEND_READ_FAIL:-}" = 1 ]; then
+      echo 'ERROR: (AuthorizationFailed) Backend health read refused.' >&2
+      exit 1
+    fi
+    count=0
+    [ ! -f "$AZ_BACKEND_COUNT" ] || read -r count < "$AZ_BACKEND_COUNT"
+    count=$((count + 1))
+    printf '%s\\n' "$count" > "$AZ_BACKEND_COUNT"
+    health=Healthy
+    if [ "$count" -le "${AZ_BACKEND_UNHEALTHY_COUNT:-0}" ]; then health=Unhealthy; fi
+    if [ -n "${AZ_BACKEND_HEALTH:-}" ]; then printf '%s\\n' "$AZ_BACKEND_HEALTH"
+    else jq -cn --arg health "$health" '{backendAddressPools:[{
+      backendAddressPool:{id:"/backendAddressPools/api-management"},
+      backendHttpSettingsCollection:[{servers:[{health:$health}]}]}]}'; fi
+    ;;
   "version --output json") printf '%s\\n' '{"azure-cli":"2.70.0"}' ;;
   "stack group --help") printf '%s\\n' 'Azure deployment stack commands' ;;
   "provider list"*)
@@ -891,6 +914,7 @@ import base64
 import json
 import os
 import sys
+from pathlib import Path
 
 args = sys.argv[1:]
 with open(os.environ["CURL_ARGUMENT_CAPTURE"], "a", encoding="utf-8") as capture:
@@ -946,7 +970,18 @@ if authorization:
     unknown_client = claims.get("azp") == "00000000-0000-4000-8000-000000000000"
 
 screening_response = False
-if "://cp-partner-exchange." in url:
+if has_certificate and not authorization and url.endswith("/partner/v1/messages"):
+    if os.environ.get("CURL_READINESS_NOTICE"):
+        print("curl notice", file=sys.stderr)
+    counter_path = Path(os.environ["CURL_READINESS_COUNT"])
+    count = int(counter_path.read_text()) if counter_path.exists() else 0
+    counter_path.write_text(str(count + 1))
+    status = 502 if count < int(os.environ.get("CURL_READINESS_502_COUNT", "0")) else 401
+    status = int(os.environ.get("CURL_READINESS_STATUS", status))
+    if output and status == 401:
+        with open(output, "w", encoding="utf-8") as response:
+            json.dump({"statusCode": 401}, response)
+elif "://cp-partner-exchange." in url:
     status = 200 if fail == "direct partner-exchange" else 7
 elif "azure-api.net" in url:
     status = 200 if fail == "direct API Management" else 403
@@ -1013,7 +1048,7 @@ if screening_response:
     pass
 elif output == "/dev/null":
     pass
-elif output and status == 202:
+elif output and status in (202, 401):
     pass
 elif output:
     open(output, "w", encoding="utf-8").close()
@@ -1032,6 +1067,7 @@ print(status)
         "AZ_SECRET_COUNT": str(tmp_path / "secret-count"),
         "AZ_SECRET_CAPTURE_DIR": str(tmp_path),
         "AZ_EXECUTION_COUNT": str(tmp_path / "execution-count"),
+        "AZ_BACKEND_COUNT": str(tmp_path / "backend-count"),
         "AZ_FILE_MODE_CAPTURE": str(tmp_path / "secret-file-modes"),
         "AZ_TEMP_DIR_CAPTURE": str(tmp_path / "temporary-directory"),
         "CURL_ARGUMENT_CAPTURE": str(tmp_path / "curl-arguments"),
@@ -1047,6 +1083,7 @@ print(status)
             '"tags":{"run":"r123abc"}}]'
         ),
         "CURL_PARTNER_REQUEST_CAPTURE": str(tmp_path / "curl-partner-requests"),
+        "CURL_READINESS_COUNT": str(tmp_path / "curl-readiness-count"),
         "CURL_HEADER_MODE_CAPTURE": str(tmp_path / "curl-header-modes"),
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
