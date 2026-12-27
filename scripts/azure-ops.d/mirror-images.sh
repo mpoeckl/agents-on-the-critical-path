@@ -233,8 +233,8 @@ mirror_start_import() {
     4|75) return "$status" ;;
     10)
       mirror_retryable=true
-      printf '%s\n' "$response" >&"$mirror_report_fd"
-      printf '%s\n' "$response" >&2
+      printf '%s Target: %s\n' "$response" "$mirror" >&"$mirror_report_fd"
+      printf '%s Target: %s\n' "$response" "$mirror" >&2
       return 1
       ;;
     124)

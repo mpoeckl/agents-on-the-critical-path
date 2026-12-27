@@ -383,7 +383,8 @@ def test_mirror_retries_import_when_short_secret_masks_error_code(
     assert result.returncode == 0, result.stdout + result.stderr
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert sum(call[:2] == ["arm", "start"] for call in calls) == 2
-    assert "Too<redacted>Requests" in result.stderr
+    assert result.stderr.count("Too<redacted>Requests") == 1
+    assert "Target: thirdparty/mssql-server" in result.stderr
     assert "Many" not in result.stdout + result.stderr + log.read_text()
     assert "reader" not in result.stdout + result.stderr + log.read_text()
 
@@ -395,7 +396,7 @@ def test_mirror_reports_retryable_poll_error(
     env.update({"MIRROR_OUTCOME": "poll-retry", "CP_WAIT_INTERVAL": "0"})
     result = run_azure("mirror-images", env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "ERROR: (TooManyRequests) retry the poll" in result.stderr
+    assert result.stderr.count("ERROR: (TooManyRequests) retry the poll") == 1
     assert "thirdparty/mssql-server" in result.stderr
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert sum(call[:2] == ["arm", "poll"] for call in calls) == 2
