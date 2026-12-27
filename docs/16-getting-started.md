@@ -36,8 +36,8 @@ The preparation and optional federation setup create or check the following item
 | Resource providers | Registration of the providers that the deployments use; the setup waits for progress until all are registered |
 | Resource group | `rg-critical-path-test` by default (`--resource-group`), in `swedencentral` by default (`--location`), with tags for the project, the purpose and the object IDs of the Azure Local and Kubernetes runtime service principals |
 | Identity | Optional user-assigned managed identity `id-critical-path-github` |
-| Federated credentials | Two GitHub Actions credentials for the `main` branch only, one by names and one by the immutable owner and repository IDs, because GitHub can issue either form of the subject |
-| Role assignments | Contributor and a Role Based Access Control Administrator that cannot assign or remove Owner, User Access Administrator or Role Based Access Control Administrator, both on the resource group; Reader on the subscription |
+| Federated credentials | Optional federation creates two credentials for the `main` branch, one by names and one by immutable owner and repository IDs |
+| Role assignments | Optional federation grants Contributor and a constrained Role Based Access Control Administrator on the resource group, and Reader on the subscription |
 | Repository variables | Optional federation sets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` and `AZURE_LOCATION` |
 
 A second run changes nothing when the setup is correct:
@@ -136,7 +136,7 @@ the resource-specific delete and an ordinary Azure Resource Manager delete. If
 both are refused, remove the resource in the Azure portal and open a support
 request if the provider refuses.
 
-To retire the setup, use `./deploy.sh down --all` and review `./deploy.sh soft-deleted`. [Section 12.9](12-test-environment.md#moving-the-test-environment-to-another-subscription) describes the move to another subscription.
+After `./deploy.sh down --all`, run `./deploy.sh retire` to preview retirement. Once all stacks and other resources are removed, `./deploy.sh --yes retire` removes the optional identity's role assignments and deletes the resource group and identity. Review `./deploy.sh soft-deleted` before retirement; soft-deleted resources are not purged by retirement. [Section 12.9](12-test-environment.md#moving-the-test-environment-to-another-subscription) describes the move to another subscription.
 
 ---
 

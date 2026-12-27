@@ -330,6 +330,8 @@ if args[:3] == ["cognitiveservices", "usage", "list"]:
     sys.exit(0)
 if args[:1] == ["version"]:
     emit({"azure-cli": "2.70.0"})
+elif args[:3] == ["stack", "group", "list"]:
+    emit(state.get("stacks", []))
 elif args[:3] == ["stack", "group", "show"]:
     print("(DeploymentStackNotFound) Deployment stack not found.", file=sys.stderr)
     sys.exit(1)
@@ -1135,6 +1137,61 @@ def test_remove_empty_group_deletes_assignments_and_group_without_github(
     assert deletions
     assert max(deletions) < group_delete
     assert not _calls(environment, "gh")[gh_before:]
+
+
+def test_retire_previews_then_removes_identity_and_assignments(
+    environment: dict[str, str], tmp_path: Path
+) -> None:
+    assert _run(environment).returncode == 0
+    env = environment | {
+        "AZURE_SUBSCRIPTION_ID": SUBSCRIPTION,
+        "AZURE_RESOURCE_GROUP": RESOURCE_GROUP,
+        "AZURE_LOCATION": "swedencentral",
+        "CP_LOG_DIR": str(tmp_path / "logs"),
+    }
+
+    def run(*options: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(ROOT / "deploy.sh"), *options, "retire"],
+            capture_output=True,
+            check=False,
+            text=True,
+            env=env,
+            cwd=ROOT,
+        )
+
+    before = len(_calls(environment, "az"))
+    preview = run()
+    assert preview.returncode == 0, _output(preview)
+    assert not _mutations(_calls(environment, "az")[before:])
+    before = len(_calls(environment, "az"))
+    result = run("--yes")
+    assert result.returncode == 0, _output(result)
+    calls = _calls(environment, "az")[before:]
+    assert any(call[:3] == ["role", "assignment", "delete"] for call in calls)
+    assert any(call[:2] == ["group", "delete"] for call in calls)
+
+
+def test_retire_refuses_existing_stacks(environment: dict[str, str]) -> None:
+    _update_state(environment, group=True, stacks=[{"name": "cp-platform"}])
+    env = environment | {
+        "AZURE_SUBSCRIPTION_ID": SUBSCRIPTION,
+        "AZURE_RESOURCE_GROUP": RESOURCE_GROUP,
+        "AZURE_LOCATION": "swedencentral",
+        "CP_ASSUME_YES": "true",
+    }
+    before = len(_calls(env, "az"))
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/retire.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        cwd=ROOT,
+    )
+    assert result.returncode == 1
+    assert "cp-platform" in _output(result)
+    assert not _mutations(_calls(env, "az")[before:])
 
 
 def test_force_removes_nonempty_group_without_purging_or_calling_github(
