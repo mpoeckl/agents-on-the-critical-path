@@ -378,6 +378,8 @@ def test_site_up_keeps_the_cluster_configuration_of_a_configured_run(
     assert "stack group delete" not in commands
     assert "resource delete" not in commands
     parameters = [line for line in commands.splitlines() if line.startswith("build-params:")]
+    assert parameters[:2] == ["build-params:false::false:{}"] * 2
+    parameters = parameters[2:]
     assert len(parameters) == 3
     assert parameters[0].startswith("build-params:true:")
     assert ":false:" in parameters[0]
@@ -391,6 +393,14 @@ def test_site_up_keeps_the_cluster_configuration_of_a_configured_run(
 
     log.unlink()
     env["AZ_SITE_STATE"] = "Failed"
+    env["AZ_RETRY_BASELINE"] = Path(f"{log}.creates").read_text().strip()
+    text = az.read_text(encoding="utf-8").replace(
+        'state="${AZ_SITE_STATE:-Succeeded}"',
+        'state="${AZ_SITE_STATE:-Succeeded}"\n'
+        '        if [ "$counter" -gt "${AZ_RETRY_BASELINE:-999}" ]; '
+        "then state=Succeeded; fi",
+    )
+    az.write_text(text, encoding="utf-8")
     retry = run_command(UP, env, RUN, "abcdef0-1")
     assert retry.returncode == 0, retry.stdout + retry.stderr
     parameters = [
@@ -398,4 +408,4 @@ def test_site_up_keeps_the_cluster_configuration_of_a_configured_run(
         for line in log.read_text(encoding="utf-8").splitlines()
         if line.startswith("build-params:")
     ]
-    assert parameters[0] == "build-params:false::false:{}"
+    assert parameters[:3] == ["build-params:false::false:{}"] * 3

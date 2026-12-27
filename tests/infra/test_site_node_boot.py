@@ -245,6 +245,13 @@ cp_bounded() {
          {"name":"vm-cp-site-r123abc-1","tags":{"run":"other","layer":"site"}},
          {"name":"vm-cp-site-r123abc-2","tags":{"run":"r123abc","layer":"other"}}]'
 }
+az() {
+  case "$1 $2" in
+    "vm list") echo '[{"name":"vm-cp-site-r123abc-0"},{"name":"vm-cp-site-r123abc-app-0"}]' ;;
+    "vm get-instance-view") echo PowerState/running ;;
+    *) return 1 ;;
+  esac
+}
 site_node_script() {
   printf 'CALL %s %s %s\n' "$1" "$2" "$3" >&2
   printf 'boot\tregistry-https\ttimeout\nboot\tregistry-dns\t10.20.30.40\n'
