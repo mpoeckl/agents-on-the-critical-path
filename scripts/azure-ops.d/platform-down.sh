@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh platform-down"
   cp_init
-  local group stacks dependent resources rows state cleanup_ids managed_ids
+  local group stacks dependent resources state cleanup_ids managed_ids
   local application_id="" rules='{"value":[]}' own_rule=""
   declare -A seen=()
   for group in "$RG_CLOUD" "$RG_SITE"; do
@@ -102,11 +102,7 @@ main() {
     done <<<"$cleanup_ids"
   fi
   cp_stack_down cp-platform "$RG_PLATFORM"
-  # The CLI does not combine --tag with --resource-group, so the tag filter runs in jq.
-  resources="$(az resource list --resource-group "$RG_PLATFORM" -o json --only-show-errors)"
-  rows="$(jq -r '.[] | select((.tags // {}).layer == "platform") | [.name, .type] | @tsv' \
-    <<<"$resources")"
-  printf '%s' "$rows" | cp_table "Remaining resource" "Type"
+  bash "$(dirname "${BASH_SOURCE[0]}")/verify-empty.sh"
 }
 
 main "$@" 2>&1 | cp_sanitise

@@ -2022,6 +2022,95 @@ cp_stack_state() {
   fi
 }
 
+# Lists resources not managed by a remaining stack and role assignments with unknown principals.
+cp_verify_empty_group() {
+  local group="$1" group_data identity resources stacks managed assignments rows role_rows
+  local name type role principal assignment
+  local group_id status=0
+  if group_data="$(az group show --name "$group" -o json --only-show-errors 2>&1)"; then
+    :
+  elif cp_is_not_found "$group_data"; then
+    printf 'Resource group %s is empty.\n' "$group"
+    return 0
+  else
+    printf 'Could not read resource group %s: %s\n' "$group" \
+      "$(cp_wait_error_message "$group_data")" >&2
+    return 1
+  fi
+  identity="$(jq -er '.tags.cpPipelineIdentityName // "id-critical-path-github" |
+    strings | select(test("^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$"))' <<<"$group_data")" || {
+    echo "The pipeline identity tag is invalid." >&2
+    return 1
+  }
+  group_id="$(jq -er '.id | strings | select(length > 0)' <<<"$group_data")" || {
+    echo "The resource group ID is missing." >&2
+    return 1
+  }
+  resources="$(az resource list --resource-group "$group" -o json --only-show-errors)" || return 1
+  stacks="$(az stack group list --resource-group "$group" -o json --only-show-errors)" || return 1
+  jq -e 'type == "array" and all(.[]; (.id | type) == "string")' <<<"$stacks" >/dev/null || {
+    echo "The deployment stack inventory is malformed." >&2
+    return 1
+  }
+  jq -e 'type == "array" and all(.[]; (.id | type) == "string" and
+    (.name | type) == "string" and (.type | type) == "string")' <<<"$resources" >/dev/null || {
+    echo "The resource inventory is malformed." >&2
+    return 1
+  }
+  managed="$(jq -c '[.[] | .resources[]?.id | strings | ascii_downcase]' <<<"$stacks")" || return 1
+  rows="$(jq -r --argjson managed "$managed" --arg identity "${identity,,}" '
+    .[] as $resource |
+    if (($resource.type | ascii_downcase) == "microsoft.managedidentity/userassignedidentities"
+        and ($resource.name | ascii_downcase) == $identity) then
+      empty
+    elif (($resource.type | ascii_downcase) ==
+        "microsoft.managedidentity/userassignedidentities/federatedidentitycredentials"
+        and ($resource.name | ascii_downcase | startswith($identity + "/"))) then
+      empty
+    elif (($resource.type | ascii_downcase) == "microsoft.sql/servers/databases"
+        and ($resource.name | ascii_downcase | endswith("/master") or . == "master")) then
+      empty
+    elif (($resource.type | ascii_downcase) == "microsoft.compute/disks"
+        and (($resource.managedBy // "" | ascii_downcase) as $owner
+          | ($owner != "" and any($managed[]; . == $owner)))) then
+      empty
+    elif (($resource.type | ascii_downcase) == "microsoft.network/networkinterfaces"
+        and ($resource.name | ascii_downcase | test("\\.nic\\.[0-9a-f-]{36}$"))
+        and (($resource.name | ascii_downcase | sub("\\.nic\\.[0-9a-f-]{36}$"; "")) as $endpoint
+          | $managed | any(endswith("/providers/microsoft.network/privateendpoints/" + $endpoint)))) then
+      empty
+    elif (($managed | index($resource.id | ascii_downcase)) == null) then
+      [$resource.name, $resource.type] | @tsv
+    else empty end' <<<"$resources")" || return 1
+  if [ -n "$rows" ]; then
+    status=1
+    while IFS=$'\t' read -r name type; do
+      printf 'Unmanaged resource: %s %s\n' "$type" "$name"
+    done <<<"$rows"
+  fi
+  assignments="$(az role assignment list --scope "$group_id" --fill-principal-name false \
+    -o json --only-show-errors)" || return 1
+  role_rows="$(jq -r --arg scope "${group_id,,}" '
+    if type != "array" then error("Invalid role assignments") else .[] end
+    | select((.scope // "" | ascii_downcase) == $scope)
+    | select((.principalType // "" | ascii_downcase) == "unknown")
+    | [(.roleDefinitionName // "unknown"),
+       (.principalId // "unknown"),
+       (.name // (.id // "" | split("/") | last) | if test("^[A-Za-z0-9-]{1,100}$") then . else "unknown" end)]
+    | @tsv' <<<"$assignments")" || return 1
+  if [ -n "$role_rows" ]; then
+    status=1
+    while IFS=$'\t' read -r role principal assignment; do
+      printf 'Orphaned role assignment: %s principal %s assignment %s\n' \
+        "$role" "$principal" "$assignment"
+    done <<<"$role_rows"
+  fi
+  if [ "$status" -eq 0 ]; then
+    printf 'Resource group %s has no unmanaged resources or orphaned role assignments.\n' "$group"
+  fi
+  return "$status"
+}
+
 # Prints one tab-separated row per failed operation of a deployment and of the module
 # deployments below it, at most four levels deep: resource type, name, status code, error code
 # and the start of the error message.

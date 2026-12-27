@@ -1048,6 +1048,40 @@ def test_status_lists_a_shared_group_once_and_skips_endpoint_interfaces(
     assert "\n\n## Site runs\n" in result.stdout
 
 
+def test_status_omits_automatic_sql_master_and_vm_owned_os_disk(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    vm_id = (
+        "/subscriptions/sub/resourceGroups/rg-test/providers/"
+        "Microsoft.Compute/virtualMachines/build"
+    )
+    env["AZ_STACKS_rg_test"] = json.dumps([{"name": "cp-platform", "resources": [{"id": vm_id}]}])
+    env["AZ_RESOURCES"] = json.dumps(
+        [
+            {"id": vm_id, "name": "build", "type": "Microsoft.Compute/virtualMachines"},
+            {
+                "id": vm_id + "/providers/Microsoft.Compute/disks/os",
+                "name": "build_disk-os-01",
+                "type": "Microsoft.Compute/disks",
+                "managedBy": vm_id,
+            },
+            {
+                "id": (
+                    "/subscriptions/sub/resourceGroups/rg-test/providers/"
+                    "Microsoft.Sql/servers/sql/databases/master"
+                ),
+                "name": "sql/master",
+                "type": "Microsoft.Sql/servers/databases",
+            },
+        ]
+    )
+    result = run_azure("status", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "build_disk-os-01" not in result.stdout
+    assert "sql/master" not in result.stdout
+
+
 def test_status_recognises_tagged_pipeline_identity(fake_az: tuple[dict[str, str], Path]) -> None:
     env, _ = fake_az
     env["AZ_PIPELINE_IDENTITY"] = "custom-pipeline"

@@ -587,6 +587,8 @@ PY
   "group show "*)
     if [ "$query" = "id" ]; then
       printf '%s\\n' '/subscriptions/test/resourceGroups/rg-test'
+    elif [[ " $* " == *" -o json "* ]]; then
+      printf '%s\\n' '{"id":"/subscriptions/test/resourceGroups/rg-test","tags":{}}'
     else
       printf '{}\\n'
     fi
@@ -752,6 +754,11 @@ JSON
     ;;
   "stack group delete") exit 0 ;;
   "stack group list") printf '%s\\n' "${AZ_SITE_STACKS:-[]}" ;;
+  "role assignment list")
+    if [[ " $* " == *" --scope "* && " $* " == *" -o json "* ]]; then
+      printf '%s\\n' "${AZ_GROUP_ASSIGNMENTS:-[]}"
+    fi
+    ;;
   resource\\ list\\ *)
     if [[ " $* " == *" --tag "* && " $* " == *" --resource-group "* ]]; then
       echo "ERROR: you cannot use '--tag' with '--resource-group'" >&2

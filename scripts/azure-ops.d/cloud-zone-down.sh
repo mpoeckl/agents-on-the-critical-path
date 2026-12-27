@@ -46,6 +46,7 @@ main() {
     done <<<"$rows"
     return 1
   fi
+  bash "$(dirname "${BASH_SOURCE[0]}")/verify-empty.sh"
 
   cp_section "Soft-deleted Azure AI services accounts"
   deleted="$(az cognitiveservices account list-deleted -o json --only-show-errors)" || return 1

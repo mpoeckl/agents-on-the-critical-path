@@ -102,6 +102,13 @@ main() {
       elif (($resource.type | ascii_downcase) == "microsoft.managedidentity/userassignedidentities/federatedidentitycredentials"
           and ($resource.name | ascii_downcase | startswith($identity + "/"))) then
         empty
+      elif (($resource.type | ascii_downcase) == "microsoft.sql/servers/databases"
+          and ($resource.name | ascii_downcase | endswith("/master") or . == "master")) then
+        empty
+      elif (($resource.type | ascii_downcase) == "microsoft.compute/disks"
+          and (($resource.managedBy // "" | ascii_downcase) as $owner
+            | ($owner != "" and any($managed[]; . == $owner)))) then
+        empty
       elif (($resource.type | ascii_downcase) == "microsoft.network/networkinterfaces"
           and ($resource.name | ascii_downcase | test("\\.nic\\.[0-9a-f-]{36}$"))
           and (($resource.name | ascii_downcase | sub("\\.nic\\.[0-9a-f-]{36}$"; "")) as $endpoint

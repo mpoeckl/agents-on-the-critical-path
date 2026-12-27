@@ -737,11 +737,15 @@ PY
   "group show "*)
     if [ "$query" = "id" ]; then
       printf '%s\\n' "$AZ_GROUP_ID"
+    elif [[ " $* " == *" -o json "* ]]; then
+      printf '{"id":"%s","tags":{}}\\n' "$AZ_GROUP_ID"
     fi
     ;;
   "identity list "*) printf '%s\\n' "${AZ_PRINCIPAL_ID:-12345678-9abc-4def-8123-456789abcdef}" ;;
   "role assignment list")
-    if [[ "$query" == *"Azure Deployment Stack Owner"* ]]; then
+    if [[ " $* " == *" --scope "* && " $* " == *" -o json "* ]]; then
+      printf '%s\\n' "${AZ_GROUP_ASSIGNMENTS:-[]}"
+    elif [[ "$query" == *"Azure Deployment Stack Owner"* ]]; then
       printf '%s\\n' "${AZ_ROLE_OWNER:-None}"
     elif [[ "$query" == *"roleDefinitionName=='Owner'"* ]]; then
       printf '%s\\n' "${AZ_DEPLOYER_OWNER:-None}"
@@ -1427,25 +1431,57 @@ def test_platform_down_refuses_while_dependent_stacks_exist(
     assert not any(call[:3] == ["stack", "group", "delete"] for call in read_az_calls(log_path))
 
 
-def test_platform_down_lists_remaining_platform_resources(
+def test_platform_down_lists_untagged_disk_leftover_and_fails(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log_path = fake_az
     env["AZ_RESOURCES"] = json.dumps(
         [
             {
-                "name": "kv-cp-abc12345",
-                "type": "Microsoft.KeyVault/vaults",
-                "tags": {"layer": "platform"},
-            },
-            {"name": "unrelated", "type": "Example/resource", "tags": None},
+                "id": f"{env['AZ_GROUP_ID']}/providers/Microsoft.Compute/disks/orphan-disk",
+                "name": "orphan-disk",
+                "type": "Microsoft.Compute/disks",
+                "tags": None,
+            }
         ]
     )
     result = run_azure("platform-down", env)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
     assert any(call[:3] == ["stack", "group", "delete"] for call in read_az_calls(log_path))
-    assert "| kv-cp-abc12345 | Microsoft.KeyVault/vaults |" in result.stdout
-    assert "unrelated" not in result.stdout
+    assert "Unmanaged resource: Microsoft.Compute/disks orphan-disk" in result.stdout
+    assert "not empty" not in result.stdout.lower()
+
+
+def test_verify_empty_reports_orphaned_group_role_assignments(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    assignments_path = f"{env['AZ_GROUP_ID']}/providers/Microsoft.Authorization/roleAssignments"
+    env["AZ_GROUP_ASSIGNMENTS"] = json.dumps(
+        [
+            {
+                "id": f"{assignments_path}/orphan",
+                "name": "orphan",
+                "scope": env["AZ_GROUP_ID"],
+                "principalType": "Unknown",
+                "principalId": GUID,
+                "roleDefinitionName": "Reader",
+            },
+            {
+                "id": f"{assignments_path}/inherited",
+                "name": "inherited",
+                "scope": "/subscriptions/active-subscription",
+                "principalType": "Unknown",
+                "principalId": GUID,
+                "roleDefinitionName": "Reader",
+            },
+        ]
+    )
+    result = run_azure("verify-empty", env)
+    assert result.returncode == 1
+    assert "Orphaned role assignment: Reader" in result.stdout
+    assert "assignment orphan" in result.stdout
+    assert "inherited" not in result.stdout
 
 
 @pytest.mark.parametrize("shared_group", [False, True])
@@ -1521,7 +1557,7 @@ def test_platform_down_removes_only_own_automatic_smart_detection(
         ]
     )
     result = run_azure("platform-down", env)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
     calls = read_az_calls(log_path)
     deleted = {
         call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
@@ -1538,6 +1574,7 @@ def test_platform_down_removes_only_own_automatic_smart_detection(
         assert f"Deleted {rule_type} Failure Anomalies - appi-cp-abc12345" in result.stdout
         assert group_id not in result.stdout
         assert own_rule["id"] not in result.stdout
+    assert "Unmanaged resource:" in result.stdout
     stack_delete = next(
         index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
     )
@@ -1589,7 +1626,7 @@ def test_platform_down_keeps_group_when_alert_references_cannot_be_listed(
     else:
         env["AZ_METRIC_ALERTS"] = json.dumps(inventory)
     result = run_azure("platform-down", env)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
     assert (
         "Microsoft.Insights/actionGroups Application Insights Smart Detection kept because "
         "its references could not be verified."
@@ -1599,6 +1636,7 @@ def test_platform_down_keeps_group_when_alert_references_cannot_be_listed(
     assert [call[call.index("--ids") + 1] for call in deletes] == [own_rule["id"]]
     assert any(call[:3] == ["stack", "group", "delete"] for call in calls)
     assert "REST listing failed" not in result.stdout
+    assert "Unmanaged resource: Microsoft.Insights/actionGroups" in result.stdout
 
 
 @pytest.mark.parametrize(
