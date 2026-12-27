@@ -620,6 +620,10 @@ import json
 import os
 import sys
 
+if sys.argv[1:] == ["--version"]:
+    print("Bicep CLI version 0.40.2")
+    raise SystemExit(0)
+
 output = os.environ.get("CP_BICEP_OUTPUT")
 if output is None:
     parameter_file = next(
@@ -674,6 +678,37 @@ for ((index = 1; index <= $#; index++)); do
   fi
 done
 case "$1 $2 $3" in
+  "version --output json") printf '%s\\n' '{"azure-cli":"2.70.0"}' ;;
+  "stack group --help") printf '%s\\n' 'Azure deployment stack commands' ;;
+  "provider list"*)
+    python3 - <<'PY'
+import json
+import re
+from pathlib import Path
+
+text = Path("scripts/bootstrap-test-subscription.sh").read_text(encoding="utf-8")
+loop = re.search(r"for ns in (.*?); do", text, re.S)
+assert loop is not None
+names = re.findall(r"Microsoft\\.[A-Za-z]+", loop.group(1))
+print(json.dumps([{"namespace": name, "registrationState": "Registered"} for name in names]))
+PY
+    ;;
+  "provider show "*)
+    if [[ "$*" == *"--query registrationState"* ]]; then printf '%s\\n' 'Registered'
+    else printf '{}\\n'; fi
+    ;;
+  "keyvault show-deleted "*)
+    echo "ERROR: (ResourceNotFound) Key Vault was not found." >&2
+    exit 1
+    ;;
+  "cognitiveservices account show-deleted "*)
+    echo "ERROR: (ResourceNotFound) Azure AI account was not found." >&2
+    exit 1
+    ;;
+  "apim deletedservice show "*)
+    echo "ERROR: (ResourceNotFound) API Management service was not found." >&2
+    exit 1
+    ;;
   "account show "*)
     printf '{"user":{"type":"%s","name":"%s"}}\\n' \
       "${AZ_USER_TYPE:-servicePrincipal}" "${AZ_USER_NAME:-pipeline-client-id}"
@@ -776,7 +811,13 @@ case "$1 $2 $3" in
     exit 0
     ;;
   "deployment group what-if")
-    printf '%s\\n' "$AZ_WHATIF"
+    if [ -n "${AZ_DEPLOYMENT_WHATIF:-}" ]; then
+      printf '%s\\n' "$AZ_DEPLOYMENT_WHATIF"
+    else
+      cat <<'JSON'
+{"changes":[{"resourceId":"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.KeyVault/vaults/kv-cp-12345678"}]}
+JSON
+    fi
     ;;
   resource\\ list\\ *)
     if [[ " $* " == *" --tag "* && " $* " == *" --resource-group "* ]]; then

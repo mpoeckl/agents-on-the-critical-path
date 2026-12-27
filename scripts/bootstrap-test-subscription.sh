@@ -4,8 +4,9 @@
 #
 # Prerequisites: subscription Owner, or Contributor together with User Access
 # Administrator or Role Based Access Control Administrator; directory read access
-# to service principals; az and jq. Federation setup also needs curl and the
-# GitHub CLI signed in with repository administration rights, or use --skip-github.
+# to service principals; az, bicep, python3, openssl, timeout and jq. Federation
+# setup also needs curl and the GitHub CLI signed in with repository administration
+# rights, or use --skip-github.
 #
 # Setup registers the deployment providers, creates the resource group with project,
 # purpose and Azure Local and Kubernetes runtime service principal object ID tags,
@@ -114,11 +115,21 @@ if [ "$MODE" = check ]; then
   set -E
   trap 'exit 2' ERR
 fi
-tools=(az jq)
+tools=(az jq bicep python3 openssl timeout)
 [ "$NO_FEDERATION" -eq 1 ] || tools+=(curl)
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || { echo "$tool is required." >&2; [ "$MODE" = check ] && exit 2 || exit 1; }
 done
+az_version=$(az version --output json --only-show-errors) || {
+  echo "Could not read the Azure CLI version." >&2; [ "$MODE" = check ] && exit 2 || exit 1
+}
+jq -e '."azure-cli" | strings | test("^[0-9]+\\.[0-9]+\\.[0-9]+")' <<<"$az_version" >/dev/null || {
+  echo "Could not read the Azure CLI version." >&2; [ "$MODE" = check ] && exit 2 || exit 1
+}
+az stack group --help >/dev/null 2>&1 || {
+  echo "The Azure CLI does not provide deployment stack commands." >&2
+  [ "$MODE" = check ] && exit 2 || exit 1
+}
 
 # Passing the subscription explicitly avoids changing the user's CLI configuration.
 account=$(az account show --subscription "$SUBSCRIPTION" -o json)
@@ -283,9 +294,54 @@ capability() {
   [ "$4" = OK ] || GAPS=1
 }
 
+regional_template_resource_types() {
+  python3 - "$ROOT/infra/platform/main.bicep" "$ROOT/infra/cloud-zone/main.bicep" <<'PY'
+import json
+import subprocess
+import sys
+
+types = set()
+for path in sys.argv[1:]:
+    result = subprocess.run(
+        ["bicep", "build", "--stdout", path],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    if result.returncode:
+        raise SystemExit(1)
+    template = json.loads(result.stdout)
+
+    def visit(value):
+        if isinstance(value, dict):
+            resource_type = value.get("type")
+            if (
+                isinstance(resource_type, str)
+                and isinstance(value.get("apiVersion"), str)
+                and "location" in value
+                and resource_type.startswith("Microsoft.")
+                and resource_type.lower() != "microsoft.resources/deployments"
+            ):
+                types.add(resource_type)
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(template)
+
+if not types:
+    raise SystemExit(1)
+for resource_type in sorted(types, key=str.lower):
+    print(f"{resource_type.split('/', 1)[0]}|{resource_type.split('/', 1)[1]}")
+PY
+}
+
 capabilities() {
   local build node host local_location model version sku capacity skus usage data size count row family cores restricted zones
   local models model_usage local_provider total=0 families='{}' current need limit free complete=1 advice=""
+  local provider resource_type regional resources
   printf '\n| Capability | Needed | Available | Result |\n| --- | --- | --- | --- |\n'
   if ! build=$(parameter infra/platform/test.bicepparam buildMachineSize) ||
      ! node=$(parameter infra/sites/cloud/test.bicepparam nodeSize) ||
@@ -382,6 +438,32 @@ capabilities() {
       any(.locations[]?; (ascii_downcase | gsub("[^a-z0-9]"; "")) == ($location | ascii_downcase | gsub("[^a-z0-9]"; ""))))
   ' <<<"$local_provider" >/dev/null 2>&1; then capability "Azure Local clusters in $local_location" offered offered OK
   else capability "Azure Local clusters in $local_location" offered unknown unavailable; fi
+  if [ "$MODE" = check ]; then
+    if ! resources="$(regional_template_resource_types)"; then
+      capability "Compiled regional resource types" available unavailable unavailable
+      return
+    fi
+    declare -A regional_metadata=()
+    while IFS='|' read -r provider resource_type; do
+      if [ -z "${regional_metadata[$provider]+set}" ]; then
+        regional_metadata[$provider]="$(az provider show --namespace "$provider" \
+          --expand resourceTypes/locations --subscription "$SUBSCRIPTION" -o json 2>/dev/null)" ||
+          regional_metadata[$provider]='{}'
+      fi
+      regional=${regional_metadata[$provider]}
+      if jq -e --arg type "$resource_type" --arg location "$LOCATION" '
+        any(.resourceTypes[]?;
+          ((.resourceType // "") | ascii_downcase) == ($type | ascii_downcase) and
+          any(.locations[]?;
+            (ascii_downcase | gsub("[^a-z0-9]"; "")) ==
+            ($location | ascii_downcase | gsub("[^a-z0-9]"; ""))))
+      ' <<<"$regional" >/dev/null 2>&1; then
+        capability "$provider/$resource_type in $LOCATION" offered offered OK
+      else
+        capability "$provider/$resource_type in $LOCATION" offered unavailable unavailable
+      fi
+    done <<<"$resources"
+  fi
   [ -z "$advice" ] || printf '%s' "$advice"
 }
 

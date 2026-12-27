@@ -291,8 +291,10 @@ main() {
     cp_fail "Usage: ./deploy.sh platform-up [--force]"
   cp_init
   cp_deadline 75
+  cp_deployment_tool_preflight || cp_fail "Deployment tool preflight failed."
+  cp_deployment_provider_preflight || cp_fail "Resource provider preflight failed."
   local started="$SECONDS" group_id principal_id principal_type principal_info stacks dependent
-  local generation outputs output_names rows stack_status=0
+  local generation outputs output_names rows stack_status=0 parameters_file
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" ||
     cp_fail "Could not check site deployment stacks."
   dependent="$(jq -er '[.[] | select(.name |
@@ -309,6 +311,14 @@ main() {
   group_id="$(az group show --name "$RG_PLATFORM" --query id -o tsv --only-show-errors)"
   [ -n "$group_id" ] && [ "$group_id" != "None" ] ||
     cp_fail "The platform resource group could not be read."
+  generation="$(cp_generation cp-platform "$RG_PLATFORM")"
+  [[ "$generation" =~ ^g[0-9a-f]{6}$ ]] || cp_fail "The platform generation is invalid."
+  trap cleanup_platform_files EXIT
+  new_temporary_file
+  parameters_file="$new_temporary_file_path"
+  build_parameters "$generation" "$parameters_file"
+  cp_deployment_soft_delete_preflight "$RG_PLATFORM" "$root/infra/platform/main.bicep" \
+    "$parameters_file" "$CP_LOCATION" || cp_fail "Platform soft-delete preflight failed."
   principal_info="$(deployer_principal_id)" || return $?
   IFS=$'\t' read -r principal_id principal_type <<<"$principal_info"
   if deployer_is_owner "$principal_id" "$group_id"; then
@@ -321,12 +331,6 @@ main() {
   cp_wait_progress "Deployment stack permission" "${CP_STALL_SECONDS:-1200}" \
     stack_permission_visible "$group_id" || return $?
 
-  generation="$(cp_generation cp-platform "$RG_PLATFORM")"
-  [[ "$generation" =~ ^g[0-9a-f]{6}$ ]] || cp_fail "The platform generation is invalid."
-  trap cleanup_platform_files EXIT
-  new_temporary_file
-  parameters_file="$new_temporary_file_path"
-  build_parameters "$generation" "$parameters_file"
   restore_build_disk "$parameters_file"
   update_stack "$parameters_file" "$generation" >/dev/null || stack_status=$?
   if [ "$stack_status" -ne 0 ]; then

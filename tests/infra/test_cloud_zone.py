@@ -542,6 +542,61 @@ if [ -z "$cloud_vnet_id" ]; then
   cloud_vnet_id+='/resourceGroups/rg-test/providers/Microsoft.Network/virtualNetworks/vnet-cp-cloud'
 fi
 case "$1 $2 $3" in
+  "version --output json") printf '%s\\n' '{"azure-cli":"2.70.0"}' ;;
+  "stack group --help") printf '%s\\n' 'Azure deployment stack commands' ;;
+  "provider list"*)
+    python3 - <<'PY'
+import json
+import re
+from pathlib import Path
+
+text = Path("scripts/bootstrap-test-subscription.sh").read_text(encoding="utf-8")
+loop = re.search(r"for ns in (.*?); do", text, re.S)
+assert loop is not None
+names = re.findall(r"Microsoft\\.[A-Za-z]+", loop.group(1))
+print(json.dumps([{"namespace": name, "registrationState": "Registered"} for name in names]))
+PY
+    ;;
+  "provider show "*)
+    if [[ "$*" == *"--query registrationState"* ]]; then printf '%s\\n' 'Registered'
+    else printf '{}\\n'; fi
+    ;;
+  "group show "*)
+    if [ "$query" = "id" ]; then
+      printf '%s\\n' '/subscriptions/test/resourceGroups/rg-test'
+    else
+      printf '{}\\n'
+    fi
+    ;;
+  "rest --method get")
+    printf '%s\\n' '{"value":[{"actions":["*"],"notActions":[]}]}'
+    ;;
+  "deployment group what-if")
+    if [ -n "${AZ_DEPLOYMENT_WHATIF:-}" ]; then
+      printf '%s\\n' "$AZ_DEPLOYMENT_WHATIF"
+    else
+      cat <<'JSON'
+{"changes":[{"resourceId":"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.CognitiveServices/accounts/oai-cp-test"},{"resourceId":"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.ApiManagement/service/apim-cp-test"}]}
+JSON
+    fi
+    ;;
+  "cognitiveservices account show-deleted")
+    requested=""
+    for ((index = 1; index <= $#; index++)); do
+      if [ "${!index}" = "--name" ]; then next=$((index + 1)); requested="${!next}"; fi
+    done
+    if jq -e --arg name "$requested" 'any(.[]; .name == $name)' \
+      <<<"${AZ_DELETED_AI:-[]}" >/dev/null; then
+      jq -c --arg name "$requested" '.[] | select(.name == $name)' <<<"$AZ_DELETED_AI"
+    else
+      echo "ERROR: (ResourceNotFound) Azure AI account was not found." >&2
+      exit 1
+    fi
+    ;;
+  "keyvault show-deleted"| "apim deletedservice show")
+    echo "ERROR: (ResourceNotFound) Resource was not found." >&2
+    exit 1
+    ;;
   "stack group show")
     if [ "$query" = "tags.generation" ]; then printf '%s\\n' "${AZ_CLOUD_GENERATION:-None}"
     elif [ "$query" = "provisioningState" ]; then
@@ -779,6 +834,9 @@ import json
 import os
 import sys
 
+if sys.argv[1:] == ["--version"]:
+    print("Bicep CLI version 0.30.0")
+    raise SystemExit(0)
 if sys.argv[1:] != ["build-params", "infra/cloud-zone/test.bicepparam", "--stdout"]:
     raise SystemExit(2)
 values = {
@@ -1138,6 +1196,18 @@ def test_cloud_zone_up_with_existing_apim_uses_one_disabled_update(
     assert commands.count("stack group create") == 1
     parameters = json.loads(Path(env["AZ_PARAMETER_CAPTURE"]).read_text(encoding="utf-8"))
     assert parameters["parameters"]["apiManagementPublicNetworkAccess"]["value"] == "Disabled"
+
+
+def test_cloud_zone_up_refuses_soft_deleted_computed_openai_name(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_DELETED_AI"] = json.dumps([{"name": "oai-cp-test", "location": "swedencentral"}])
+    result = run_command(UP, env)
+    assert result.returncode == 1
+    assert "Computed Azure AI account name oai-cp-test is soft-deleted" in result.stdout
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert not any(call.startswith("stack group create") for call in calls)
 
 
 def test_cloud_zone_up_refuses_apim_public_network_access(

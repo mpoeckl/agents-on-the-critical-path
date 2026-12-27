@@ -158,6 +158,140 @@ cp_validate_mirror_credentials() {
   fi
 }
 
+cp_deployment_tool_preflight() {
+  local tool version arguments
+  for tool in "${CP_BICEP_BIN:-bicep}" python3 openssl timeout; do
+    command -v "$tool" >/dev/null 2>&1 || {
+      printf 'Required deployment tool is missing: %s.\n' "$tool" >&2
+      return 1
+    }
+    arguments=--version
+    [ "$tool" != openssl ] || arguments=version
+    version="$("$tool" "$arguments" 2>&1)" || {
+      printf 'Could not read the %s version.\n' "$tool" >&2
+      return 1
+    }
+    [ -n "$version" ] || {
+      printf 'Could not read the %s version.\n' "$tool" >&2
+      return 1
+    }
+  done
+  command -v az >/dev/null 2>&1 || {
+    echo "Required deployment tool is missing: az." >&2
+    return 1
+  }
+  version="$(az version --output json --only-show-errors 2>&1)" || {
+    echo "Could not read the Azure CLI version." >&2
+    return 1
+  }
+  jq -e '."azure-cli" | strings | test("^[0-9]+\\.[0-9]+\\.[0-9]+")' \
+    <<<"$version" >/dev/null || {
+    echo "Could not read the Azure CLI version." >&2
+    return 1
+  }
+  az stack group --help >/dev/null 2>&1 || {
+    echo "The Azure CLI does not provide deployment stack commands." >&2
+    return 1
+  }
+}
+
+cp_deployment_provider_preflight() {
+  local root providers namespace state missing="" inventory
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  providers="$(python3 - "$root/scripts/bootstrap-test-subscription.sh" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+match = re.search(r"for ns in (.*?); do", text, re.S)
+if match is None:
+    raise SystemExit(1)
+names = re.findall(r"Microsoft\.[A-Za-z]+", match.group(1))
+if not names or len(names) != len(set(names)):
+    raise SystemExit(1)
+print("\n".join(names))
+PY
+)" || {
+    echo "Could not read the required resource providers." >&2
+    return 1
+  }
+  inventory="$(az provider list --output json --only-show-errors 2>&1)" || {
+    echo "Could not read resource provider registration states." >&2
+    return 1
+  }
+  jq -e 'type == "array" and all(.[]; (.namespace | type) == "string" and
+    (.registrationState | type) == "string")' <<<"$inventory" >/dev/null || {
+    echo "Could not read resource provider registration states." >&2
+    return 1
+  }
+  while IFS= read -r namespace; do
+    [ -n "$namespace" ] || continue
+    state="$(jq -r --arg namespace "$namespace" \
+      '[.[] | select((.namespace | ascii_downcase) == ($namespace | ascii_downcase))][0].registrationState // ""' \
+      <<<"$inventory")"
+    [ "${state,,}" = registered ] || missing+="$namespace"$'\n'
+  done <<<"$providers"
+  if [ -n "$missing" ]; then
+    printf 'Required resource providers are not registered:\n%s' "$missing" >&2
+    return 1
+  fi
+}
+
+cp_deployment_soft_delete_preflight() {
+  local resource_group="$1" template="$2" parameters="$3" location="$4"
+  local changes name type result
+  changes="$(az deployment group what-if --resource-group "$resource_group" \
+    --name cp-read-only-preflight --template-file "$template" \
+    --parameters "@$parameters" --result-format ResourceIdOnly \
+    --output json --only-show-errors 2>&1)" || {
+    printf 'Could not calculate deployment resource names for the soft-delete preflight.\n%s\n' \
+      "$(cp_wait_error_message "$changes")" >&2
+    return 1
+  }
+  jq -e '(.changes | type) == "array"' <<<"$changes" >/dev/null || {
+    echo "Could not read computed resource names from the deployment preflight." >&2
+    return 1
+  }
+  while IFS=$'\t' read -r type name; do
+    [ -n "$name" ] || continue
+    case "${type,,}" in
+      microsoft.keyvault/vaults)
+        result="$(az keyvault show-deleted --name "$name" --location "$location" \
+          --output json --only-show-errors 2>&1)" && {
+          printf 'Computed Key Vault name %s is soft-deleted and blocks deployment.\n' "$name" >&2
+          return 1
+        }
+        ;;
+      microsoft.cognitiveservices/accounts)
+        result="$(az cognitiveservices account show-deleted --name "$name" --location "$location" \
+          --output json --only-show-errors 2>&1)" && {
+          printf 'Computed Azure AI account name %s is soft-deleted and blocks deployment.\n' "$name" >&2
+          return 1
+        }
+        ;;
+      microsoft.apimanagement/service)
+        result="$(az apim deletedservice show --location "$location" --service-name "$name" \
+          --output json --only-show-errors 2>&1)" && {
+          printf 'Computed API Management name %s is soft-deleted and blocks deployment.\n' "$name" >&2
+          return 1
+        }
+        ;;
+      *) continue ;;
+    esac
+    cp_is_not_found "$result" || {
+      printf 'Could not check soft-deleted name %s (code %s).\n' "$name" \
+        "$(cp_az_error_code "$result")" >&2
+      return 1
+    }
+  done < <(jq -r '
+    .changes[]?
+    | (.resourceId // "") as $id
+    | select($id | test("/providers/Microsoft\\.(KeyVault/vaults|CognitiveServices/accounts|ApiManagement/service)/"; "i"))
+    | [($id | capture("/providers/(?<type>Microsoft\\.[^/]+/[^/]+)/").type),
+       ($id | split("/")[-1])] | @tsv
+  ' <<<"$changes")
+}
+
 cp_init() {
   set -euo pipefail
   RG_PLATFORM="${PLATFORM_RESOURCE_GROUP:-${AZURE_RESOURCE_GROUP:-}}"

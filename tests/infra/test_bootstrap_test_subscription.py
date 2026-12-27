@@ -224,6 +224,7 @@ def environment(tmp_path: Path) -> dict[str, str]:
 FAKE_CLI = """#!/usr/bin/env python3
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -330,6 +331,8 @@ if args[:3] == ["cognitiveservices", "usage", "list"]:
     sys.exit(0)
 if args[:1] == ["version"]:
     emit({"azure-cli": "2.70.0"})
+elif args[:3] == ["stack", "group", "--help"]:
+    print("Azure deployment stack commands")
 elif args[:3] == ["stack", "group", "list"]:
     emit(state.get("stacks", []))
 elif args[:3] == ["stack", "group", "show"]:
@@ -384,7 +387,61 @@ elif args[:2] == ["provider", "register"]:
     save()
 elif args[:2] == ["provider", "show"]:
     if option("--expand"):
-        emit({"resourceTypes": [{"resourceType": "clusters", "locations": ["West Europe"]}]})
+        provider = option("--namespace")
+        if provider == "Microsoft.AzureStackHCI":
+            types = ["clusters"]
+            locations = ["West Europe"]
+        else:
+            type_map = state.setdefault("regional_resource_types", {})
+            if not type_map:
+                for template_path in (
+                    Path.cwd() / "infra/platform/main.bicep",
+                    Path.cwd() / "infra/cloud-zone/main.bicep",
+                ):
+                    result = subprocess.run(
+                        ["bicep", "build", "--stdout", str(template_path)],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                    )
+                    if result.returncode:
+                        sys.exit(2)
+                    template = json.loads(result.stdout)
+
+                    def visit(value):
+                        if isinstance(value, dict):
+                            resource_type = value.get("type")
+                            if (
+                                isinstance(resource_type, str)
+                                and isinstance(value.get("apiVersion"), str)
+                                and "location" in value
+                                and resource_type.startswith("Microsoft.")
+                            ):
+                                namespace, resource_type = resource_type.split("/", 1)
+                                type_map.setdefault(namespace, set()).add(resource_type)
+                            for child in value.values():
+                                visit(child)
+                        elif isinstance(value, list):
+                            for child in value:
+                                visit(child)
+
+                    visit(template)
+                type_map = {
+                    namespace: sorted(types) for namespace, types in type_map.items()
+                }
+                state["regional_resource_types"] = type_map
+                save()
+            types = type_map.get(provider, [])
+            if provider == "Microsoft.ApiManagement" and state.get("apim_region_missing"):
+                locations = []
+            else:
+                locations = ["swedencentral"]
+        if provider == "Microsoft.ApiManagement" and state.get("apim_region_missing"):
+            locations = []
+        emit({"resourceTypes": [
+            {"resourceType": resource_type, "locations": locations}
+            for resource_type in types
+        ]})
     else:
         status = "NotRegistered"
         if option("--namespace") in state.get("providers", []):
@@ -711,10 +768,29 @@ def test_check_refuses_permission_quota_and_region_gaps(
     assert not _calls(environment, "curl")
 
 
+def test_check_reports_api_management_region_gap(environment: dict[str, str]) -> None:
+    assert _run(environment, "--no-federation").returncode == 0
+    _update_state(environment, apim_region_missing=True)
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 1, _output(result)
+    assert "Microsoft.ApiManagement/service in swedencentral" in _output(result)
+    assert "unavailable" in _output(result)
+
+
 def test_check_refuses_missing_tool(environment: dict[str, str], tmp_path: Path) -> None:
     fake_bin = tmp_path / "limited-bin"
     fake_bin.mkdir()
-    for name in ("bash", "date", "dirname", "sed", "jq", "python3"):
+    for name in (
+        "bash",
+        "date",
+        "dirname",
+        "sed",
+        "jq",
+        "python3",
+        "bicep",
+        "openssl",
+        "timeout",
+    ):
         executable = shutil.which(name)
         assert executable
         (fake_bin / name).symlink_to(executable)

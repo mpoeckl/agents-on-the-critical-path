@@ -6,6 +6,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/_partner.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/_provisioning.sh"
 
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CP_BICEP_BIN="${CP_BICEP_BIN:-bicep}"
+cloud_preflight_done=false
+
 if [ "$#" -gt 1 ]; then
   echo "Usage: cloud-zone-up [<release version>]" >&2
   exit 2
@@ -81,12 +85,20 @@ PY
 
 deploy_stack() {
   local parameters_file="$1"
-  bicep build-params infra/cloud-zone/test.bicepparam --stdout |
+  "$CP_BICEP_BIN" build-params infra/cloud-zone/test.bicepparam --stdout |
     jq -er '.parametersJson | select(type == "string" and length > 0)' >"$parameters_file" || {
     echo "Unable to compile the cloud-zone parameter file."
     return 1
   }
-  cp_stack_up cp-cloud "$RG_CLOUD" infra/cloud-zone/main.bicep \
+  if [ "$cloud_preflight_done" = false ]; then
+    cp_deployment_soft_delete_preflight "$RG_CLOUD" "$root/infra/cloud-zone/main.bicep" \
+      "$parameters_file" "$CP_LOCATION" || {
+      echo "Cloud-zone soft-delete preflight failed." >&2
+      return 1
+    }
+    cloud_preflight_done=true
+  fi
+  cp_stack_up cp-cloud "$RG_CLOUD" "$root/infra/cloud-zone/main.bicep" \
     "$parameters_file" denyWriteAndDelete \
     Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write \
     Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete \
@@ -109,6 +121,37 @@ execution_finished() {
   local status
   status="$(execution_status "$1" "$2")" || return 1
   [[ "$status" == Succeeded || "$status" == Failed || "$status" == Stopped ]]
+}
+
+cloud_stack_permission_visible() {
+  local group_id="$1" response
+  response="$(az rest --method get \
+    --url "https://management.azure.com${group_id}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01" \
+    --output json --only-show-errors)" || return $?
+  python3 -c '
+import fnmatch
+import json
+import sys
+
+try:
+    permissions = json.load(sys.stdin)["value"]
+    action = "microsoft.resources/deploymentstacks/managedenysetting/action"
+    for permission in permissions:
+        actions = permission["actions"]
+        excluded = permission.get("notActions", [])
+        if (not isinstance(actions, list) or not isinstance(excluded, list)
+                or not all(isinstance(item, str) for item in actions + excluded)):
+            raise ValueError()
+        matches = lambda patterns: any(fnmatch.fnmatchcase(action, item.lower()) for item in patterns)
+        if matches(actions) and not matches(excluded):
+            print("deployment stack permission visible")
+            sys.exit(0)
+    print("deployment stack permission not visible")
+    sys.exit(1)
+except (KeyError, TypeError, ValueError):
+    print("ERROR: (InvalidPermissions) Could not read effective deployment permissions.", file=sys.stderr)
+    sys.exit(2)
+' <<<"$response"
 }
 
 # The worker apps and the telemetry collector; each must report a healthy latest revision.
@@ -155,8 +198,10 @@ report_failed_resources() {
 main() {
   cp_deadline 75 || return 1
 
+  cp_deployment_tool_preflight || cp_fail "Deployment tool preflight failed."
+  cp_deployment_provider_preflight || cp_fail "Resource provider preflight failed."
   local version="${1:-}" state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
-  local job execution job_status healthy provisioning_log follower wait_status
+  local job execution job_status healthy provisioning_log follower wait_status group_id
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
   [ "$state" = "succeeded" ] || {
     echo "The cp-platform stack must have succeeded. Run ./deploy.sh platform-up first."
@@ -193,6 +238,16 @@ main() {
     echo "The platform telemetry outputs are missing. Run ./deploy.sh platform-up first."
     return 1
   fi
+  group_id="$(az group show --name "$RG_CLOUD" --query id --output tsv --only-show-errors)" || {
+    echo "Could not read the cloud resource group."
+    return 1
+  }
+  [ -n "$group_id" ] && [ "$group_id" != None ] || {
+    echo "The cloud resource group could not be read."
+    return 1
+  }
+  cp_wait_progress "Cloud deployment stack permission" "${CP_STALL_SECONDS:-1200}" \
+    cloud_stack_permission_visible "$group_id" || return $?
   CP_TELEMETRY_COLLECTOR_IMAGE="$(telemetry_collector_image)" || return 1
   jq -e 'type == "object" and length > 0 and all(.[]; type == "string" and length > 0)' \
     <<<"$CP_QUEUE_IDS" >/dev/null || {
