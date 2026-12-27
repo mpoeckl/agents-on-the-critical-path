@@ -341,6 +341,11 @@ elif args[:3] == ["stack", "group", "list"]:
 elif args[:3] == ["stack", "group", "show"]:
     print("(DeploymentStackNotFound) Deployment stack not found.", file=sys.stderr)
     sys.exit(1)
+elif args[:3] == ["backup", "item", "list"]:
+    if state.get("backup_list_fails"):
+        print("ERROR: (ServiceUnavailable) Backup inventory is unavailable.", file=sys.stderr)
+        sys.exit(1)
+    emit(state.get("backup_items", []))
 elif args[:2] == ["account", "show"]:
     if state.get("account_read_fails"):
         sys.exit(1)
@@ -543,6 +548,10 @@ elif args[:2] == ["resource", "list"]:
     if state.get("extra_resources"):
         resources.append({"id": rg_id + "/providers/Microsoft.Storage/storageAccounts/other",
                           "name": "other", "type": "Microsoft.Storage/storageAccounts"})
+    if state.get("recovery_vault"):
+        resources.append({"id": rg_id + "/providers/Microsoft.RecoveryServices/vaults/"
+                          + state["recovery_vault"], "name": state["recovery_vault"],
+                          "type": "Microsoft.RecoveryServices/vaults"})
     emit(resources)
 elif args[:2] == ["keyvault", "list-deleted"] or args[:3] in (
     ["cognitiveservices", "account", "list-deleted"], ["apim", "deletedservice", "list"]
@@ -1483,6 +1492,39 @@ def test_force_removes_nonempty_group_without_purging_or_calling_github(
     assert any(call[:2] == ["group", "delete"] for call in calls)
     assert not any("purge" in call for call in calls)
     assert not _calls(environment, "gh")[gh_before:]
+
+
+def test_remove_with_force_refuses_deployment_stacks_before_any_delete(
+    environment: dict[str, str],
+) -> None:
+    assert _run(environment).returncode == 0
+    _update_state(environment, stacks=[{"name": "cp-platform"}])
+    az_before = len(_calls(environment, "az"))
+    result = _run(environment, "--remove", "--yes", "--force")
+    calls = _calls(environment, "az")[az_before:]
+    assert result.returncode == 1
+    assert "cp-platform" in _output(result)
+    assert any(call[:3] == ["stack", "group", "list"] for call in calls)
+    assert not _mutations(calls)
+
+
+def test_remove_refuses_recovery_vault_with_protected_backup_items(
+    environment: dict[str, str],
+) -> None:
+    assert _run(environment).returncode == 0
+    _update_state(
+        environment,
+        recovery_vault="recovery-vault",
+        backup_items=[{"name": "protected-item"}],
+    )
+    az_before = len(_calls(environment, "az"))
+    result = _run(environment, "--remove", "--yes", "--force")
+    calls = _calls(environment, "az")[az_before:]
+    assert result.returncode == 1
+    assert "recovery-vault" in _output(result)
+    assert "1 protected backup item" in _output(result)
+    assert any(call[:3] == ["backup", "item", "list"] for call in calls)
+    assert not _mutations(calls)
 
 
 def test_remove_lists_soft_deleted_resources_without_purging(environment: dict[str, str]) -> None:

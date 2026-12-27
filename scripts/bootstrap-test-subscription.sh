@@ -27,9 +27,10 @@
 #
 # --check changes nothing and reports the setup and capabilities. --remove previews
 # removal; --remove --yes removes the identity's role assignments and resource
-# group after deployments have been removed. --force also permits other resources
-# in that group to be deleted. Removal never changes GitHub and lists soft-deleted
-# resources and purge commands without purging them.
+# group after deployments and protected backup items have been removed. --force also
+# permits other resources in that group to be deleted, but never bypasses deployment
+# stack or protected backup item checks. Removal never changes GitHub and lists
+# soft-deleted resources and purge commands without purging them.
 # Every mode reports capabilities; compiled regional resource checks run in --check.
 # The table never requests quota.
 #
@@ -863,10 +864,14 @@ soft_deleted() {
 }
 
 remove() {
-  local group_exists group resources identities identity principal roles id
+  local group_exists group resources identities identity principal roles id stacks stack_names
+  local vault_names vault backup_items backup_count
   group_exists=$(az group exists --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o tsv) || return 1
   resources='[]'
   identity='{}'
+  stacks='[]'
+  stack_names=''
+  vault_names=''
   case "$group_exists" in
     true)
       group=$(az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json) || return 1
@@ -875,6 +880,17 @@ remove() {
       jq -e 'type == "array" and all(.[]; (.type | type) == "string" and (.type | length) > 0 and (.name | type) == "string" and (.name | length) > 0)' <<<"$resources" >/dev/null || {
         echo "Resource inventory is malformed; refusing removal." >&2; return 1
       }
+      stacks=$(az stack group list --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" \
+        --only-show-errors -o json) || {
+        echo "Could not inspect deployment stacks; refusing removal." >&2; return 1
+      }
+      jq -e 'type == "array" and all(.[]; (.name | type) == "string" and (.name | length) > 0)' \
+        <<<"$stacks" >/dev/null || {
+        echo "Deployment stack inventory is malformed; refusing removal." >&2; return 1
+      }
+      stack_names=$(jq -r '.[].name' <<<"$stacks") || return 1
+      vault_names=$(jq -r '.[] | select((.type | ascii_downcase) ==
+        "microsoft.recoveryservices/vaults") | .name' <<<"$resources") || return 1
       identities=$(az identity list --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json) || return 1
       jq -e 'type == "array" and all(.[]; (.name | type) == "string" and (.name | length) > 0)' <<<"$identities" >/dev/null || {
         echo "Identity inventory is malformed; refusing removal." >&2; return 1
@@ -889,6 +905,34 @@ remove() {
   principal=$(jq -r '.principalId // ""' <<<"$identity")
   echo "Removal preview: resource group $RESOURCE_GROUP and its resources, plus the identity's role assignments in the subscription."
   jq -r '.[] | "  \(.type) \(.name)"' <<<"$resources"
+  if [ -n "$stack_names" ]; then
+    printf 'Deployment stacks block resource group removal:\n'
+    printf '  %s\n' "$stack_names"
+    echo "Remove the deployment stacks before retrying bootstrap --remove; --force does not bypass this check." >&2
+    return 1
+  else
+    echo "Deployment stacks: none"
+  fi
+  while IFS= read -r vault; do
+    [ -n "$vault" ] || continue
+    backup_items=$(az backup item list --resource-group "$RESOURCE_GROUP" --vault-name "$vault" \
+      --subscription "$SUBSCRIPTION" --only-show-errors -o json) || {
+      printf 'Could not inspect backup items in Recovery Services vault %s; refusing removal.\n' \
+        "$vault" >&2
+      return 1
+    }
+    jq -e 'type == "array"' <<<"$backup_items" >/dev/null || {
+      printf 'Backup item inventory for Recovery Services vault %s is malformed; refusing removal.\n' \
+        "$vault" >&2
+      return 1
+    }
+    backup_count=$(jq -er 'length' <<<"$backup_items") || return 1
+    if [ "$backup_count" -gt 0 ]; then
+      printf 'Recovery Services vault %s has %s protected backup item(s); remove them before resource group removal.\n' \
+        "$vault" "$backup_count" >&2
+      return 1
+    fi
+  done <<<"$vault_names"
   if [ -n "$principal" ]; then
     roles=$(az role assignment list --assignee-object-id "$principal" --all --subscription "$SUBSCRIPTION" -o json) || return 1
     jq -e 'type == "array" and all(.[]; (.id | type) == "string" and (.id | length) > 0 and
