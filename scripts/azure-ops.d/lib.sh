@@ -630,9 +630,16 @@ cp_sleep() {
 
 cp_wait_transient_error() {
   local error="$1"
-  grep -Eiq 'AuthorizationFailed|Forbidden|Invalid(Input|Template|ResourceType)|BadRequest|QuotaExceeded' <<<"$error" &&
+  grep -Eiq 'AuthorizationFailed|Unauthorized|Forbidden|Invalid(Input|Template|ResourceType|Parameter)|ValidationFailed|BadRequest|QuotaExceeded' <<<"$error" &&
     return 1
-  grep -Eiq 'TooManyRequests|Throttl(ed|ing)|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+429([^0-9]|$)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+5[0-9]{2}([^0-9]|$)|Conflict|OperationInProgress|connection (reset|aborted)|ConnectionResetError|remote end closed connection' <<<"$error"
+  cp_is_not_found "$error" && return 1
+  grep -Eiq 'HCRP409|OperationInProgress|operation.{0,100}in[ _-]*progress|in[ _-]*progress.{0,100}operation|operation.{0,100}running|running.{0,100}operation' <<<"$error" &&
+    return 0
+  if grep -Eiq 'Conflict|(^|[^0-9])409([^0-9]|$)' <<<"$error"; then
+    [ "${CP_WAIT_ACTIVE:-false}" = true ]
+    return $?
+  fi
+  grep -Eiq 'TooManyRequests|Throttl(ed|ing)|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+429([^0-9]|$)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+5[0-9]{2}([^0-9]|$)|connection (reset|aborted)|ConnectionResetError|remote end closed connection' <<<"$error"
 }
 
 cp_mask_text() {
@@ -967,6 +974,7 @@ cp_wait_progress() {
   shift 2
   cp_max_init || return $?
   local interval="${CP_WAIT_INTERVAL:-15}" progress_interval="${CP_PROGRESS_SECONDS:-60}"
+  local transient_predicate="${CP_WAIT_TRANSIENT_PREDICATE:-cp_wait_transient_error}"
   local directory token previous="" signal="waiting for first observation" error="" last_error=""
   local last_progress="$SECONDS" next_progress="$SECONDS" status now remaining delay
   [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[0-9]+$ &&
@@ -1028,7 +1036,7 @@ cp_wait_progress() {
       last_error="$error"
     fi
     if { (( status != 1 )) || [ -n "$error" ]; } &&
-      ! { [ -n "$error" ] && cp_wait_transient_error "$error"; }; then
+      ! { [ -n "$error" ] && "$transient_predicate" "$error"; }; then
       printf '%s: probe failed (code %s).\n' "$description" \
         "$(cp_az_error_code "$error")" >&2
       [ -z "$error" ] || cp_wait_error_message "$error" >&2

@@ -22,6 +22,55 @@ GUID = "12345678-9ABC-4def-8123-456789abcdef"
 
 
 @pytest.mark.parametrize(
+    ("error", "active", "transient"),
+    [
+        ("ERROR: (Conflict) Resource already exists.", False, False),
+        ("ERROR: (Conflict) Another operation is in progress.", False, True),
+        ("ERROR: (Conflict) Resource already exists.", True, True),
+        ("ERROR: (HTTP 409) Resource already exists.", False, False),
+        ("ERROR: (HCRP409) Provider busy.", False, True),
+        ("ERROR: (Forbidden) Operation in progress.", True, False),
+        ("ERROR: (Unauthorized) Operation in progress.", True, False),
+        ("ERROR: (ResourceNotFound) Operation in progress.", True, False),
+    ],
+)
+def test_wait_transient_error_classifies_conflicts(
+    error: str, active: bool, transient: bool
+) -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_wait_transient_error "$1"', "test", error],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CP_WAIT_ACTIVE": str(active).lower()},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is transient
+
+
+def test_progress_wait_uses_selected_transient_predicate(tmp_path: Path) -> None:
+    script = """
+source "$CP_LIBRARY"
+probe() {
+  if [ ! -f "$CALLS" ]; then
+    : >"$CALLS"
+    echo "ERROR: (Conflict) Provider-specific temporary condition." >&2
+    return 1
+  fi
+}
+custom_predicate() { [[ "$1" == *"Provider-specific temporary condition"* ]]; }
+CP_WAIT_TRANSIENT_PREDICATE=custom_predicate CP_WAIT_INTERVAL=0 cp_wait_progress test 10 probe
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CALLS": str(tmp_path / "calls")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
     "value",
     [
         "cor-0123456789ABCDEFGHJKMNPQRS",
