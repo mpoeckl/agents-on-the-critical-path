@@ -1399,7 +1399,11 @@ def test_node_verify_reports_when_no_source_failed_verification(tmp_path: Path) 
 
 
 def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Path) -> None:
-    message = "Enable succeeded: \n[stdout]\ncontainers not ready or restarted:\nline\n\n[stderr]\n"
+    parts = ("states", "flux", "workloads", "verify", "logs", "monitoring", "agent")
+    sections = "".join(
+        f"Node {part}:\ncontainers not ready or restarted:\nline\n" for part in parts
+    )
+    message = f"Enable succeeded: \n[stdout]\n{sections}\n[stderr]\n"
     response = {"value": [{"code": "ProvisioningState/succeeded", "message": message}]}
     (tmp_path / "run-command.json").write_text(json.dumps(response), encoding="utf-8")
     az = tmp_path / "az"
@@ -1442,7 +1446,8 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
         [
             "bash",
             "-c",
-            'source "$1"; RG_SITE=rg-test; site_node_diagnostics vm-cp-site-r0b1a2c-0',
+            'source "$1"; RG_SITE=rg-test; site_nodes_running() { :; }; '
+            "site_node_diagnostics vm-cp-site-r0b1a2c-0",
             "bash",
             str(COMMANDS / "_site.sh"),
         ],
@@ -1453,35 +1458,79 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Node states:\ncontainers not ready or restarted:\nline" in result.stdout
-    assert "Node logs:\ncontainers not ready or restarted:\nline" in result.stdout
-    assert "Node flux:\ncontainers not ready or restarted:\nline" in result.stdout
-    assert "Node workloads:\ncontainers not ready or restarted:\nline" in result.stdout
-    assert "Node verify:\ncontainers not ready or restarted:\nline" in result.stdout
-    assert "Node monitoring:\ncontainers not ready or restarted:\nline" in result.stdout
-    assert "Node agent:\ncontainers not ready or restarted:\nline" in result.stdout
+    for part in parts:
+        assert f"Node {part}:\ncontainers not ready or restarted:\nline" in result.stdout
     calls = [
         json.loads(line) for line in (tmp_path / "az.log").read_text(encoding="utf-8").splitlines()
     ]
     creates = [call for call in calls if call[:3] == ["vm", "run-command", "create"]]
-    assert len(creates) == 7
-    names = [call[call.index("--run-command-name") + 1] for call in creates]
-    assert names == [
-        "cp-site-node-states",
-        "cp-site-node-flux",
-        "cp-site-node-workloads",
-        "cp-site-node-verify",
-        "cp-site-node-logs",
-        "cp-site-node-monitoring",
-        "cp-site-node-agent",
-    ]
+    assert len(creates) == 1
+    assert creates[0][creates[0].index("--run-command-name") + 1] == "cp-site-node-diagnostics"
+    script = creates[0][creates[0].index("--script") + 1]
+    for part in parts:
+        assert f"printf 'Node {part}:" in script
     assert all(call[call.index("--async-execution") + 1] == "true" for call in creates)
     assert all(call[call.index("--timeout-in-seconds") + 1] == "300" for call in creates)
 
 
-def test_failure_report_runs_node_diagnostics_only_for_a_connected_cluster() -> None:
-    source = (COMMANDS / "_site.sh").read_text(encoding="utf-8")
-    assert '[ "$cluster_state" != Connected ] || site_node_diagnostics "$vm_name"' in source
+@pytest.mark.parametrize(
+    ("cluster", "power", "operation"),
+    [
+        ("Connected", "PowerState/running", "site-node-diagnostics"),
+        ("Connected", "PowerState/deallocated", None),
+        ("Offline", "PowerState/running", "site-node-boot"),
+        ("Offline", "PowerState/deallocated", None),
+    ],
+)
+def test_failure_report_bounds_run_commands_and_skips_stopped_nodes(
+    tmp_path: Path, cluster: str, power: str, operation: str | None
+) -> None:
+    script = r"""
+source "$1"
+CP_RUN_ID=r1a2b3c
+CP_NAME_PREFIX=cp
+RG_SITE=rg-site
+SITE_STACK=cp-site-r1a2b3c
+CP_DEADLINE=$((SECONDS + 60))
+cp_stack_state() { echo succeeded; }
+site_node_power_states() { printf 'vm-cp-site-r1a2b3c-0\t%s\n' "$POWER"; }
+site_monitoring_state() { :; }
+cp_bounded() { "$@"; }
+cp_vm_run_command() {
+  printf '%s %s\n' "$3" "$CP_VM_RUN_COMMAND_TIMEOUT_SECONDS" >> "$CALLS"
+  jq -cn '{value:[{message:"[stdout]\nboot\tcloud-init\tdone\n[stderr]"}]}'
+}
+az() {
+  case "$1 $2" in
+    "connectedk8s show") echo "$CLUSTER" ;;
+    "k8s-configuration flux") echo '[]' ;;
+    "vm list")
+      echo '[{"name":"vm-cp-site-r1a2b3c-0","tags":{"run":"r1a2b3c","layer":"site"}}]' ;;
+    "vm boot-diagnostics") : ;;
+    *) return 1 ;;
+  esac
+}
+site_report_state
+"""
+    calls = tmp_path / "calls"
+    result = subprocess.run(
+        ["bash", "-c", script, "bash", str(COMMANDS / "_site.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ
+        | {"CALLS": str(calls), "CLUSTER": cluster, "POWER": power, "CP_MAX_MINUTES": ""},
+        timeout=10,
+    )
+    if operation is None:
+        assert not calls.exists()
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        recorded = calls.read_text(encoding="utf-8").splitlines()
+        assert len(recorded) == 1
+        name, limit = recorded[0].split()
+        assert name == operation
+        assert 0 < int(limit) <= 60
 
 
 def test_node_logs_show_the_newest_pod_of_each_unfinished_job_first(tmp_path: Path) -> None:
