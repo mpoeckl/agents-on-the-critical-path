@@ -499,6 +499,7 @@ def test_release_signature_check_overrides_then_restores_configuration(
     assert "| marker unchanged | Unchanged |" in result.stdout
     assert "| configuration restored | Restored |" in result.stdout
     assert "r1a2b3c" not in result.stdout
+    assert "Flux" not in result.stdout
     state = json.loads(state_path.read_text())
     assert state["updates"] == [
         {"release-check": {"tag": f"{VERSION}-invalid"}},
