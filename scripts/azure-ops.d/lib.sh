@@ -419,7 +419,7 @@ def code_for(error):
                  error, re.I):
         return code or "ConnectionReset", True
     if re.search(
-        r"TooManyRequests|Throttl(?:ed|ing)"
+        r"TooManyRequests|Too\s+Many\s+Requests|Throttl(?:ed|ing)"
         r"|(?:http(?:/\d+(?:\.\d+)?)?(?:\s+(?:status(?:\s+code)?|error))?"
         r"|status(?:\s+code)?|error|response)\s*[:=]?\s*429(?![0-9])",
         error, re.I
