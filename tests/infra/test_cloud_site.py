@@ -2253,6 +2253,29 @@ def test_site_down_reads_a_failed_stack_from_its_parameters(
     assert cluster_delete < stack_delete
 
 
+def test_site_down_forces_configuration_removal_for_failed_offline_run(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_CONFIGURED"] = "true"
+    env["AZ_SITE_STATE"] = "Failed"
+    env["AZ_CONNECTED_STATUS"] = "Offline"
+    env["AZ_CLUSTER_EXISTS"] = "1"
+    result = run_command(DOWN, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8").splitlines()
+    assert not any(line.startswith("stack group create") for line in commands)
+    flux = [
+        i for i, line in enumerate(commands) if line.startswith("k8s-configuration flux delete")
+    ]
+    extensions = [i for i, line in enumerate(commands) if line.startswith("k8s-extension delete")]
+    cluster = next(i for i, line in enumerate(commands) if line.startswith("resource delete --ids"))
+    stack = next(i for i, line in enumerate(commands) if line.startswith("stack group delete"))
+    assert flux and extensions
+    assert all("--force" in commands[i] for i in flux + extensions)
+    assert max(flux) < min(extensions) < cluster < stack
+
+
 def test_site_down_continues_when_the_configuration_update_fails(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
