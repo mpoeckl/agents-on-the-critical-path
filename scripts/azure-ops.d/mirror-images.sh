@@ -358,6 +358,14 @@ main() {
     ! [[ "$machine" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$ ]]; then
     cp_fail "Invalid platform outputs."
   fi
+  cp_build_machine_lease "$RG_PLATFORM" "$machine" || return $?
+  if cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$machine" mirror-images; then
+    :
+  else
+    run_status=$?
+    case "$run_status" in 4|75) return "$run_status" ;; esac
+    cp_fail "An existing build machine Run Command did not finish."
+  fi
   remaining="$(cp_remaining)"
   (( remaining > 0 )) || cp_fail "The mirror deadline expired."
   state="$(timeout "$remaining" az vm get-instance-view --resource-group "$RG_PLATFORM" \

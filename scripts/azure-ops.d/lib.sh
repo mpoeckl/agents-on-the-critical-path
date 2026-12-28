@@ -1395,6 +1395,112 @@ cp_vm_run_command_read() {
     --expand instanceView -o json --only-show-errors
 }
 
+cp_build_machine_lease() {
+  local resource_group="$1" vm="$2" lease_dir lease_key
+  [[ "$resource_group" =~ ^[A-Za-z0-9_.()-]{1,90}$ &&
+     "$vm" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,63}$ ]] || {
+    echo "Build machine lease received an invalid resource group or VM name." >&2
+    return 2
+  }
+  command -v flock >/dev/null 2>&1 || {
+    echo "Required build machine lease tool is missing: flock. Run ./deploy.sh check." >&2
+    return 1
+  }
+  lease_dir="${CP_BUILD_MACHINE_LEASE_DIR:-${HOME:-}/.cache/agents-on-critical-path}"
+  [ -n "$lease_dir" ] || {
+    echo "Build machine lease directory is unavailable." >&2
+    return 1
+  }
+  (umask 077 && mkdir -p "$lease_dir") || {
+    echo "Build machine lease directory could not be created." >&2
+    return 1
+  }
+  lease_key="$(printf '%s\0%s' "${resource_group,,}" "${vm,,}" |
+    sha256sum | cut -d ' ' -f 1)" || return 1
+  if [ -n "${CP_BUILD_MACHINE_LEASE_KEY:-}" ]; then
+    [ "$CP_BUILD_MACHINE_LEASE_KEY" = "$lease_key" ] || {
+      echo "This command already holds a lease for another build machine." >&2
+      return 1
+    }
+    return 0
+  fi
+  exec {CP_BUILD_MACHINE_LEASE_FD}>"$lease_dir/build-machine-$lease_key.lock" || {
+    echo "Build machine lease could not be opened." >&2
+    return 1
+  }
+  if ! flock -n "$CP_BUILD_MACHINE_LEASE_FD"; then
+    echo "Build machine is already leased by another local command; retry when it finishes." >&2
+    return 75
+  fi
+  CP_BUILD_MACHINE_LEASE_KEY="$lease_key"
+}
+
+cp_build_machine_wait_for_run_commands() {
+  local resource_group="$1" vm="$2" current_name="${3:-inventory}"
+  local resources names name resource status state provisioning
+  local original_group="${CP_VM_RUN_COMMAND_RESOURCE_GROUP:-}"
+  local original_vm="${CP_VM_RUN_COMMAND_VM:-}"
+  local original_name="${CP_VM_RUN_COMMAND_NAME:-}"
+  [[ "$resource_group" == "${RG_PLATFORM:-}" ]] || return 0
+  CP_VM_RUN_COMMAND_RESOURCE_GROUP="$resource_group"
+  CP_VM_RUN_COMMAND_VM="$vm"
+  CP_VM_RUN_COMMAND_NAME="$current_name"
+  if ! resources="$(az resource list --resource-group "$resource_group" \
+    --resource-type Microsoft.Compute/virtualMachines/runCommands \
+    --output json --only-show-errors 2>&1)"; then
+    cp_vm_run_command_failure "$resources"
+    return 1
+  fi
+  jq -e 'type == "array"' <<<"$resources" >/dev/null 2>&1 || {
+    cp_vm_run_command_failure "ERROR: (InvalidRunCommandInventory) malformed resource list"
+    return 1
+  }
+  names="$(jq -r --arg vm "${vm,,}" '
+    [ .[] | select(((.id // "") | ascii_downcase |
+      contains("/virtualmachines/" + $vm + "/runcommands/"))) |
+      ((.name // "") | split("/") | last) ] | unique | .[]
+  ' <<<"$resources")" || return 1
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    [[ "$name" =~ ^[A-Za-z0-9_.-]{1,80}$ ]] || {
+      CP_VM_RUN_COMMAND_NAME="$current_name"
+      cp_vm_run_command_failure "ERROR: (InvalidRunCommandName) invalid resource name"
+      return 1
+    }
+    CP_VM_RUN_COMMAND_NAME="$name"
+    if resource="$(cp_vm_run_command_read 2>&1)"; then
+      :
+    else
+      status=$?
+      if cp_is_not_found "$resource"; then
+        continue
+      fi
+      cp_vm_run_command_failure "$resource"
+      case "$status" in 4|75) return "$status" ;; esac
+      return 1
+    fi
+    if ! jq -e 'type == "object" and (.properties | type == "object")' \
+      <<<"$resource" >/dev/null 2>&1; then
+      cp_vm_run_command_failure "ERROR: (InvalidRunCommandState) status response is malformed"
+      return 1
+    fi
+    state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
+      "unknown" | strings' <<<"$resource")" || return 1
+    provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
+      "unknown" | strings' <<<"$resource")" || return 1
+    case "${provisioning,,}:${state,,}" in
+      creating:*|updating:*|deleting:*|accepted:*|*:running|*:pending|*:unknown|*:)
+        printf 'Waiting for existing VM Run Command %s before starting %s.\n' \
+          "$name" "$current_name" >&2
+        cp_vm_run_command_wait || return $?
+        ;;
+    esac
+  done <<<"$names"
+  CP_VM_RUN_COMMAND_RESOURCE_GROUP="$original_group"
+  CP_VM_RUN_COMMAND_VM="$original_vm"
+  CP_VM_RUN_COMMAND_NAME="$original_name"
+}
+
 cp_vm_run_command_probe() {
   local state provisioning
   CP_VM_RUN_COMMAND_RESOURCE="$(cp_vm_run_command_read)" || return $?
@@ -1470,6 +1576,7 @@ cp_vm_run_command_delete() {
 cp_vm_run_command_wait() {
   local CP_WAIT_PRESERVE_STATUS=5
   local CP_AZ_WAIT_DEADLINE="${CP_AZ_WAIT_DEADLINE:-0}"
+  local CP_WAIT_LIMIT_END="${CP_WAIT_LIMIT_END:-0}"
   local status=0
   if (( CP_WAIT_LIMIT_END > 0 )) &&
     (( CP_AZ_WAIT_DEADLINE == 0 || CP_WAIT_LIMIT_END < CP_AZ_WAIT_DEADLINE )); then
@@ -1581,6 +1688,7 @@ cp_vm_run_command() {
   CP_VM_RUN_COMMAND_RESOURCE_GROUP="$resource_group"
   CP_VM_RUN_COMMAND_VM="$vm"
   CP_VM_RUN_COMMAND_NAME="$run_command"
+  cp_build_machine_wait_for_run_commands "$resource_group" "$vm" "$run_command" || return $?
   if resource="$(cp_vm_run_command_read 2>&1)"; then
     existing_hash="$(jq -r '.tags["cp-script-hash"] // empty' <<<"$resource")" || return 1
     state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
@@ -2349,6 +2457,9 @@ cp_release_read() (
     echo "Required release platform outputs are invalid." >&2
     return 1
   }
+  cp_build_machine_lease "$RG_PLATFORM" "$machine" || return $?
+  cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$machine" "release-summary-$kind" ||
+    return $?
   platform_repository="oci://$registry/releases/platform"
   release_repository="oci://$registry/releases/local-zone"
   state="$(run_bounded az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \

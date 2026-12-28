@@ -1457,6 +1457,20 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 print("[]")
             elif args[:4] == ["network", "private-dns", "record-set", "a"]:
                 pass
+            elif args[:2] == ["resource", "list"]:
+                command_log = Path(os.environ["AZ_COMMAND_LOG"])
+                commands = []
+                for resource in command_log.parent.glob(command_log.name + ".cp-*"):
+                    if resource.name.endswith(".raw") or resource.name.endswith(".poll"):
+                        continue
+                    name = resource.name[len(command_log.name) + 1:]
+                    commands.append({
+                        "id": "/subscriptions/test/resourceGroups/rg-platform/"
+                              "providers/Microsoft.Compute/virtualMachines/vm-build/"
+                              "runCommands/" + name,
+                        "name": name,
+                    })
+                print(json.dumps(commands))
             elif args[:2] == ["vm", "show"]:
                 pass
             elif args[:3] == ["vm", "run-command", "show"]:
@@ -1465,6 +1479,14 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 if not resource.exists():
                     print("ERROR: (ResourceNotFound) no run command", file=sys.stderr)
                     raise SystemExit(1)
+                if name == os.environ.get("AZ_EXISTING_RUNNING_COMMAND"):
+                    poll_count = Path(str(resource) + ".poll")
+                    count = int(poll_count.read_text()) + 1 if poll_count.exists() else 1
+                    poll_count.write_text(str(count))
+                    if count >= 2:
+                        response = json.loads(resource.read_text(encoding="utf-8"))
+                        response["properties"]["instanceView"]["executionState"] = "Succeeded"
+                        resource.write_text(json.dumps(response), encoding="utf-8")
                 raw = Path(str(resource) + ".raw")
                 if raw.exists():
                     print(raw.read_text(encoding="utf-8"), end="")
@@ -1630,6 +1652,7 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
         "AZURE_SUBSCRIPTION_ID": "test",
         "AZURE_RESOURCE_GROUP": "rg-platform",
         "AZURE_LOCATION": "swedencentral",
+        "CP_BUILD_MACHINE_LEASE_DIR": str(tmp_path / "build-machine-leases"),
         "CP_LOG_DIR": str(tmp_path / "logs"),
         "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
         "CP_WAIT_INTERVAL": "0",
@@ -2726,6 +2749,87 @@ def test_build_release_command_starts_and_deallocates_only_deallocated_machine(
     ]
     assert not any(call[:2] == ["vm", "start"] for call in calls)
     assert not any(call[:2] == ["vm", "deallocate"] for call in calls)
+
+
+def test_build_release_waits_for_an_existing_run_command(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    existing = {
+        "properties": {
+            "provisioningState": "Succeeded",
+            "instanceView": {"executionState": "Running"},
+        }
+    }
+    Path(environment["AZ_COMMAND_LOG"] + ".cp-build-release").write_text(
+        json.dumps(existing), encoding="utf-8"
+    )
+    environment["AZ_EXISTING_RUNNING_COMMAND"] = "cp-build-release"
+
+    result = _run_build_command(environment)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "Waiting for existing VM Run Command cp-build-release before starting build-release."
+        in result.stdout + result.stderr
+    )
+    calls = [
+        json.loads(line)
+        for line in Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    command_waits = [
+        index
+        for index, call in enumerate(calls)
+        if call[:3] == ["vm", "run-command", "show"]
+        and call[call.index("--run-command-name") + 1] == "cp-build-release"
+    ]
+    tools_create = next(
+        index
+        for index, call in enumerate(calls)
+        if call[:3] == ["vm", "run-command", "create"]
+        and call[call.index("--run-command-name") + 1] == "cp-build-tools"
+    )
+    assert len(command_waits) >= 2
+    assert command_waits[1] < tools_create
+
+
+def test_build_machine_lease_refuses_concurrent_cli_use(
+    tmp_path: Path,
+) -> None:
+    library = ROOT / "scripts/azure-ops.d/lib.sh"
+    environment = os.environ | {"CP_LIBRARY": str(library),
+                                "CP_BUILD_MACHINE_LEASE_DIR": str(tmp_path)}
+    first = subprocess.Popen(  # noqa: S603
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; cp_build_machine_lease rg-platform vm-build; echo held; read -r',
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=environment,
+    )
+    assert first.stdout is not None
+    assert first.stdout.readline().strip() == "held"
+    second = subprocess.run(  # noqa: S603
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; cp_build_machine_lease rg-platform vm-build',
+        ],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+        timeout=10,
+    )
+    if first.stdin is not None:
+        first.stdin.write("\n")
+        first.stdin.flush()
+    assert first.wait(timeout=10) == 0
+    assert second.returncode == 75
+    assert "already leased" in second.stderr
 
 
 def test_build_release_command_passes_parameters_and_prints_tables_without_identifiers(
