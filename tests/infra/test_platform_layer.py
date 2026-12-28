@@ -1471,7 +1471,10 @@ def test_verify_empty_reports_orphaned_group_role_assignments(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, _ = fake_az
-    env["AZ_DIRECTORY_OBJECTS"] = json.dumps({"value": []})
+    existing_principal = "87654321-9abc-4def-8123-456789abcdef"
+    env["AZ_DIRECTORY_OBJECTS"] = json.dumps(
+        {"value": [{"id": existing_principal, "type": "ServicePrincipal"}]}
+    )
     assignments_path = f"{env['AZ_GROUP_ID']}/providers/Microsoft.Authorization/roleAssignments"
     env["AZ_GROUP_ASSIGNMENTS"] = json.dumps(
         [
@@ -1479,16 +1482,24 @@ def test_verify_empty_reports_orphaned_group_role_assignments(
                 "id": f"{assignments_path}/orphan",
                 "name": "orphan",
                 "scope": env["AZ_GROUP_ID"],
-                "principalType": "Unknown",
+                "principalType": "ServicePrincipal",
                 "principalId": GUID,
+                "roleDefinitionName": "Reader",
+            },
+            {
+                "id": f"{assignments_path}/live",
+                "name": "live",
+                "scope": env["AZ_GROUP_ID"],
+                "principalType": "ServicePrincipal",
+                "principalId": existing_principal,
                 "roleDefinitionName": "Reader",
             },
             {
                 "id": f"{assignments_path}/inherited",
                 "name": "inherited",
                 "scope": "/subscriptions/active-subscription",
-                "principalType": "Unknown",
-                "principalId": GUID,
+                "principalType": "ServicePrincipal",
+                "principalId": existing_principal,
                 "roleDefinitionName": "Reader",
             },
         ]
@@ -1496,6 +1507,7 @@ def test_verify_empty_reports_orphaned_group_role_assignments(
     result = run_azure("verify-empty", env)
     assert result.returncode == 1
     assert "Orphaned role assignment: Reader" in result.stdout
+    assert result.stdout.count("Orphaned role assignment:") == 1
     assert "assignment orphan" in result.stdout
     assert "inherited" not in result.stdout
 

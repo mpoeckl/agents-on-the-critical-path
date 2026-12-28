@@ -865,7 +865,7 @@ soft_deleted() {
 
 remove() {
   local group_exists group resources identities identity principal roles id stacks stack_names
-  local vault_names vault backup_items backup_count backup_type
+  local vault_names vault backup_items backup_count backup_type backup_soft_deleted
   group_exists=$(az group exists --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o tsv) || return 1
   resources='[]'
   identity='{}'
@@ -930,8 +930,18 @@ remove() {
       }
       backup_count=$(jq -er 'length' <<<"$backup_items") || return 1
       if [ "$backup_count" -gt 0 ]; then
-        printf 'Recovery Services vault %s has %s protected %s backup item(s).\n' \
-          "$vault" "$backup_count" "$backup_type" >&2
+        backup_soft_deleted="$(jq -er 'any(.[]; (
+          (.properties.resourceState // .resourceState // "") | ascii_downcase) == "softdeleted"
+          or ((.properties.deleteState // .deleteState // "") | ascii_downcase) == "tobedeleted"
+          or (.properties.isScheduledForDeferredDelete // .isScheduledForDeferredDelete // false))
+          ' <<<"$backup_items")" || return 1
+        if [ "$backup_soft_deleted" = true ]; then
+          printf 'Recovery Services vault %s has %s %s backup item(s), including soft-deleted items.\n' \
+            "$vault" "$backup_count" "$backup_type" >&2
+        else
+          printf 'Recovery Services vault %s has %s %s backup item(s).\n' \
+            "$vault" "$backup_count" "$backup_type" >&2
+        fi
         echo "Stop protection with delete backup data for the listed items, remove the vault, then retry bootstrap --remove." >&2
         return 1
       fi

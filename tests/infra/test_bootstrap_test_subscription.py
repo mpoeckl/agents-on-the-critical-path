@@ -1537,14 +1537,22 @@ def test_remove_refuses_recovery_vault_with_protected_backup_items(
     _update_state(
         environment,
         recovery_vault="recovery-vault",
-        backup_items=[{"name": "protected-item"}],
+        backup_items=[
+            {
+                "name": "soft-deleted-item",
+                "properties": {
+                    "resourceState": "SoftDeleted",
+                    "isScheduledForDeferredDelete": True,
+                },
+            }
+        ],
     )
     az_before = len(_calls(environment, "az"))
     result = _run(environment, "--remove", "--yes", "--force")
     calls = _calls(environment, "az")[az_before:]
     assert result.returncode == 1
     assert "recovery-vault" in _output(result)
-    assert "1 protected AzureIaasVM backup item" in _output(result)
+    assert "1 AzureIaasVM backup item(s), including soft-deleted items" in _output(result)
     assert "Stop protection with delete backup data" in _output(result)
     assert any(call[:3] == ["backup", "item", "list"] for call in calls)
     assert "--backup-management-type" in calls[-1]

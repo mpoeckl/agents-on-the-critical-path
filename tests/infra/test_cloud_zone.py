@@ -1432,10 +1432,13 @@ def test_cloud_zone_down_ignores_automatic_smart_detection_for_live_platform(
             },
         ]
     )
+    env["AZ_VNETS"] = json.dumps([{"name": "vnet-platform"}])
+    env["AZ_VNET_PEERINGS"] = "[]"
     result = run_command(DOWN, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Soft-deleted Azure AI services accounts" in result.stdout
     assert "Unmanaged resource:" not in result.stdout
+    assert "Virtual network peering:" not in result.stdout
 
 
 def test_cloud_zone_down_reports_untagged_leftover_after_soft_delete_section(
