@@ -81,6 +81,7 @@ def test_build_machine_module_parameters() -> None:
         }
     ]
     assert params["osDisk"]["diskSizeGB"] == 128
+    assert params["osDisk"]["deleteOption"] == "Delete"
     assert params["osDisk"]["managedDisk"]["storageAccountType"] == "Premium_LRS"
     assert params["bootDiagnostics"] is True
     assert params["securityType"] == "TrustedLaunch"
