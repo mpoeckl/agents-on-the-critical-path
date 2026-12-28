@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./deploy.sh platform-up [--force]
+# Usage: ./deploy.sh platform-up [fidelity] [--force]
 # Creates or updates the platform layer stack cp-platform
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -12,9 +12,9 @@ export PATH
 BUILD_DISK_TYPE=Premium_LRS
 
 build_parameters() {
-  local generation="$1" destination="$2" bicep_bin="${CP_BICEP_BIN:-bicep}"
+  local generation="$1" destination="$2" profile="$3" bicep_bin="${CP_BICEP_BIN:-bicep}"
   if ! AZURE_LOCATION="$CP_LOCATION" CP_GENERATION="$generation" \
-    "$bicep_bin" build-params "$root/infra/platform/test.bicepparam" --stdout 2>/dev/null |
+    "$bicep_bin" build-params "$root/infra/platform/$profile.bicepparam" --stdout 2>/dev/null |
     jq -er '.parametersJson | select(type == "string" and length > 0)' \
       >"$destination" 2>/dev/null; then
     cp_fail "Could not compile platform parameters."
@@ -87,10 +87,13 @@ deployer_is_owner() {
 }
 
 update_stack() {
-  local parameters_file="$1" generation="$2" remaining status
+  local parameters_file="$1" generation="$2" profile="$3" remaining status
+  local stack_no_wait="${CP_STACK_NO_WAIT:-false}"
+  [ "$profile" != fidelity ] || stack_no_wait=true
   remaining="$(cp_remaining)"
   (( remaining > 0 )) || return 75
-  if CP_NEW_GENERATION="${generation#g}" timeout "$remaining" bash -c '
+  if CP_NEW_GENERATION="${generation#g}" CP_STACK_NO_WAIT="$stack_no_wait" \
+    timeout "$remaining" bash -c '
     source "$1"
     shift
     cp_stack_up "$@"
@@ -269,8 +272,21 @@ deallocate_build_machine() {
 }
 
 main() {
-  [ "$#" -le 1 ] && { [ "$#" -eq 0 ] || [ "$1" = --force ]; } ||
-    cp_fail "Usage: ./deploy.sh platform-up [--force]"
+  [ "$#" -le 2 ] || cp_fail "Usage: ./deploy.sh platform-up [fidelity] [--force]"
+  local profile=test force=false argument
+  for argument in "$@"; do
+    case "$argument" in
+      fidelity)
+        [ "$profile" = test ] || cp_fail "Usage: ./deploy.sh platform-up [fidelity] [--force]"
+        profile=fidelity
+        ;;
+      --force)
+        [ "$force" = false ] || cp_fail "Usage: ./deploy.sh platform-up [fidelity] [--force]"
+        force=true
+        ;;
+      *) cp_fail "Usage: ./deploy.sh platform-up [fidelity] [--force]" ;;
+    esac
+  done
   cp_init
   cp_deadline 75
   cp_deployment_tool_preflight || cp_fail "Deployment tool preflight failed."
@@ -284,7 +300,7 @@ main() {
     startswith("cp-site-") or startswith("cp-tierb-")) | .name] | join("\n")' \
     <<<"$stacks")" || cp_fail "Could not read site deployment stacks."
   if [ -n "$dependent" ]; then
-    if [ "${1:-}" != --force ]; then
+    if [ "$force" != true ]; then
       printf 'Cannot update the platform while site stacks use its registry token:\n%s\n' "$dependent"
       echo "Remove the sites first, or use ./deploy.sh platform-up --force to accept an interruption to image pulls."
       return 1
@@ -299,7 +315,7 @@ main() {
   trap cleanup_platform_files EXIT
   new_temporary_file
   parameters_file="$new_temporary_file_path"
-  build_parameters "$generation" "$parameters_file"
+  build_parameters "$generation" "$parameters_file" "$profile"
   name_prefix="$(jq -er '.parameters.namePrefix.value | strings |
     select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,30}$"))' "$parameters_file")" ||
     cp_fail "The platform name prefix is missing from compiled parameters."
@@ -323,7 +339,7 @@ main() {
     cp_stack_permission_visible "$group_id" || return $?
 
   restore_build_disk "$parameters_file"
-  update_stack "$parameters_file" "$generation" >/dev/null || stack_status=$?
+  update_stack "$parameters_file" "$generation" "$profile" >/dev/null || stack_status=$?
   if [ "$stack_status" -ne 0 ]; then
     [ "$stack_status" -eq 75 ] || cp_report_stack_failure cp-platform "$RG_PLATFORM"
     case "$stack_status" in

@@ -776,12 +776,25 @@ PY
     case "$query" in
       tags.generation) printf '%s\\n' "${AZ_STACK_GENERATION:-None}" ;;
       provisioningState) printf '%s\\n' "${AZ_STACK_STATE:-Succeeded}" ;;
+      deploymentId)
+        if [ -f "$AZ_STACK_CREATED" ]; then printf '%s\\n' deployment-new
+        else printf '%s\\n' deployment-old; fi
+        ;;
       outputs.suffix.value) printf '%s\\n' "abc12345" ;;
       outputs.applicationInsightsId.value) printf '%s\\n' "${AZ_APP_INSIGHTS_ID:-null}" ;;
       outputs.buildMachineName.value) printf '%s\\n' '"vm-cp-build"' ;;
       "resources[].id") printf '%s\\n' "${AZ_MANAGED_IDS:-[]}" ;;
       outputs) printf '%s\\n' "$AZ_STACK_OUTPUTS" ;;
+      "")
+        if [ -f "$AZ_STACK_CREATED" ]; then deployment=deployment-new
+        else deployment=deployment-old; fi
+        printf '{"properties":{"provisioningState":"Succeeded","resources":[],'\
+' "deploymentId":"%s"}}\\n' "$deployment"
+        ;;
     esac
+    ;;
+  "stack group create")
+    if [[ " $* " == *" --no-wait "* ]]; then : > "$AZ_STACK_CREATED"; fi
     ;;
   "stack group list")
     variable="AZ_STACKS_${resource_group//-/_}"
@@ -881,6 +894,7 @@ esac
     az_path.chmod(0o755)
     env = os.environ | {
         "AZ_LOG": str(log_path),
+        "AZ_STACK_CREATED": str(log_path) + ".created",
         "AZ_PARAMETERS_LOG": str(parameters_path),
         "BICEP_INPUT_LOG": str(tmp_path / "bicep-input.txt"),
         "AZ_GROUP_ID": f"/subscriptions/{GUID}/resourceGroups/rg-test",
@@ -1869,6 +1883,32 @@ def test_platform_whatif_fidelity_uses_fidelity_parameters(
     )
 
 
+def test_platform_up_fidelity_uses_fidelity_parameters_and_progress_wait(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACK_GENERATION"] = "g123abc"
+
+    result = run_azure("platform-up", env, "fidelity")
+    skip_if_avm_registry_blocked(result)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        Path(env["BICEP_INPUT_LOG"])
+        .read_text(encoding="utf-8")
+        .endswith("infra/platform/fidelity.bicepparam")
+    )
+    calls = read_az_calls(log_path)
+    stack_create = next(call for call in calls if call[:3] == ["stack", "group", "create"])
+    assert "--no-wait" in stack_create
+    assert any(
+        call[:3] == ["stack", "group", "show"]
+        and "--query" not in call
+        and calls.index(call) > calls.index(stack_create)
+        for call in calls
+    )
+
+
 def test_platform_whatif_uses_the_platform_stack_settings_from_platform_up(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
@@ -2015,13 +2055,13 @@ def test_platform_whatif_rejects_unknown_profile(
     assert not log_path.exists()
 
 
-def test_platform_up_refuses_profile_argument(
+def test_platform_up_rejects_unknown_profile(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log_path = fake_az
-    result = run_azure("platform-up", env, "fidelity")
+    result = run_azure("platform-up", env, "unknown")
     assert result.returncode == 1
-    assert "Usage: ./deploy.sh platform-up" in result.stdout
+    assert "Usage: ./deploy.sh platform-up [fidelity] [--force]" in result.stdout
     assert not log_path.exists()
 
 
