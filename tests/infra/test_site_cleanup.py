@@ -65,7 +65,7 @@ def test_site_wait_does_not_override_shared_classifier() -> None:
     result = run_shell(
         r"""
 source "$1"
-if cp_wait_transient_error 'ERROR: (Conflict) Resource already exists'; then exit 2; fi
+if cp_wait_transient_error 'ERROR: (Conflict) Resource already exists'; then exit 3; fi
 probe() { echo 'ERROR: (Conflict) Resource already exists' >&2; return 2; }
 site_wait_progress "site operation" 1 probe
 status=$?
