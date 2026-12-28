@@ -160,6 +160,8 @@ print(json.dumps({"parametersJson": json.dumps({
                 })
             elif args[:3] == ["role", "assignment", "delete"]:
                 emit("")
+            elif args[:2] == ["resource", "list"]:
+                emit([])
             elif args[:3] == ["vm", "run-command", "show"]:
                 command = state.get("run_command")
                 if command is None:
