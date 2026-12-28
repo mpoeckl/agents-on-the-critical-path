@@ -23,7 +23,7 @@ main() {
   cp_init
   cp_deadline 30 || return 1
 
-  local key_vaults ai_accounts apim_services resources rows platform_prefix cloud_prefix
+  local key_vaults ai_accounts apim_services log_workspaces resources rows platform_prefix cloud_prefix
   platform_prefix="$(cp_name_prefix platform)" || cp_fail "Could not read the platform name prefix."
   cloud_prefix="$(cp_name_prefix cloud-zone)" || cp_fail "Could not read the cloud-zone name prefix."
   key_vaults="$(cp_az keyvault list-deleted -o json \
@@ -32,6 +32,8 @@ main() {
     --only-show-errors 2>/dev/null)" || cp_fail "Could not list soft-deleted Azure AI services accounts."
   apim_services="$(cp_az apim deletedservice list -o json \
     --only-show-errors 2>/dev/null)" || cp_fail "Could not list soft-deleted API Management services."
+  log_workspaces="$(cp_az monitor log-analytics workspace list-deleted-workspaces -o json \
+    --only-show-errors 2>/dev/null)" || cp_fail "Could not list deleted Log Analytics workspaces."
 
   resources="$(jq -cn \
     --arg location "$CP_LOCATION" \
@@ -39,7 +41,8 @@ main() {
     --arg cloudPrefix "$cloud_prefix" \
     --argjson keyVaults "$key_vaults" \
     --argjson aiAccounts "$ai_accounts" \
-    --argjson apimServices "$apim_services" '
+    --argjson apimServices "$apim_services" \
+    --argjson logWorkspaces "$log_workspaces" '
       def resource_location:
         (.location // .properties.location // "") as $location
         | if $location != "" then $location
@@ -87,6 +90,12 @@ main() {
           | ($resource | dates) + {
               name: ($resource.name // $resource.serviceName),
               type: "API Management", resourceGroup: "-"
+            })),
+        ($logWorkspaces | map(select(in_location and
+          ((.name // "") | startswith("log-" + $platformPrefix + "-")))
+          | . as $resource
+          | ($resource | dates) + {
+              name: .name, type: "Log Analytics workspace", resourceGroup: "-"
             }))
       ] | add | sort_by(.type, .name)
     ')" || cp_fail "Could not read soft-deleted resource results."
@@ -120,7 +129,8 @@ main() {
     }
     case "$type:$name" in
       "Key Vault:kv-${platform_prefix}-"?*|"Azure AI services:oai-${cloud_prefix}-"?*|\
-      "Azure AI services:cs-${cloud_prefix}-"?*|"API Management:apim-${cloud_prefix}-"?*) ;;
+      "Azure AI services:cs-${cloud_prefix}-"?*|"API Management:apim-${cloud_prefix}-"?*|\
+      "Log Analytics workspace:log-${platform_prefix}-"?*) ;;
       *)
         failed=1
         result_rows+="unresolved"$'\t'"$type"$'\t'"$deletion_date"$'\t'"$purge_date"$'\t'"failed"$'\n'
@@ -129,6 +139,10 @@ main() {
     esac
 
     case "$type" in
+      "Log Analytics workspace")
+        result_rows+="$name"$'\t'"$type"$'\t'"$deletion_date"$'\t'"$purge_date"$'\t'"review manually"$'\n'
+        continue
+        ;;
       "Key Vault")
         purge_command=(keyvault purge --name "$name" --location "$CP_LOCATION" --only-show-errors)
         ;;

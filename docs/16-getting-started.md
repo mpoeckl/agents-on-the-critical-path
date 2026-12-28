@@ -127,7 +127,7 @@ Every Tier A run ends with its removal. Remove in the reverse order of the deplo
 | 3 | `./deploy.sh cloud-zone-down` | The cloud zone, after the site runs are removed |
 | 4 | `./deploy.sh platform-down` | The platform, after the dependent stacks are removed |
 | 5 | `./deploy.sh status`, then `./deploy.sh sweep` | Lists leftovers, then removes stale or abandoned site runs |
-| 6 | `./deploy.sh soft-deleted` | Lists the soft-deleted Key Vaults, Azure AI services accounts and API Management services. `./deploy.sh soft-deleted purge` requires subscription-level rights |
+| 6 | `./deploy.sh soft-deleted` | Lists soft-deleted Key Vaults, Azure AI services accounts, API Management services and Log Analytics workspaces. `./deploy.sh soft-deleted purge` requires subscription-level rights; bootstrap can optionally grant the narrowly scoped purge role |
 
 ### Troubleshooting Tier B removal
 

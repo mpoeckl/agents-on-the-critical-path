@@ -59,6 +59,9 @@ done
 case "$1 $2 $3" in
   "keyvault list-deleted"*) printf '%s\\n' "${AZ_KEYVAULTS:-[]}" ;;
   "cognitiveservices account list-deleted") printf '%s\\n' "${AZ_AI_ACCOUNTS:-[]}" ;;
+  "monitor log-analytics workspace"*)
+    printf '%s\\n' "${AZ_LOG_WORKSPACES:-[]}"
+    ;;
   "apim deletedservice list")
     for argument in "$@"; do
       if [ "$argument" = "--location" ]; then
@@ -136,6 +139,32 @@ def test_localbox_vault_is_listed_but_not_automatically_purged(
     assert purged.returncode == 0, purged.stdout + purged.stderr
     assert "review manually" in purged.stdout
     assert "keyvault purge" not in log.read_text()
+
+
+def test_deleted_log_analytics_workspace_is_listed(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_LOG_WORKSPACES"] = json.dumps(
+        [
+            {
+                "name": "log-cp-oldgeneration",
+                "location": "swedencentral",
+                "deletionDate": "2026-12-01",
+                "scheduledPurgeDate": "2026-12-31",
+            },
+            {"name": "log-other-region", "location": "westus"},
+        ]
+    )
+
+    result = run_command(env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| log-cp-oldgeneration | Log Analytics workspace | 2026-12-01 | 2026-12-31 |" in (
+        result.stdout
+    )
+    assert "log-other-region" not in result.stdout
+    assert "monitor log-analytics workspace list-deleted-workspaces" in log.read_text()
 
 
 def set_resources(env: dict[str, str]) -> None:

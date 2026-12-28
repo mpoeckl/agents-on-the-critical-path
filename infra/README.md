@@ -123,14 +123,18 @@ for the design and operating procedures. The [command table](../scripts/README.m
 describes each command and its Azure effects.
 
 The `/azure soft-deleted` command lists matching deleted Key Vaults, Azure AI
-services accounts and API Management services in the test environment's
-location. Purging requires subscription-scope rights:
+services accounts, API Management services and Log Analytics workspaces in the
+test environment's location. Workspaces are listed for review and are not purged
+by this command. Purging Key Vaults, Azure AI services accounts and API
+Management services requires subscription-scope rights:
 `Microsoft.KeyVault/locations/deletedVaults/purge/action`,
 `Microsoft.CognitiveServices/locations/resourceGroups/deletedAccounts/delete`
-and `Microsoft.ApiManagement/locations/deletedservices/delete`. The subscription
-owner must either grant these actions to the pipeline identity for final
-cleanup, or purge the listed resources directly with `az keyvault purge`,
-`az cognitiveservices account purge` and `az apim deletedservice purge`.
+and `Microsoft.ApiManagement/locations/deletedservices/delete`. During
+subscription bootstrap, `--subscription-purge-role` optionally creates and
+assigns a custom role containing only these actions to the pipeline identity.
+Without that option, the subscription owner can purge the listed resources
+directly with `az keyvault purge`, `az cognitiveservices account purge` and
+`az apim deletedservice purge`.
 
 The platform stack declares the Application Insights Failure Anomalies rule
 without an action group and removes it with the stack. Azure can still create

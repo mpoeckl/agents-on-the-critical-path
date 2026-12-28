@@ -375,11 +375,22 @@ elif args[:3] == ["role", "assignment", "list"]:
     else:
         emit(state.get("roles", []))
 elif args[:3] == ["role", "definition", "list"]:
-    emit({
+    builtin_roles = {
         "Owner": "11111111-1111-4111-8111-111111111111",
         "User Access Administrator": "22222222-2222-4222-8222-222222222222",
         "Role Based Access Control Administrator": "33333333-3333-4333-8333-333333333333",
-    }[option("--name")])
+    }
+    if option("--name") in builtin_roles:
+        emit(builtin_roles[option("--name")])
+    else:
+        emit([
+            role for role in state.get("role_definitions", [])
+            if role.get("roleName", role.get("Name")) == option("--name")
+        ])
+elif args[:3] == ["role", "definition", "create"]:
+    role_definition = json.loads(option("--role-definition"))
+    state.setdefault("role_definitions", []).append(role_definition)
+    save()
 elif args[:3] == ["role", "assignment", "create"]:
     roles = state.setdefault("roles", [])
     roles.append({"roleDefinitionName": option("--role"), "scope": option("--scope"),
@@ -557,6 +568,8 @@ elif args[:2] == ["keyvault", "list-deleted"] or args[:3] in (
     ["cognitiveservices", "account", "list-deleted"], ["apim", "deletedservice", "list"]
 ):
     emit(state.get("deleted", {}).get(args[0], []))
+elif args[:4] == ["monitor", "log-analytics", "workspace", "list-deleted-workspaces"]:
+    emit(state.get("deleted", {}).get("loganalytics", []))
 else:
     print("Unexpected az command: " + repr(args), file=sys.stderr)
     sys.exit(2)
@@ -998,6 +1011,49 @@ def test_full_setup_and_second_run_are_idempotent(environment: dict[str, str]) -
     before_check = len(_calls(environment, "az"))
     result = _run(environment, "--check")
     assert result.returncode == 0, _output(result)
+    assert not _mutations(_calls(environment, "az")[before_check:])
+
+
+def test_setup_optionally_grants_narrow_subscription_purge_role(
+    environment: dict[str, str],
+) -> None:
+    result = _run(environment, "--subscription-purge-role")
+    assert result.returncode == 0, _output(result)
+
+    calls = _calls(environment, "az")
+    definitions = [call for call in calls if call[:3] == ["role", "definition", "create"]]
+    assignments = [call for call in calls if call[:3] == ["role", "assignment", "create"]]
+    assert len(definitions) == 1
+    definition = json.loads(definitions[0][definitions[0].index("--role-definition") + 1])
+    assert set(definition["Actions"]) == {
+        "Microsoft.KeyVault/locations/deletedVaults/purge/action",
+        "Microsoft.CognitiveServices/locations/resourceGroups/deletedAccounts/delete",
+        "Microsoft.ApiManagement/locations/deletedservices/delete",
+    }
+    assert definition["AssignableScopes"] == [f"/subscriptions/{SUBSCRIPTION}"]
+    purge_assignment = next(
+        call
+        for call in assignments
+        if call[call.index("--role") + 1] == "Critical Path Soft-Deleted Resource Purger"
+    )
+    assert purge_assignment[purge_assignment.index("--scope") + 1] == (
+        f"/subscriptions/{SUBSCRIPTION}"
+    )
+
+    before = len(calls)
+    result = _run(environment, "--subscription-purge-role")
+    assert result.returncode == 0, _output(result)
+    later_calls = _calls(environment, "az")[before:]
+    assert not any(call[:3] == ["role", "definition", "create"] for call in later_calls)
+    assert not any(
+        call[:3] == ["role", "assignment", "create"]
+        and call[call.index("--role") + 1] == "Critical Path Soft-Deleted Resource Purger"
+        for call in later_calls
+    )
+    before_check = len(_calls(environment, "az"))
+    check = _run(environment, "--check", "--subscription-purge-role")
+    assert check.returncode == 0, _output(check)
+    assert "| Custom role Critical Path Soft-Deleted Resource Purger | OK |" in _output(check)
     assert not _mutations(_calls(environment, "az")[before_check:])
 
 
@@ -1573,6 +1629,9 @@ def test_remove_lists_soft_deleted_resources_without_purging(environment: dict[s
                 {"name": "old-ai", "location": "swedencentral", "resourceGroup": RESOURCE_GROUP}
             ],
             "apim": [{"name": "old-apim", "location": "swedencentral"}],
+            "loganalytics": [
+                {"name": "old-workspace", "location": "swedencentral"},
+            ],
         },
     )
     az_before = len(_calls(environment, "az"))
@@ -1586,6 +1645,8 @@ def test_remove_lists_soft_deleted_resources_without_purging(environment: dict[s
         "keyvault purge",
         "account purge",
         "deletedservice purge",
+        "old-workspace",
+        "Workspace recovery or purge is not available",
     ):
         assert expected in result.stdout
     assert "other-region-vault" not in result.stdout

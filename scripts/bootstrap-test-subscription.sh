@@ -30,7 +30,7 @@
 # group after deployments and protected backup items have been removed. --force also
 # permits other resources in that group to be deleted, but never bypasses deployment
 # stack or protected backup item checks. Removal never changes GitHub and lists
-# soft-deleted resources and purge commands without purging them.
+# soft-deleted resources and available purge commands without purging them.
 # Every mode reports capabilities; compiled regional resource checks run in --check.
 # The table never requests quota.
 #
@@ -64,12 +64,14 @@ NO_FEDERATION=1
 FEDERATION_REQUESTED=0
 NO_FEDERATION_REQUESTED=0
 CONFIRM_SUBJECTS=0
+SUBSCRIPTION_PURGE_ROLE=0
+PURGE_ROLE_NAME="Critical Path Soft-Deleted Resource Purger"
 AZURE_LOCAL_APP_ID="1412d89f-b8a8-4111-b4fd-e82905cbd85d"
 KUBERNETES_RUNTIME_APP_ID="087fca6e-4606-4d41-b3f6-5ebdf75b8b4c"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-  echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--identity-name <name>] [--github-federation --repo <owner/repo> [--confirm-subjects] [--skip-github]] [--no-federation] [--webhook-url <url> --webhook-secret <secret>] [--check | --remove [--yes] [--force]]"
+  echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--identity-name <name>] [--github-federation --repo <owner/repo> [--confirm-subjects] [--skip-github] [--subscription-purge-role]] [--no-federation] [--webhook-url <url> --webhook-secret <secret>] [--check | --remove [--yes] [--force]]"
   echo "Default: set up the subscription. --check: inspect without changes. --remove: preview removal; add --yes to remove."
 }
 while [ "$#" -gt 0 ]; do
@@ -95,11 +97,17 @@ while [ "$#" -gt 0 ]; do
     --github-federation) FEDERATION_REQUESTED=1; NO_FEDERATION=0; shift ;;
     --no-federation) NO_FEDERATION_REQUESTED=1; NO_FEDERATION=1; shift ;;
     --confirm-subjects) CONFIRM_SUBJECTS=1; shift ;;
+    --subscription-purge-role) SUBSCRIPTION_PURGE_ROLE=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) usage >&2; exit 1 ;;
   esac
 done
 [ -n "$SUBSCRIPTION" ] || { echo "--subscription is required" >&2; exit 1; }
+if [ "$SUBSCRIPTION_PURGE_ROLE" -eq 1 ] &&
+  { [ "$NO_FEDERATION" -eq 1 ] || [ "$MODE" = remove ]; }; then
+  echo "--subscription-purge-role requires setup or --check with --github-federation." >&2
+  exit 1
+fi
 [[ "$IDENTITY" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$ ]] || {
   echo "Invalid managed identity name." >&2; exit 1
 }
@@ -340,6 +348,73 @@ role_correct() {
       ($matches[0] | ((.condition // "") == $condition)
       and (if $condition == "" then true else .conditionVersion == "2.0" end))
   ' <<<"$roles" >/dev/null
+}
+purge_role_definition() {
+  jq -cn --arg name "$PURGE_ROLE_NAME" --arg scope "$SUB_ID" '{
+    Name:$name,
+    IsCustom:true,
+    Description:"Purges soft-deleted platform resources during final test environment cleanup.",
+    Actions:[
+      "Microsoft.KeyVault/locations/deletedVaults/purge/action",
+      "Microsoft.CognitiveServices/locations/resourceGroups/deletedAccounts/delete",
+      "Microsoft.ApiManagement/locations/deletedservices/delete"
+    ],
+    NotActions:[],
+    AssignableScopes:[$scope]
+  }'
+}
+
+purge_role_definition_correct() {
+  jq -e --arg name "$PURGE_ROLE_NAME" --arg scope "$SUB_ID" '
+    [.[] | select((.roleName // .Name) == $name)] as $matches
+    | ($matches | length) == 1 and
+      ($matches[0] | .isCustom == true or .IsCustom == true or .roleType == "CustomRole") and
+      ($matches[0] | ((.assignableScopes // .AssignableScopes) == [$scope])) and
+      ($matches[0] | (
+        (.permissions[0].actions // .Actions // []) | sort
+      ) == [
+        "Microsoft.ApiManagement/locations/deletedservices/delete",
+        "Microsoft.CognitiveServices/locations/resourceGroups/deletedAccounts/delete",
+        "Microsoft.KeyVault/locations/deletedVaults/purge/action"
+      ])
+  ' <<<"$1" >/dev/null
+}
+
+ensure_subscription_purge_role() {
+  local principal="$1" definition existing roles existing_count
+  definition="$(purge_role_definition)" || return 1
+  existing="$(az role definition list --name "$PURGE_ROLE_NAME" --scope "$SUB_ID" \
+    --subscription "$SUBSCRIPTION" -o json)" || {
+    echo "Could not read the subscription purge role definition." >&2; return 1
+  }
+  jq -e 'type == "array"' <<<"$existing" >/dev/null || {
+    echo "The subscription purge role inventory is malformed." >&2; return 1
+  }
+  if jq -e --arg name "$PURGE_ROLE_NAME" \
+    'any(.[]; (.roleName // .Name) == $name)' <<<"$existing" >/dev/null; then
+    purge_role_definition_correct "$existing" || {
+      echo "The subscription purge role exists with different permissions; correct it before retrying." >&2
+      return 1
+    }
+  else
+    az role definition create --role-definition "$definition" \
+      --subscription "$SUBSCRIPTION" --output none || return 1
+  fi
+  roles="$(az role assignment list --assignee-object-id "$principal" --all \
+    --subscription "$SUBSCRIPTION" -o json)" || return 1
+  jq -e 'type == "array"' <<<"$roles" >/dev/null || return 1
+  if role_correct "$roles" "$PURGE_ROLE_NAME" "$SUB_ID"; then return 0; fi
+  existing_count="$(jq -er --arg name "$PURGE_ROLE_NAME" --arg scope "${SUB_ID,,}" '
+    [.[] | select(.roleDefinitionName == $name and ((.scope // "" | ascii_downcase) == $scope))]
+    | length
+  ' <<<"$roles")" || return 1
+  [ "$existing_count" -eq 0 ] || {
+    echo "The subscription purge role assignment exists in an unexpected form." >&2
+    return 1
+  }
+  az role assignment create --assignee-object-id "$principal" \
+    --assignee-principal-type ServicePrincipal --role "$PURGE_ROLE_NAME" \
+    --scope "$SUB_ID" --subscription "$SUBSCRIPTION" --output none
 }
 
 parameter() {
@@ -675,6 +750,21 @@ inspect() {
       if role_correct "$roles" "$name" "$scope" "$condition"; then report "Role $name at $scope" OK; else report "Role $name at $scope" missing-or-incorrect; fi
     done
   else report "Role definitions" unavailable; fi
+  if [ "$SUBSCRIPTION_PURGE_ROLE" -eq 1 ]; then
+    local purge_definition
+    purge_definition=$(az role definition list --name "$PURGE_ROLE_NAME" --scope "$SUB_ID" \
+      --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || purge_definition='[]'
+    if purge_role_definition_correct "$purge_definition"; then
+      report "Custom role $PURGE_ROLE_NAME" OK
+    else
+      report "Custom role $PURGE_ROLE_NAME" missing-or-incorrect
+    fi
+    if role_correct "$roles" "$PURGE_ROLE_NAME" "$SUB_ID"; then
+      report "Role $PURGE_ROLE_NAME at $SUB_ID" OK
+    else
+      report "Role $PURGE_ROLE_NAME at $SUB_ID" missing-or-incorrect
+    fi
+  fi
   if github_available; then
     variables=$(gh variable list --repo "$REPO" --json name,value 2>/dev/null) || variables='[]'
     for data in "AZURE_CLIENT_ID|$client" "AZURE_TENANT_ID|$TENANT" "AZURE_SUBSCRIPTION_ID|$SUBSCRIPTION" "AZURE_RESOURCE_GROUP|$RESOURCE_GROUP" "AZURE_LOCATION|$LOCATION"; do
@@ -803,6 +893,9 @@ setup() {
       sleep "${BOOTSTRAP_RETRY_SECONDS:-20}"
     done
   done
+  if [ "$SUBSCRIPTION_PURGE_ROLE" -eq 1 ]; then
+    ensure_subscription_purge_role "$principal" || return 1
+  fi
   if github_available; then
     variables=$(gh variable list --repo "$REPO" --json name,value)
     jq -e 'type == "array"' <<<"$variables" >/dev/null
@@ -838,11 +931,12 @@ setup() {
 soft_deleted() {
   local kind data name location group
   echo "Soft-deleted resources in $LOCATION (review before running any purge command):"
-  for kind in keyvault ai apim; do
+  for kind in keyvault ai apim loganalytics; do
     case "$kind" in
       keyvault) data=$(az keyvault list-deleted --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || { echo "Could not list deleted Key Vaults."; continue; } ;;
       ai) data=$(az cognitiveservices account list-deleted --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || { echo "Could not list deleted AI accounts."; continue; } ;;
       apim) data=$(az apim deletedservice list --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || { echo "Could not list deleted API Management services."; continue; } ;;
+      loganalytics) data=$(az monitor log-analytics workspace list-deleted-workspaces --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || { echo "Could not list deleted Log Analytics workspaces."; continue; } ;;
     esac
     while IFS=$'\t' read -r name location group; do
       [ -n "$name" ] || continue
@@ -851,6 +945,7 @@ soft_deleted() {
         keyvault) printf '  az keyvault purge --subscription %q --name %q --location %q\n' "$SUBSCRIPTION" "$name" "$location" ;;
         ai) if [ -n "$group" ]; then printf '  az cognitiveservices account purge --subscription %q --name %q --resource-group %q --location %q\n' "$SUBSCRIPTION" "$name" "$group" "$location"; else echo "  Resource group unavailable; inspect before purging."; fi ;;
         apim) printf '  az apim deletedservice purge --subscription %q --service-name %q --location %q\n' "$SUBSCRIPTION" "$name" "$location" ;;
+        loganalytics) echo "  Workspace recovery or purge is not available in this command." ;;
       esac
     done < <(jq -r --arg loc "$LOCATION" '
       def from_id($key):
