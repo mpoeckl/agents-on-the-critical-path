@@ -139,6 +139,36 @@ def test_exhaustion_and_non_transient_errors(azure: tuple[dict[str, str], Path])
     assert (azure[1].parent / "delays").read_text().splitlines() == ["30", "60", "120"]
 
 
+def test_configured_retry_delays_preserve_attempt_count_and_mask_code(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = azure
+    env["CP_AZ_RETRY_DELAYS"] = "1 2 3"
+    result, count = run(azure, [{"status": 1, "err": "ERROR: (TooManyRequests)"}])
+    assert result.returncode == 1
+    assert count == 4
+    assert result.stdout == ""
+    assert result.stderr == (
+        "ERROR: (TooManyRequests) attempt 1\n"
+        "ERROR: (TooManyRequests) attempt 2\n"
+        "ERROR: (TooManyRequests) attempt 3\n"
+        "ERROR: (TooManyRequests) attempt 4\n"
+        "ERROR: (TooManyRequests)\n"
+    )
+    assert (azure[1].parent / "delays").read_text().splitlines() == ["1", "2", "3"]
+
+
+def test_invalid_retry_delays_fail_with_configuration_error(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = azure
+    env["CP_AZ_RETRY_DELAYS"] = "1 2"
+    result, count = run(azure, [{"status": 1, "err": "ERROR: (TooManyRequests)"}])
+    assert result.returncode == 1
+    assert count == 0
+    assert result.stderr == ("CP_AZ_RETRY_DELAYS must contain three non-negative integers\n")
+
+
 def test_retry_call_accepts_unlimited_command_deadline(azure: tuple[dict[str, str], Path]) -> None:
     result, count = run(azure, [{"out": "{}\n"}], "cp_deadline 15; az resource show")
     assert result.returncode == 0, result.stderr

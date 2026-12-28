@@ -381,6 +381,16 @@ no_replay = os.environ.get("CP_AZ_RETRY_NO_REPLAY") == "true"
 transient_exit = os.environ.get("CP_AZ_RETRY_TRANSIENT_EXIT") == "true"
 not_found_retry = read and os.environ.get("CP_AZ_RETRY_NOT_FOUND") == "true"
 expected_not_found = read and os.environ.get("CP_AZ_EXPECT_NOT_FOUND") == "true"
+try:
+    retry_delays = [
+        int(delay) for delay in os.environ.get("CP_AZ_RETRY_DELAYS", "30 60 120").split()
+    ]
+except ValueError:
+    print("CP_AZ_RETRY_DELAYS must contain three non-negative integers", file=sys.stderr)
+    sys.exit(1)
+if len(retry_delays) != 3 or any(delay < 0 for delay in retry_delays):
+    print("CP_AZ_RETRY_DELAYS must contain three non-negative integers", file=sys.stderr)
+    sys.exit(1)
 
 def code_for(error):
     codes = re.findall(r"(?im)^\s*ERROR:\s*\(([A-Za-z][A-Za-z0-9_.-]{0,63})\)", error)
@@ -409,7 +419,7 @@ def code_for(error):
                  error, re.I):
         return code or "ConnectionReset", True
     if re.search(
-        r"TooManyRequests|Throttl(?:ed|ing)"
+        r"TooManyRequests|Too\s+Many\s+Requests|Throttl(?:ed|ing)"
         r"|(?:http(?:/\d+(?:\.\d+)?)?(?:\s+(?:status(?:\s+code)?|error))?"
         r"|status(?:\s+code)?|error|response)\s*[:=]?\s*429(?![0-9])",
         error, re.I
@@ -500,7 +510,7 @@ for attempt in range(1, 5):
         if transient_exit and result.returncode == 75:
             sys.exit(1)
         sys.exit(result.returncode if result.returncode > 0 else 1)
-    delay = 30 * 2 ** (attempt - 1)
+    delay = retry_delays[attempt - 1]
     if deadline is not None and time.monotonic() + delay >= deadline:
         if max_limited:
             select.select([], [], [], max(0, deadline - time.monotonic()))
@@ -1028,7 +1038,7 @@ cp_wait_progress() {
       last_error="$error"
     fi
     if { (( status != 1 )) || [ -n "$error" ]; } &&
-      ! { [ -n "$error" ] && cp_wait_transient_error "$error"; }; then
+      ! { [ -n "$error" ] && "${CP_WAIT_TRANSIENT_PREDICATE:-cp_wait_transient_error}" "$error"; }; then
       printf '%s: probe failed (code %s).\n' "$description" \
         "$(cp_az_error_code "$error")" >&2
       [ -z "$error" ] || cp_wait_error_message "$error" >&2
@@ -1411,7 +1421,7 @@ cp_is_resource_group_not_found() {
 
 cp_stack_active_state() {
   case "${1,,}" in
-    initializing|validating|waiting|deploying|creating|deleting|running|accepted|inprogress) return 0 ;;
+    initializing|validating|waiting|deploying|creating|deleting|deletingresources|canceling|cancelling|locking|running|accepted|inprogress) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -1615,6 +1625,9 @@ cp_stack_up() {
     tags+=("run=$CP_RUN_ID")
   fi
   [ -z "${CP_CREATED_AT:-}" ] || tags+=("createdAt=$CP_CREATED_AT")
+  if [ "$layer" = site ] && [ "${CP_SITE_ORIGIN:-}" = tier-a-run ]; then
+    tags+=("origin=tier-a-run")
+  fi
   args=(stack group create --name "$name" --resource-group "$resource_group"
     --template-file "$template" --parameters "@$parameter_file"
     --action-on-unmanage deleteAll --deny-settings-mode "$deny_mode")
@@ -1847,7 +1860,7 @@ cp_release_read() (
   set -euo pipefail
   local version="${1:-}" kind="${2:-}" outputs registry client_id machine state response summary
   local marker_output parsed platform_repository release_repository
-  local started_machine=false status
+  local started_machine="" status
   cp_release_version_valid "$version" || {
     echo "Invalid release version." >&2
     return 1
@@ -1861,11 +1874,11 @@ cp_release_read() (
   cleanup() {
     status=$?
     trap - EXIT
-    if [ "$started_machine" = true ]; then
+    if [ -n "$started_machine" ]; then
       local remaining
       remaining="$(cp_remaining)"
       if (( remaining > 0 )); then
-        cp_bounded az vm deallocate --resource-group "$RG_PLATFORM" --name "$machine" \
+        cp_bounded az vm "$started_machine" --resource-group "$RG_PLATFORM" --name "$machine" \
           --output none --only-show-errors >/dev/null 2>&1 || status=1
       else
         status=1
@@ -1901,15 +1914,30 @@ cp_release_read() (
   }
   platform_repository="oci://$registry/releases/platform"
   release_repository="oci://$registry/releases/local-zone"
-  state="$(run_bounded az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
-    --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
-    --output tsv --only-show-errors 2>/dev/null)" || {
-    echo "Could not read build machine state." >&2
-    return 1
+  release_machine_state() {
+    local output
+    if ! state="$(run_bounded az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
+      --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
+      --output tsv --only-show-errors 2>&1)"; then
+      output="$state"
+      if cp_wait_transient_error "$output"; then
+        echo 'ERROR: (ServiceUnavailable)' >&2
+      else
+        echo 'ERROR: build machine state unavailable' >&2
+      fi
+      return 2
+    fi
+    case "$state" in
+      PowerState/running|PowerState/stopped|PowerState/deallocated) printf '%s\n' "$state"; return 0 ;;
+      PowerState/starting|PowerState/stopping|PowerState/deallocating) printf '%s\n' "$state"; return 1 ;;
+      *) return 0 ;;
+    esac
   }
+  cp_wait_progress "build machine power state" "${CP_STALL_SECONDS:-1200}" \
+    release_machine_state >&2 || return $?
   case "$state" in
-    PowerState/deallocated)
-      started_machine=true
+    PowerState/deallocated|PowerState/stopped)
+      if [ "$state" = PowerState/stopped ]; then started_machine=stop; else started_machine=deallocate; fi
       run_bounded az vm start --resource-group "$RG_PLATFORM" --name "$machine" \
         --output none --only-show-errors >/dev/null 2>&1 || {
         echo "Could not start build machine." >&2

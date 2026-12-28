@@ -123,7 +123,7 @@ local deployment lock. This lock does not coordinate operators on different mach
 | `./deploy.sh info rg` | Lists resources in the test resource group. | No | |
 | `./deploy.sh info deployments` | Lists test resource group deployments and failed deployment errors. | No | |
 | `./deploy.sh build-release` | Builds and publishes a signed release on the private build machine. | Yes | 85 |
-| `./deploy.sh cancel-check <version>` | Interrupts a deploying site, sweeps the run and verifies cleanup. | Yes | 75 |
+| `./deploy.sh cancel-check <version> [after-arc]` | Interrupts a deploying site before or after Arc connects, sweeps the run and verifies cleanup. | Yes | 75 |
 | `./deploy.sh check` | Checks local tools, subscription access, deployment capabilities and soft-deleted resources. | No | |
 | `./deploy.sh up [--tier-b]` | Deploys the platform, release, cloud zone and Tier A site in order. | Yes | |
 | `./deploy.sh verify <run> [--tier-b]` | Runs the documented Tier A checks and optionally the Tier B checks in order. | Yes | |
@@ -155,13 +155,13 @@ local deployment lock. This lock does not coordinate operators on different mach
 | `./deploy.sh site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |
 | `./deploy.sh site-flow-state <run>` | Prints the newest inbox entries, decision log records and workflow cases of a cloud site's database as message types, statuses, event types, outcome codes and times, withholding any other value, to locate where a flow stopped on the site, and the newest events of the decision service namespace as object kind and reason, probe failures as probe and failure kind, and the counts of its failure lines. | No | 15 |
 | `./deploy.sh site-isolation-check <run>` | Checks that the cloud site's network security group drops connections from the cloud zone. | Yes | 15 |
-| `./deploy.sh site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 80 |
+| `./deploy.sh site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. Failure reporting and cleanup use a separate 1800-second budget that can extend beyond `--max-minutes`. | Yes | 80 |
 | `./deploy.sh site-whatif <lean\|fidelity\|gpu>` | Summarises cloud-site changes without deploying them. | No | 55 |
 | `./deploy.sh soft-deleted [purge]` | Lists matching soft-deleted resources, or purges them when requested and permitted. | Yes | 30 |
 | `./deploy.sh status` | Lists test environment stacks, runs, machines, gateways, unmanaged and soft-deleted resources. | No | |
-| `./deploy.sh sweep [--all]` | Removes stale or abandoned cloud-site runs. | Yes | |
+| `./deploy.sh sweep [--all\|<run>]` | Removes stale or abandoned cloud-site runs, or removes the selected run. | Yes | |
 | `./deploy.sh tier-a-run <version>` | Deploys, tests and removes a Tier A run in one job. Deployment waits reserve five minutes of the step limit for a failure report; a blocking Azure call can still interrupt it. | Yes | 110 |
-| `./deploy.sh tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results; when the job or its results do not arrive in time, prints the Flux configuration states, the Container insights records of the site in the platform workspace, the Azure state of the monitoring extension and the node diagnostics. | Yes | 30 |
+| `./deploy.sh tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results; when the job or its results do not arrive in time, prints the Flux configuration states, the Container insights records of the site in the platform workspace, the Azure state of the monitoring extension and the node diagnostics. Tier A test configuration cleanup and site-up failure reporting and cleanup use separate 1800-second budgets that can extend beyond `--max-minutes`. | Yes | 30 |
 | `./deploy.sh telemetry-canary-check <run>` | Sends filtered and raw telemetry canaries through the site and cloud collectors, then scans the candidate monitoring tables that the workspace has and checks metrics. | Yes | 60 |
 | `./deploy.sh tier-a-e2e <run>` | Closes open test cases first, then runs the hello-world partner message through approval, commit, read-back and ledger verification on the Tier A site. | Yes | 110 |
 | `./deploy.sh tier-b-audit-diagnostics <run> [probe]` | Reports Azure Local Kubernetes audit settings, offered categories, extension health, collector pod log summaries, audit record counts, workspace cap state and `_LogOperation` diagnostics without content; `probe` creates and deletes one ConfigMap in `tier-a-tests`. | Yes | 20 |

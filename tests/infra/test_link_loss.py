@@ -253,6 +253,16 @@ def _calls(log: Path) -> list[list[str]]:
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
 
+def _precondition_read(call: list[str]) -> bool:
+    return call[:3] == ["stack", "group", "show"] or (
+        call[:4] == ["network", "nsg", "rule", "show"]
+        and "--query" in call
+        and call[call.index("--query") + 1 :][:1] == ["access"]
+        and "--name" in call
+        and call[call.index("--name") + 1 :][:1] == ["kill-switch"]
+    )
+
+
 def _source() -> str:
     source = COMMAND.read_text(encoding="utf-8")
     for name in ("_site.sh", "_partner.sh"):
@@ -665,7 +675,7 @@ main r123abc
     assert result.returncode == 1
     assert f"Tier A checks at {label} (status 1)" in result.stdout
     calls = _calls(log)
-    assert all(call[:3] == ["stack", "group", "show"] for call in calls)
+    assert all(_precondition_read(call) for call in calls)
     assert not any("outputs.serverAddress.value" in call for call in calls)
     assert any("outputs.agentNodeNames.value" in call for call in calls) == (profile == "lean")
 
@@ -922,7 +932,7 @@ def test_stack_preconditions_fail_before_changes(
     assert result.returncode != 0
     calls = _calls(log)
     assert calls
-    assert all(call[:3] == ["stack", "group", "show"] for call in calls)
+    assert all(_precondition_read(call) for call in calls)
 
 
 @pytest.mark.parametrize(
@@ -965,6 +975,66 @@ def test_endpoint_and_narrowed_rule_are_restored(
         assert call[call.index("--access") + 1] == access
         assert call[call.index("--destination-address-prefixes") + 1] == destination
     assert json.loads(Path(environment["AZ_RULE"]).read_text())["access"] == "Allow"
+
+
+@pytest.mark.parametrize(
+    ("access", "destination", "expected"),
+    [
+        ("Allow", {"destinationAddressPrefix": "10.40.3.4/32"}, False),
+        ("Allow", {"destinationAddressPrefix": "10.40.3.0/24"}, True),
+        ("Allow", {"destinationAddressPrefixes": ["10.40.3.0/24"]}, True),
+        ("Deny", {"destinationAddressPrefix": "10.40.3.4/32"}, False),
+    ],
+)
+def test_link_loss_preflight_detects_interrupted_rule(
+    access: str, destination: dict[str, object], expected: bool
+) -> None:
+    rule = {
+        "access": access,
+        "direction": "Outbound",
+        "priority": 100,
+        "provisioningState": "Succeeded",
+        **destination,
+    }
+    script = """
+cp_init() { RG_SITE=site; RG_CLOUD=cloud; RG_PLATFORM=platform; CP_NAME_PREFIX=cp; }
+cp_deadline() { CP_DEADLINE=$((SECONDS + 7200)); }
+az() { printf '%s\\n' "$FAKE_ACCESS"; }
+bounded_call() {
+  case "$2" in
+    cp_stack_state) CALL_OUTPUT=succeeded ;;
+    cp_stack_output)
+      case "$5" in
+        clusterConfigurationApplied) CALL_OUTPUT=true ;;
+        agentNodeNames) CALL_OUTPUT='[]' ;;
+        siteContract) CALL_OUTPUT='{"exchangeNamespace":"bus.example"}' ;;
+      esac ;;
+    site_read_release) CALL_OUTPUT='{}' ;;
+    cp_generation) CALL_OUTPUT=g123abc ;;
+    read_cleanup_parameters) CALL_OUTPUT='{}' ;;
+    az)
+      if [[ "$*" == *parameters.profile.value* ]]; then CALL_OUTPUT='"lean"'
+      else CALL_OUTPUT="$FAKE_RULE"; fi ;;
+  esac
+}
+load_settings() { CP_PRIVATE_ENDPOINT_PREFIX=10.40.3.0/24; CP_SERVICE_BUS_HOST=bus.example; }
+find_endpoint() { SERVICE_BUS_IP=10.40.3.4; }
+partner_preflight() { :; }
+check_cloud_images() { :; }
+cleanup() { :; }
+wait_probe() { echo PRECHECK_OK; return 42; }
+rule_set() { echo UNEXPECTED_RULE_UPDATE; return 1; }
+exec > >(cp_sanitise | sed -u -E 's/r[0-9a-f]{6}/<run>/g') 2>&1
+main r123abc
+"""
+    result = _function(os.environ | {"FAKE_ACCESS": access, "FAKE_RULE": json.dumps(rule)}, script)
+    output = result.stdout + result.stderr
+    assert result.returncode == (42 if expected else 1)
+    assert ("PRECHECK_OK" in output) == expected
+    assert "UNEXPECTED_RULE_UPDATE" not in output
+    if not expected:
+        assert "./deploy.sh site-up <run>" in output
+        assert "10.40.3.4" not in output
 
 
 @pytest.mark.parametrize("response", ["not-json", "{}", '{"outcome":"started"}'])
@@ -2440,6 +2510,9 @@ def test_interrupted_nested_tier_a_removes_parameters(tmp_path: Path) -> None:
 cp_run_id_ok() { return 0; }
 cp_init() { RG_SITE=rg-test; }
 cp_deadline() { return 0; }
+cp_enable_az_retries() { :; }
+cp_remaining() { echo 125; }
+cp_stack_settle() { cp_stack_state "$@"; }
 cp_sanitise() { cat; }
 cp_stack_state() { touch "$MARKER"; sleep 100 || return 1; }
 """,

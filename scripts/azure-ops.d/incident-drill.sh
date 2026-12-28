@@ -85,6 +85,11 @@ run_node_script() {
     (( remaining > 0 )) || return 1
     (( remaining < limit )) && limit=$remaining
   fi
+  if declare -F cp_remaining >/dev/null; then
+    remaining="$(cp_remaining)"
+    (( remaining > 0 )) || return 75
+    (( remaining < limit )) && limit=$remaining
+  fi
   REMOTE_BOOTSTRAP="$TEMP_DIR/run-command.sh"
   # Run Command runs a script without an interpreter line with /bin/sh, which refuses
   # `set -o pipefail`, so every script starts with the bash interpreter line.
@@ -161,6 +166,7 @@ preconditions() {
     echo "The site stack must have succeeded before an incident drill."
     return 1
   }
+  check_site_kill_switch || return 1
   configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied)" || return 1
   jq -e '. == true or . == "true"' <<<"$configured" >/dev/null || {
     echo "The site has no release configuration."
@@ -218,7 +224,8 @@ remove_role_assignments() {
 grant_partner_secret_access() {
   local secret assignment
   for secret in partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls; do
-    assignment="$(az role assignment create --assignee-object-id "$PARTNER_PRINCIPAL" \
+    assignment="$(CP_AZ_RETRY_NO_REPLAY=true az role assignment create \
+      --description "cp-run=${CP_RUN_ID}/${RUN_ID}" --assignee-object-id "$PARTNER_PRINCIPAL" \
       --assignee-principal-type ServicePrincipal --role "Key Vault Secrets User" \
       --scope "${KEY_VAULT_ID}/secrets/${secret}" -o json --only-show-errors)" || return 1
     assignment="$(jq -er '.id | strings | select(length > 0)' <<<"$assignment")" || return 1
@@ -239,7 +246,8 @@ remove_site_configuration() {
   CP_EXTRA_NAMESPACE_VARIABLES='{}'
   export CP_EXTRA_NAMESPACE_VARIABLES
   site_build_parameters true "${CP_OIDC_ISSUER_URL:-}" "$SITE_RELEASE_JSON" "$parameters" &&
-    cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$parameters" none
+    CP_STACK_NO_WAIT=true cp_stack_up "$SITE_STACK" "$RG_SITE" \
+      infra/sites/cloud/main.bicep "$parameters" none
   status=$?
   rm -f "$parameters" "${SITE_CUSTOM_DATA:-}"
   if [ "$status" -eq 0 ]; then SITE_CONFIGURATION_STARTED=false; fi
@@ -547,12 +555,24 @@ cleanup() {
   exit "$status"
 }
 
+check_site_kill_switch() {
+  local nsg="nsg-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-nodes" access
+  access="$(az network nsg rule show --resource-group "$RG_SITE" --nsg-name "$nsg" \
+    --name kill-switch --query access -o tsv --only-show-errors 2>/dev/null)" || return 0
+  [ "$access" = Deny ] || return 0
+  printf 'A previous link-loss check left the site kill switch enabled; run ./deploy.sh site-up %s before retrying.\n' \
+    "$CP_RUN_ID" >&2
+  return 1
+}
+
 main() {
   if [ "$#" -ne 1 ] || ! cp_run_id_ok "$1"; then
     echo "Usage: ./deploy.sh incident-drill <run>"
     return 1
   fi
   cp_init || return 1
+  export CP_AZ_RETRY=true
+  cp_enable_az_retries
   cp_deadline 100 || return 1
   FLOW_DEADLINE=$((SECONDS + $(cp_remaining) - 600))
   CP_RUN_ID="$1"

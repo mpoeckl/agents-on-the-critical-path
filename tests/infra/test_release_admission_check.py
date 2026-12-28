@@ -333,8 +333,14 @@ def _command_environment(
                 ),
             }
             if args[:3] == ["stack", "group", "show"]:
-                query = args[args.index("--query") + 1]
-                if query == "provisioningState":
+                deployment_id = f"/deployments/deployment-{len(state['updates'])}"
+                query = args[args.index("--query") + 1] if "--query" in args else None
+                if query is None:
+                    print(json.dumps({"provisioningState": "Succeeded",
+                                      "deploymentId": deployment_id}))
+                elif query == "deploymentId":
+                    print(deployment_id)
+                elif query == "provisioningState":
                     print("Succeeded")
                 elif query == "tags.generation":
                     print("g1")
@@ -347,6 +353,8 @@ def _command_environment(
                     print(json.dumps(outputs[key]))
             elif args[:2] == ["account", "show"]:
                 print("test-tenant" if "tenantId" in args else "test-subscription")
+            elif args[:2] == ["vm", "list"]:
+                print(json.dumps([{"name": "vm-cp-site-r1a2b3c-0"}]))
             elif args[:3] == ["vm", "get-instance-view", "--resource-group"]:
                 print("PowerState/running")
             elif args[:3] == ["k8s-configuration", "flux", "list"]:
