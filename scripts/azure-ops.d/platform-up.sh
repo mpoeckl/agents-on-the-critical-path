@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: ./deploy.sh platform-up [fidelity] [--force]
-# Creates or updates the platform layer stack cp-platform
+# Creates or updates cp-platform; fidelity deployments can take 30 to 45 minutes.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/_platform.sh"
@@ -90,9 +90,18 @@ update_stack() {
   local parameters_file="$1" generation="$2" profile="$3" remaining status
   local stack_no_wait="${CP_STACK_NO_WAIT:-false}"
   [ "$profile" != fidelity ] || stack_no_wait=true
+  if [ "$profile" = fidelity ]; then
+    CP_NEW_GENERATION="${generation#g}" CP_STACK_NO_WAIT=true CP_PLATFORM_PROFILE="$profile" \
+      cp_stack_up cp-platform "$RG_PLATFORM" "$root/infra/platform/main.bicep" \
+      "$parameters_file" "$PLATFORM_DENY_SETTINGS_MODE" \
+      "${PLATFORM_DENY_SETTINGS_EXCLUDED_ACTIONS[@]}" -- \
+      --action-on-unmanage "$PLATFORM_ACTION_ON_UNMANAGE"
+    return $?
+  fi
   remaining="$(cp_remaining)"
   (( remaining > 0 )) || return 75
   if CP_NEW_GENERATION="${generation#g}" CP_STACK_NO_WAIT="$stack_no_wait" \
+    CP_PLATFORM_PROFILE="$profile" \
     timeout "$remaining" bash -c '
     source "$1"
     shift
@@ -106,6 +115,24 @@ update_stack() {
     status=$?
     [ "$status" -ne 124 ] || return 75
     return "$status"
+  fi
+}
+
+deployed_platform_profile() {
+  local result
+  if result="$(az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
+    --query tags.platformProfile -o tsv --only-show-errors 2>&1)"; then
+    case "$result" in
+      fidelity|test) printf '%s\n' "$result" ;;
+      None|"") printf '%s\n' test ;;
+      *) echo "The deployed platform profile is invalid." >&2; return 1 ;;
+    esac
+  elif cp_is_not_found "$result"; then
+    printf '%s\n' test
+  else
+    printf 'Could not read the deployed platform profile (code %s).\n' \
+      "$(cp_az_error_code "$result")" >&2
+    return 1
   fi
 }
 
@@ -288,17 +315,28 @@ main() {
     esac
   done
   cp_init
-  cp_deadline 75
+  if [ "$profile" = fidelity ]; then cp_max_init; else cp_deadline 75; fi
   cp_deployment_tool_preflight || cp_fail "Deployment tool preflight failed."
   cp_deployment_provider_preflight "$root/infra/platform/main.bicep" ||
     cp_fail "Resource provider preflight failed."
   local started="$SECONDS" group_id principal_id principal_type principal_info stacks dependent
+  local current_profile
   local generation outputs output_names rows stack_status=0 parameters_file name_prefix machine_name
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" ||
     cp_fail "Could not check site deployment stacks."
   dependent="$(jq -er '[.[] | select(.name |
     startswith("cp-site-") or startswith("cp-tierb-")) | .name] | join("\n")' \
     <<<"$stacks")" || cp_fail "Could not read site deployment stacks."
+  current_profile="$(deployed_platform_profile)" ||
+    cp_fail "Could not determine the deployed platform profile."
+  if [ "$current_profile" != "$profile" ] && [ -n "$dependent" ] &&
+    [ "$force" != true ]; then
+    printf 'Cannot change the platform profile from %s while dependent site stacks exist:\n%s\n' \
+      "$current_profile" "$dependent"
+    printf 'Remove the sites and rerun ./deploy.sh platform-up %s, or use --force to override.\n' \
+      "$current_profile"
+    return 1
+  fi
   if [ -n "$dependent" ]; then
     if [ "$force" != true ]; then
       printf 'Cannot update the platform while site stacks use its registry token:\n%s\n' "$dependent"

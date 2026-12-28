@@ -775,7 +775,17 @@ PY
   "stack group show")
     case "$query" in
       tags.generation) printf '%s\\n' "${AZ_STACK_GENERATION:-None}" ;;
-      provisioningState) printf '%s\\n' "${AZ_STACK_STATE:-Succeeded}" ;;
+      tags.platformProfile) printf '%s\\n' "${AZ_STACK_PROFILE:-None}" ;;
+      provisioningState)
+        if [ -f "$AZ_STACK_CREATED" ] &&
+          [ "$(cat "$AZ_STACK_CREATED.running")" -gt 0 ]; then
+          remaining=$(cat "$AZ_STACK_CREATED.running")
+          echo "$((remaining - 1))" > "$AZ_STACK_CREATED.running"
+          printf '%s\\n' Running
+        else
+          printf '%s\\n' "${AZ_STACK_STATE:-Succeeded}"
+        fi
+        ;;
       deploymentId)
         if [ -f "$AZ_STACK_CREATED" ]; then printf '%s\\n' deployment-new
         else printf '%s\\n' deployment-old; fi
@@ -788,19 +798,36 @@ PY
       "")
         if [ -f "$AZ_STACK_CREATED" ]; then deployment=deployment-new
         else deployment=deployment-old; fi
-        printf '{"properties":{"provisioningState":"Succeeded","resources":[],'\
-' "deploymentId":"%s"}}\\n' "$deployment"
+        stack_state="${AZ_STACK_STATE:-Succeeded}"
+        if [ -f "$AZ_STACK_CREATED" ] &&
+          [ "$(cat "$AZ_STACK_CREATED.running")" -gt 0 ]; then
+          remaining=$(cat "$AZ_STACK_CREATED.running")
+          echo "$((remaining - 1))" > "$AZ_STACK_CREATED.running"
+          stack_state=Running
+        fi
+        printf '{"properties":{"provisioningState":"%s","resources":[],"deploymentId":"%s"}}\\n' \
+          "$stack_state" "$deployment"
         ;;
     esac
     ;;
   "stack group create")
-    if [[ " $* " == *" --no-wait "* ]]; then : > "$AZ_STACK_CREATED"; fi
+    : > "$AZ_STACK_CREATED"
+    printf '%s\\n' "${AZ_STACK_RUNNING_READS:-0}" > "$AZ_STACK_CREATED.running"
     ;;
   "stack group list")
     variable="AZ_STACKS_${resource_group//-/_}"
     printf '%s\\n' "${!variable:-${AZ_STACKS:-[]}}"
     ;;
   "stack group delete") exit 0 ;;
+  "deployment operation group list")
+    if [ -f "$AZ_STACK_CREATED" ] &&
+      [ "$(cat "$AZ_STACK_CREATED.running")" -gt 0 ]; then
+      printf '%s\\n' '[{"properties":{"provisioningState":"Running",'\
+' "timestamp":"2026-01-01T00:00:00Z"}}]'
+    else
+      printf '%s\\n' '[]'
+    fi
+    ;;
   "stack-whatif group create")
     if [ "${AZ_WHATIF_FAIL:-0}" = 1 ]; then
       echo "ERROR: (DenyAssignmentCheckFailed) blocked resource $AZ_GROUP_ID" >&2
@@ -1888,6 +1915,21 @@ def test_platform_up_fidelity_uses_fidelity_parameters_and_progress_wait(
 ) -> None:
     env, log_path = fake_az
     env["AZ_STACK_GENERATION"] = "g123abc"
+    env["AZ_STACK_RUNNING_READS"] = "2"
+    env["CP_STALL_SECONDS"] = "1"
+    env["CP_WAIT_INTERVAL"] = "0"
+    timeout_path = Path(env["PATH"].split(os.pathsep)[0]) / "timeout"
+    timeout_path.write_text(
+        """#!/usr/bin/env bash
+if [ "$2" = bash ] && [ "$3" = -c ]; then
+  echo "Fixed deployment timeout was used." >&2
+  exit 124
+fi
+exec /usr/bin/timeout "$@"
+""",
+        encoding="utf-8",
+    )
+    timeout_path.chmod(0o755)
 
     result = run_azure("platform-up", env, "fidelity")
     skip_if_avm_registry_blocked(result)
@@ -1901,12 +1943,43 @@ def test_platform_up_fidelity_uses_fidelity_parameters_and_progress_wait(
     calls = read_az_calls(log_path)
     stack_create = next(call for call in calls if call[:3] == ["stack", "group", "create"])
     assert "--no-wait" in stack_create
+    assert "platformProfile=fidelity" in stack_create
     assert any(
         call[:3] == ["stack", "group", "show"]
         and "--query" not in call
         and calls.index(call) > calls.index(stack_create)
         for call in calls
     )
+
+
+def test_platform_up_refuses_profile_change_while_site_stack_exists(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACK_PROFILE"] = "fidelity"
+    env["AZ_STACKS_rg_test"] = '[{"name":"cp-site-r123abc"}]'
+
+    result = run_azure("platform-up", env)
+
+    assert result.returncode == 1
+    assert "platform profile from fidelity" in result.stdout
+    assert "Remove the sites and rerun ./deploy.sh platform-up fidelity" in result.stdout
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
+
+
+def test_platform_up_allows_rerunning_current_fidelity_profile(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACK_PROFILE"] = "fidelity"
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    stack_create = next(
+        call for call in read_az_calls(log_path) if call[:3] == ["stack", "group", "create"]
+    )
+    assert "platformProfile=fidelity" in stack_create
 
 
 def test_platform_whatif_uses_the_platform_stack_settings_from_platform_up(

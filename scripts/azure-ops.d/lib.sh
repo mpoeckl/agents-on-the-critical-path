@@ -1978,6 +1978,14 @@ cp_stack_up() {
   done
   generation="$(cp_generation "$name" "$resource_group")" || return $?
   tags=(project=agents-on-the-critical-path "layer=$layer" "generation=$generation")
+  if [ "$layer" = platform ]; then
+    local platform_profile="${CP_PLATFORM_PROFILE:-test}"
+    [[ "$platform_profile" == test || "$platform_profile" == fidelity ]] || {
+      echo "Invalid platform profile tag."
+      return 1
+    }
+    tags+=("platformProfile=$platform_profile")
+  fi
   if [ "$layer" = tier-b ]; then
     local host_stack_json host_principals host_secret_version host_tag_key host_tag_value
     host_secret_version="${CP_TIER_B_ADMIN_SECRET_VERSION:-}"

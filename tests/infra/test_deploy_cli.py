@@ -273,6 +273,13 @@ def test_help_for_one_command_uses_shared_usage_reader() -> None:
     assert result.stdout.splitlines()[0] == "./deploy.sh site-isolation-check <run>"
 
 
+def test_help_for_platform_up_documents_fidelity_profile_duration() -> None:
+    result = run_deploy(["help", "platform-up"], os.environ.copy())
+    assert result.returncode == 0
+    assert result.stdout.splitlines()[0] == "./deploy.sh platform-up [fidelity] [--force]"
+    assert "30 to 45 minutes" in result.stdout
+
+
 def test_config_is_parsed_with_flag_environment_file_precedence(
     tmp_path: Path, cli_env: dict[str, str]
 ) -> None:
