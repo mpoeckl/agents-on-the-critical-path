@@ -127,16 +127,18 @@ local deployment lock. This lock does not coordinate operators on different mach
 | `./deploy.sh check` | Checks local tools, subscription access, deployment capabilities and soft-deleted resources. | No | |
 | `./deploy.sh up [--tier-b]` | Deploys the platform, release, cloud zone and Tier A site in order. | Yes | |
 | `./deploy.sh verify <run> [--tier-b]` | Runs the documented Tier A checks and optionally the Tier B checks in order. | Yes | |
+| `./deploy.sh verify-empty` | Verifies that the test resource group has no managed or unmanaged resources or orphaned role assignments. | No | |
 | `./deploy.sh down [--all [--purge]]` | Removes deployed runs, optionally removes all stacks and purges soft-deleted resources. | Yes | |
 | `./deploy.sh cloud-events <app or job> [<hours>]` | Lists the platform events of a cloud worker app or job from the platform workspace, by default of the last six hours. | No | 10 |
 | `./deploy.sh cloud-provision-logs [<execution>]` | Reports a cloud provisioning job execution, by default the latest: its state, its allowlisted provisioning lines and its platform events. | No | 15 |
 | `./deploy.sh cloud-smoke` | Runs the cloud-zone model endpoint smoke job. | Yes | 10 |
 | `./deploy.sh cloud-zone-down` | Removes the cloud zone stack after dependent site runs are removed. | Yes | 60 |
-| `./deploy.sh cloud-zone-up [<release version>]` | Creates or updates the cloud zone stack. | Yes | 75 |
+| `./deploy.sh cloud-zone-up [<release version> \| --remove-apps]` | Creates or updates the cloud zone stack. `--remove-apps` removes existing worker apps during an unversioned update. | Yes | 75 |
 | `./deploy.sh exchange-public-check` | Checks that Service Bus refuses public endpoint requests with and without a pipeline token. | No | 5 |
 | `./deploy.sh extension-versions <extension> [<extension> ...] \| --site <run>` | Lists published Azure CLI extension versions and package digests for the bill of materials; a name with dots, such as `microsoft.flux`, is a cluster extension type, listed with its versions on the stable release train in the region; `--site <run>` lists the extensions installed on the site's connected cluster with their pinned and installed versions. | No | |
 | `./deploy.sh file-digests <https URL> [<https URL> ...]` | Downloads release files on the runner and prints their size and SHA-256 digest. | No | |
 | `./deploy.sh flow-diagnostics <minutes>` | Locates where a message flow stopped, without content: the message counts and last access of each exchange queue and the allowlisted spans and log events of the units in the platform workspace for the last 5 to 1440 minutes. | No | 15 |
+| `./deploy.sh github-federation --repo <owner/repo> [--identity-name <name>] [--check \| --confirm-subjects] [--skip-github]` | Creates or checks the optional GitHub workload identity federation after displaying the expected repository subjects. | Yes | |
 | `./deploy.sh image-digests <image reference> [<image reference> ...]` | Prints image index and platform image digests on the runner. | No | |
 | `./deploy.sh incident-drill <run>` | Closes open test cases first, then records a synthetic near miss, contains the agent step, preserves the case, gates reinstatement and cleans up the test run. | Yes | 100 |
 | `./deploy.sh link-loss-check <run>` | Closes open test cases first, then verifies that local work continues during exchange link loss and delivery resumes without duplicates after restoration. | Yes | 110 |
@@ -144,12 +146,13 @@ local deployment lock. This lock does not coordinate operators on different mach
 | `./deploy.sh partner-path-logs [<hours>]` | Lists the partner path records of Application Gateway, its firewall and API Management from the platform workspace, without content, by default of the last two hours. | No | 10 |
 | `./deploy.sh prepare` | Registers deployment providers and prepares the tagged resource group without federation. | Yes | |
 | `./deploy.sh platform-down` | Removes the platform layer after dependent stacks have been removed. | Yes | |
-| `./deploy.sh platform-up` | Creates or updates the platform layer stack. | Yes | 75 |
+| `./deploy.sh platform-up [fidelity] [--force]` | Creates or updates the platform layer stack; `fidelity` selects the larger platform profile, and `--force` permits updates while dependent sites exist. | Yes | 75 |
 | `./deploy.sh platform-whatif [fidelity]` | Previews platform changes and removes its temporary what-if stack. | Yes | |
 | `./deploy.sh providers` | Lists registration state for resource providers used by test deployments. | No | |
 | `./deploy.sh registry-check` | Checks that only the build machine can reach the private registry, requiring all four fixed result lines and no unknown lines. When the build machine check fails, it reports which of its steps passed and the Azure state of the path: the registry's private endpoint connections, whether the private DNS record matches the private endpoint, and the source and next hop type of the build machine's route to it, without addresses. | Yes | 20 |
 | `./deploy.sh release-admission-check <run>` | Verifies that admission refuses another unit's image and that a workload release cannot change an admission policy, then restores the release configuration. | Yes | 70 |
 | `./deploy.sh release-signature-check <run>` | Verifies that Flux rejects an invalidly signed release without applying it, then restores the release configuration. | Yes | 40 |
+| `./deploy.sh retire` | Previews or removes the prepared test resource group after deployments and role assignments are removed. | Yes | |
 | `./deploy.sh setup-check` | Inspects the test subscription setup and deployment capabilities without changes; reports gaps without failing the command. | No | 10 |
 | `./deploy.sh site-diagnostics <run>` | Reports the stack and connection state, the compliance of every Flux configuration, the Azure state of the monitoring extension and the node diagnostics of an existing cloud-site run, without changing it. If Arc is absent or disconnected, reports content-free first-boot, k3s, Arc agent and DNS/HTTPS probe results through a fixed read-only script on each existing run node. | No | 20 |
 | `./deploy.sh site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |

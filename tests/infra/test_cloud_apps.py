@@ -518,6 +518,7 @@ def test_provisioning_stream_reads_logs_without_timeout(tmp_path: Path) -> None:
         "AZ_STREAM_CAPTURE": str(tmp_path / "stream"),
         "CP_LIBRARY": str(ROOT / "scripts/azure-ops.d/lib.sh"),
         "CP_PROVISIONING_LIBRARY": str(ROOT / "scripts/azure-ops.d/_provisioning.sh"),
+        "CP_PROVISIONING_JOB": "cp-provision-cloud",
         "RG_CLOUD": "rg-test",
     }
     result = subprocess.run(
@@ -525,6 +526,7 @@ def test_provisioning_stream_reads_logs_without_timeout(tmp_path: Path) -> None:
             "/bin/bash",
             "-c",
             'source "$CP_LIBRARY"; source "$CP_PROVISIONING_LIBRARY"; '
+            "CP_PROVISIONING_JOB=cp-provision-cloud; "
             "CP_PROVISIONING_EXTENSION_DIR=extension; "
             'cp_provisioning_stream execution-1 "$AZ_STREAM_CAPTURE" 0 false',
         ],
