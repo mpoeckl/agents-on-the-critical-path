@@ -11,6 +11,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.infra.test_platform_layer import (
+    hold_build_machine_lease,
+    release_build_machine_lease,
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/azure-ops.d/tier-b-e2e.sh"
 RUN = "r1a2b3c"
@@ -116,6 +121,7 @@ else:
         "PATH": f"{fakebin}:{os.environ['PATH']}",
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "westeurope",
+        "CP_BUILD_MACHINE_LEASE_DIR": str(tmp_path / "build-machine-leases"),
         "CP_VM_RUN_COMMAND_STALL_SECONDS": "3",
         "CP_WAIT_INTERVAL": "0",
     }
@@ -740,6 +746,35 @@ def test_cleanup_after_submission_or_flow_failure(
     assert "secret" not in result.stdout.lower()
     assert "PRIVATE KEY" not in result.stdout
     assert "sample-report" not in result.stdout
+
+
+def test_tier_b_e2e_refuses_a_busy_build_machine_lease_before_machine_use(
+    environment: dict[str, str], tmp_path: Path
+) -> None:
+    configured, _ = _full_environment(environment, tmp_path)
+    holder = hold_build_machine_lease(configured, "buildmachine")
+    try:
+        result = subprocess.run(
+            ["bash", str(SCRIPT), RUN],
+            capture_output=True,
+            check=False,
+            text=True,
+            env=configured,
+            cwd=ROOT,
+            timeout=180,
+        )
+    finally:
+        release_build_machine_lease(holder)
+
+    assert result.returncode == 75, result.stdout + result.stderr
+    assert "already leased by another local command" in result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(configured["AZ_LOG"]).read_text().splitlines()]
+    assert not any(
+        call[:2] in (["stack", "group"]) and len(call) > 2 and call[2] in {"create", "delete"}
+        for call in calls
+    )
+    assert not any(call[:3] == ["vm", "deallocate"] for call in calls)
+    assert not any(call[:3] == ["vm", "run-command", "create"] for call in calls)
 
 
 @pytest.mark.parametrize(

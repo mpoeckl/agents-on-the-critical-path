@@ -20,7 +20,12 @@ from typing import Any
 import pytest
 
 from tests.infra.test_platform_layer import fake_az as platform_az_fixture  # noqa: F401
-from tests.infra.test_platform_layer import read_az_calls, run_azure
+from tests.infra.test_platform_layer import (
+    hold_build_machine_lease,
+    read_az_calls,
+    release_build_machine_lease,
+    run_azure,
+)
 from tests.infra.tools import require_tool
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -114,6 +119,43 @@ def test_platform_up_deallocates_build_machine(
     assert bool(commands) is deallocate
     if commands:
         assert "vm-cp-build" in commands[0]
+
+
+def test_platform_up_continues_when_run_command_inventory_says_machine_is_missing(
+    build_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = build_az
+    env["AZ_RUN_COMMAND_LIST_NOT_FOUND"] = "1"
+
+    result = run_azure("platform-up", env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ResourceNotFound" not in result.stdout + result.stderr
+    assert any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log))
+
+
+@pytest.mark.parametrize("command", ["platform-up", "platform-down"])
+def test_platform_commands_refuse_a_busy_build_machine_lease_before_mutation(
+    build_az: tuple[dict[str, str], Path], command: str
+) -> None:
+    env, log = build_az
+    holder = hold_build_machine_lease(env, "vm-cp-build")
+    try:
+        result = run_azure(command, env)
+    finally:
+        release_build_machine_lease(holder)
+
+    assert result.returncode == 75, result.stdout + result.stderr
+    assert "already leased by another local command" in result.stdout + result.stderr
+    forbidden = {
+        ("stack", "group", "create"),
+        ("stack", "group", "delete"),
+        ("vm", "deallocate"),
+        ("vm", "run-command", "create"),
+    }
+    assert not any(
+        tuple(call[: len(prefix)]) == prefix for call in read_az_calls(log) for prefix in forbidden
+    )
 
 
 @pytest.mark.parametrize("failure", ["missing", "unknown", "deallocate"])

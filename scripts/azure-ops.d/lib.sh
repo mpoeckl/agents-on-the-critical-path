@@ -1433,10 +1433,12 @@ cp_build_machine_lease() {
     return 75
   fi
   CP_BUILD_MACHINE_LEASE_KEY="$lease_key"
+  export CP_BUILD_MACHINE_LEASE_KEY
 }
 
 cp_build_machine_wait_for_run_commands() {
   local resource_group="$1" vm="$2" current_name="${3:-inventory}"
+  local quiet_unrecognised="${4:-false}"
   local resources names name resource status state provisioning
   local original_group="${CP_VM_RUN_COMMAND_RESOURCE_GROUP:-}"
   local original_vm="${CP_VM_RUN_COMMAND_VM:-}"
@@ -1445,9 +1447,18 @@ cp_build_machine_wait_for_run_commands() {
   CP_VM_RUN_COMMAND_RESOURCE_GROUP="$resource_group"
   CP_VM_RUN_COMMAND_VM="$vm"
   CP_VM_RUN_COMMAND_NAME="$current_name"
-  if ! resources="$(az resource list --resource-group "$resource_group" \
+  if resources="$(az resource list --resource-group "$resource_group" \
     --resource-type Microsoft.Compute/virtualMachines/runCommands \
     --output json --only-show-errors 2>&1)"; then
+    :
+  else
+    status=$?
+    if cp_is_not_found "$resources"; then
+      CP_VM_RUN_COMMAND_RESOURCE_GROUP="$original_group"
+      CP_VM_RUN_COMMAND_VM="$original_vm"
+      CP_VM_RUN_COMMAND_NAME="$original_name"
+      return 0
+    fi
     cp_vm_run_command_failure "$resources"
     return 1
   fi
@@ -1485,14 +1496,21 @@ cp_build_machine_wait_for_run_commands() {
       return 1
     fi
     state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
-      "unknown" | strings' <<<"$resource")" || return 1
+      "" | strings' <<<"$resource")" || return 1
     provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
-      "unknown" | strings' <<<"$resource")" || return 1
+      "" | strings' <<<"$resource")" || return 1
     case "${provisioning,,}:${state,,}" in
-      creating:*|updating:*|deleting:*|accepted:*|*:running|*:pending|*:unknown|*:)
+      creating:*|updating:*|deleting:*|accepted:*|*:running|*:pending)
         printf 'Waiting for existing VM Run Command %s before starting %s.\n' \
           "$name" "$current_name" >&2
-        cp_vm_run_command_wait || return $?
+        cp_vm_run_command_wait || return $? ;;
+      *:succeeded|*:failed|*:canceled|*:cancelled|*:timedout|*:timed_out|*:completed)
+        ;;
+      *)
+        if [ "$quiet_unrecognised" != true ]; then
+          printf 'VM Run Command %s has unrecognised state; proceeding without waiting.\n' \
+            "$name" >&2
+        fi
         ;;
     esac
   done <<<"$names"
@@ -1691,7 +1709,7 @@ cp_vm_run_command() {
   if [ "$resource_group" = "${RG_PLATFORM:-}" ]; then
     cp_build_machine_lease "$resource_group" "$vm" || return $?
   fi
-  cp_build_machine_wait_for_run_commands "$resource_group" "$vm" "$run_command" || return $?
+  cp_build_machine_wait_for_run_commands "$resource_group" "$vm" "$run_command" true || return $?
   if resource="$(cp_vm_run_command_read 2>&1)"; then
     existing_hash="$(jq -r '.tags["cp-script-hash"] // empty' <<<"$resource")" || return 1
     state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //

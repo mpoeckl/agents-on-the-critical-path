@@ -862,6 +862,11 @@ JSON
       echo "ERROR: you cannot use '--tag' with '--resource-group'" >&2
       exit 1
     fi
+    if [[ " $* " == *" Microsoft.Compute/virtualMachines/runCommands "* ]] &&
+      [ "${AZ_RUN_COMMAND_LIST_NOT_FOUND:-0}" = 1 ]; then
+      echo "ERROR: (ResourceNotFound) build machine does not exist" >&2
+      exit 1
+    fi
     printf '%s\\n' "${AZ_RESOURCES:-[]}"
     ;;
   "vm run-command show")
@@ -950,6 +955,7 @@ esac
         "AZURE_CLIENT_ID": "pipeline-client-id",
         "AZ_USER_TYPE": "servicePrincipal",
         "AZ_USER_NAME": "pipeline-client-id",
+        "CP_BUILD_MACHINE_LEASE_DIR": str(tmp_path / "build-machine-leases"),
         "CP_BICEP_BIN": str(bicep_path),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
@@ -974,6 +980,36 @@ def read_az_calls(log_path: Path) -> list[list[str]]:
         for block in log_path.read_text(encoding="utf-8").split("---\n")
         if block.strip()
     ]
+
+
+def hold_build_machine_lease(env: dict[str, str], machine: str) -> subprocess.Popen[str]:
+    process = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; cp_build_machine_lease "$AZURE_RESOURCE_GROUP" "$MACHINE"; '
+            "echo lease-held; read -r",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env
+        | {
+            "CP_LIBRARY": str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            "MACHINE": machine,
+        },
+    )
+    assert process.stdout is not None
+    assert process.stdout.readline().strip() == "lease-held"
+    return process
+
+
+def release_build_machine_lease(process: subprocess.Popen[str]) -> None:
+    if process.stdin is not None:
+        process.stdin.write("\n")
+        process.stdin.flush()
+    assert process.wait(timeout=10) == 0
 
 
 def skip_if_avm_registry_blocked(result: subprocess.CompletedProcess[str]) -> None:

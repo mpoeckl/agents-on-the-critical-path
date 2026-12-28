@@ -2793,15 +2793,35 @@ def test_build_release_waits_for_an_existing_run_command(
     assert command_waits[1] < tools_create
 
 
+def test_build_release_does_not_wait_for_unrecognised_run_command_state(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    Path(environment["AZ_COMMAND_LOG"] + ".cp-unknown").write_text(
+        json.dumps({"properties": {"provisioningState": "Succeeded", "instanceView": {}}}),
+        encoding="utf-8",
+    )
+
+    result = _run_build_command(environment)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (result.stdout + result.stderr).count(
+        "VM Run Command cp-unknown has unrecognised state; proceeding without waiting."
+    ) == 1
+
+
 def test_build_machine_lease_refuses_concurrent_cli_use(
     tmp_path: Path,
 ) -> None:
     library = ROOT / "scripts/azure-ops.d/lib.sh"
-    environment = os.environ | {"CP_LIBRARY": str(library),
-                                "CP_BUILD_MACHINE_LEASE_DIR": str(tmp_path)}
+    bash = require_tool("bash")
+    environment = os.environ | {
+        "CP_LIBRARY": str(library),
+        "CP_BUILD_MACHINE_LEASE_DIR": str(tmp_path),
+    }
     first = subprocess.Popen(  # noqa: S603
         [
-            "bash",
+            bash,
             "-c",
             'source "$CP_LIBRARY"; cp_build_machine_lease rg-platform vm-build; echo held; read -r',
         ],
@@ -2814,7 +2834,7 @@ def test_build_machine_lease_refuses_concurrent_cli_use(
     assert first.stdout.readline().strip() == "held"
     second = subprocess.run(  # noqa: S603
         [
-            "bash",
+            bash,
             "-c",
             'source "$CP_LIBRARY"; cp_build_machine_lease rg-platform vm-build',
         ],
@@ -2832,17 +2852,44 @@ def test_build_machine_lease_refuses_concurrent_cli_use(
     assert "already leased" in second.stderr
 
 
+def test_build_machine_lease_is_available_to_child_bash(
+    tmp_path: Path,
+) -> None:
+    library = ROOT / "scripts/azure-ops.d/lib.sh"
+    bash = require_tool("bash")
+    result = subprocess.run(  # noqa: S603
+        [
+            bash,
+            "-c",
+            'source "$CP_LIBRARY"; cp_build_machine_lease rg-platform vm-build; '
+            "bash -c 'source \"$CP_LIBRARY\"; cp_build_machine_lease rg-platform vm-build'; "
+            "if bash -c 'source \"$CP_LIBRARY\"; cp_build_machine_lease rg-platform vm-other'; "
+            'then exit 9; else status=$?; [ "$status" -eq 1 ]; fi',
+        ],
+        capture_output=True,
+        text=True,
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(library),
+            "CP_BUILD_MACHINE_LEASE_DIR": str(tmp_path),
+        },
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "already holds a lease for another build machine" in result.stderr
+
+
 @pytest.mark.parametrize(
     ("resource_group", "machine"),
     [("", "vm-build"), ("rg-platform", "invalid/name")],
 )
-def test_build_machine_lease_invalid_names_return_one(
-    resource_group: str, machine: str
-) -> None:
+def test_build_machine_lease_invalid_names_return_one(resource_group: str, machine: str) -> None:
     library = ROOT / "scripts/azure-ops.d/lib.sh"
+    bash = require_tool("bash")
     result = subprocess.run(  # noqa: S603
         [
-            "bash",
+            bash,
             "-c",
             'source "$CP_LIBRARY"; cp_build_machine_lease "$RESOURCE_GROUP" "$MACHINE"',
         ],
