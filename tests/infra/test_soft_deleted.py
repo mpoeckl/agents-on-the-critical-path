@@ -302,13 +302,24 @@ def test_listing_uses_compiled_custom_prefix(
             {"name": "kv-cp-other", "location": "swedencentral"},
         ]
     )
+    env["AZ_LOG_WORKSPACES"] = json.dumps(
+        [
+            {"name": "log-xy-oldgeneration", "location": "swedencentral"},
+            {"name": "log-cp-oldgeneration", "location": "swedencentral"},
+        ]
+    )
     result = run_command(env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "kv-xy-test" in result.stdout
     assert "kv-cp-other" not in result.stdout
+    assert "log-xy-oldgeneration" in result.stdout
+    assert "log-cp-oldgeneration" not in result.stdout
     result = run_command(env, "purge")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "keyvault purge --name kv-xy-test" in log.read_text(encoding="utf-8")
+    assert "review manually" in result.stdout
+    assert "log-xy-oldgeneration" in result.stdout
+    assert "log-analytics workspace purge" not in log.read_text(encoding="utf-8")
 
 
 def test_purge_continues_and_reports_each_result(

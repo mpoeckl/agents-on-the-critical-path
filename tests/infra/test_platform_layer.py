@@ -797,6 +797,10 @@ PY
         fi
         ;;
       tags)
+        if [ -n "${AZ_SETTLED_TAGS_JSON:-}" ]; then
+          printf '%s\\n' "$AZ_SETTLED_TAGS_JSON"
+          exit 0
+        fi
         if [ "${AZ_TAGS_DENIED:-0}" = 1 ]; then
           message="ERROR: (AuthorizationFailed) private-tag-read-details-0123456789-"
           message="${message}unredacted-content"
@@ -2072,6 +2076,53 @@ def test_platform_up_fidelity_recreates_when_settled_generation_differs(
     creates = [call for call in read_az_calls(log_path) if call[:3] == ["stack", "group", "create"]]
     assert len(creates) == 1
     assert "generation=g123abc" in creates[0]
+
+
+def test_platform_up_fidelity_recreates_when_settled_tags_are_null(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env.update(
+        {
+            "AZ_STACK_GENERATION": "g123abc",
+            "AZ_STACK_PROFILE": "fidelity",
+            "AZ_STACK_RUNNING_READS": "2",
+            "AZ_SETTLED_TAGS_JSON": "null",
+            "CP_WAIT_INTERVAL": "0",
+        }
+    )
+    Path(env["AZ_STACK_CREATED"]).touch()
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("2\n", encoding="utf-8")
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    creates = [call for call in read_az_calls(log_path) if call[:3] == ["stack", "group", "create"]]
+    assert len(creates) == 1
+
+
+@pytest.mark.parametrize("tags", ["[]", '"invalid"'])
+def test_platform_up_fidelity_rejects_non_object_settled_tags(
+    fake_az: tuple[dict[str, str], Path], tags: str
+) -> None:
+    env, log_path = fake_az
+    env.update(
+        {
+            "AZ_STACK_GENERATION": "g123abc",
+            "AZ_STACK_PROFILE": "fidelity",
+            "AZ_STACK_RUNNING_READS": "2",
+            "AZ_SETTLED_TAGS_JSON": tags,
+            "CP_WAIT_INTERVAL": "0",
+        }
+    )
+    Path(env["AZ_STACK_CREATED"]).touch()
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("2\n", encoding="utf-8")
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    assert result.returncode == 1
+    assert "invalid tag data" in result.stdout + result.stderr
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
 
 
 def test_platform_up_fidelity_retries_transient_settled_tag_read(

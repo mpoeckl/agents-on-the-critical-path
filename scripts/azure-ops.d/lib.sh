@@ -2001,6 +2001,7 @@ cp_stack_up() {
         fi
         rm -f -- "$settled_tags_error_file"
         if ! settled_tags="$(jq -er '
+          (if type == "null" then {} else . end) |
           if type == "object" and ((.generation // "") | type == "string") and
             ((.platformProfile // "") | type == "string")
           then [(.generation // ""), (.platformProfile // "")] | @tsv
