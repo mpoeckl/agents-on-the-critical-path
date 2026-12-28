@@ -336,8 +336,14 @@ outputs = {{
     ),
 }}
 if args[:3] == ["stack", "group", "show"]:
-    query = args[args.index("--query") + 1]
-    if query == "provisioningState":
+    deployment_id = f"/deployments/deployment-{{len(state['updates'])}}"
+    query = args[args.index("--query") + 1] if "--query" in args else None
+    if query is None:
+        print(json.dumps({{"provisioningState": os.environ["AZ_STACK_STATE"],
+                          "deploymentId": deployment_id}}))
+    elif query == "deploymentId":
+        print(deployment_id)
+    elif query == "provisioningState":
         print(os.environ["AZ_STACK_STATE"])
     elif query == "tags.generation":
         print("g1")
@@ -350,6 +356,8 @@ if args[:3] == ["stack", "group", "show"]:
         print(json.dumps(outputs[key]))
 elif args[:2] == ["account", "show"]:
     print("test-tenant" if "tenantId" in args else "test-subscription")
+elif args[:2] == ["vm", "list"]:
+    print(json.dumps([{{"name": "vm-cp-site-r1a2b3c-0"}}]))
 elif args[:3] == ["vm", "get-instance-view", "--resource-group"]:
     print("PowerState/running")
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
@@ -491,6 +499,7 @@ def test_release_signature_check_overrides_then_restores_configuration(
     assert "| marker unchanged | Unchanged |" in result.stdout
     assert "| configuration restored | Restored |" in result.stdout
     assert "r1a2b3c" not in result.stdout
+    assert "Flux" not in result.stdout
     state = json.loads(state_path.read_text())
     assert state["updates"] == [
         {"release-check": {"tag": f"{VERSION}-invalid"}},

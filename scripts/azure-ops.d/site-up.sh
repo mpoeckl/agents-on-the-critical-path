@@ -1,22 +1,15 @@
 #!/usr/bin/env bash
 # Usage: ./deploy.sh site-up <run> [<release version>] [<profile>]
-# Creates the cloud site for a Tier A run.
+# Creates the cloud site for a Tier A run. Failure reporting and cleanup use a separate 1800-second budget that can extend beyond --max-minutes.
 set -euo pipefail
-SITE_UP_STARTED="$SECONDS"
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
 site_wait() {
-  local description="$1" limit="$2" remaining
-  shift 2
-  if [ -n "${CP_SITE_UP_BUDGET_SECONDS:-}" ]; then
-    remaining=$((SITE_UP_STARTED + 10#$CP_SITE_UP_BUDGET_SECONDS - SECONDS - 300))
-    if (( remaining <= 0 )); then
-      echo "No time remains to $SITE_PHASE."
-      return 1
-    fi
-    (( remaining >= limit )) || limit="$remaining"
-  fi
-  cp_wait "$description" "$limit" "$@"
+  local description="$1"
+  # shellcheck disable=SC2034
+  local CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error
+  shift
+  cp_wait_progress "$description" "${CP_STALL_SECONDS:-1200}" "$@"
 }
 
 site_write_run_secret() (
@@ -92,6 +85,24 @@ site_check_run_secret_expiry() {
   fi
 }
 
+site_validate_telemetry_outputs() {
+  local output variable
+  for output in telemetryDataCollectionEndpointId telemetryDataCollectionRuleId \
+    telemetryLogsEndpoint telemetryTracesEndpoint telemetryMetricsEndpoint; do
+    case "$output" in
+      telemetryDataCollectionEndpointId) variable=CP_DATA_COLLECTION_ENDPOINT_ID ;;
+      telemetryDataCollectionRuleId) variable=CP_TELEMETRY_DATA_COLLECTION_RULE_ID ;;
+      telemetryLogsEndpoint) variable=CP_TELEMETRY_LOGS_ENDPOINT ;;
+      telemetryTracesEndpoint) variable=CP_TELEMETRY_TRACES_ENDPOINT ;;
+      telemetryMetricsEndpoint) variable=CP_TELEMETRY_METRICS_ENDPOINT ;;
+    esac
+    if [ -z "${!variable:-}" ]; then
+      echo "Platform output $output is missing. Run ./deploy.sh platform-up."
+      return 1
+    fi
+  done
+}
+
 main() {
   if [ -n "${CP_SITE_UP_BUDGET_SECONDS:-}" ] &&
     [[ ! "$CP_SITE_UP_BUDGET_SECONDS" =~ ^[0-9]{1,6}$ ]]; then
@@ -100,13 +111,14 @@ main() {
   fi
   [ "$#" -ge 1 ] && [ "$#" -le 3 ] || {
     echo "Usage: ./deploy.sh site-up <run> [<release version>] [<profile>]"
+    echo "Failure reporting and cleanup use a separate 1800-second budget that can extend beyond --max-minutes."
     return 1
   }
   cp_run_id_ok "$1" || {
     echo "Invalid run ID; expected r followed by six lower-case hexadecimal characters."
     return 1
   }
-  local run="$1" version="${2:-}" profile="${3:-${CP_SITE_PROFILE:-lean}}" release_json="" stacks deploying issuer started duration release_timeout rows="" existing phase_one_configure phase_one_issuer phase_one_release
+  local run="$1" version="${2:-}" profile="${3:-${CP_SITE_PROFILE:-lean}}" release_json="" stacks deploying other_stack issuer started duration rows="" existing phase_one_configure phase_one_issuer phase_one_release selected
   if [ "$version" = lean ] || [ "$version" = gpu ] || [ "$version" = fidelity ]; then
     [ "$#" -eq 2 ] || { echo "A release version cannot follow a profile."; return 1; }
     profile="$version"
@@ -118,12 +130,14 @@ main() {
     cp_release_version_check "$version" || return $?
   fi
   cp_init || return 1
+  export CP_AZ_RETRY=true
+  cp_enable_az_retries
   CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
   CP_EXTRA_NAMESPACE_VARIABLES='{}'
   export CP_NAME_PREFIX
   export CP_EXTRA_NAMESPACE_VARIABLES
   site_install_extensions || return 1
-  cp_deadline 80 || return 1
+  cp_deadline 0 || return $?
   SITE_STACK="cp-site-$run"
   CP_RUN_ID="$run"
   CP_SITE_PROFILE="$profile"
@@ -132,18 +146,44 @@ main() {
   # shellcheck disable=SC2034
   SITE_PARAMETERS="$(mktemp)"
   SITE_CREATED=false
-  trap site_up_exit EXIT
+  trap site_remove_temp_files EXIT
 
-  SITE_PHASE="sweep stale runs"
-  site_sweep false || return 1
   CP_IDENTITY_MODE="$requested_mode"
   CP_CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   CP_OIDC_ISSUER_URL=""
   export CP_IDENTITY_MODE CP_CREATED_AT CP_OIDC_ISSUER_URL
 
+  site_prepare "$run" || return 1
+  SITE_PHASE="site preflight"
+  stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  selected="$(site_sweep_selection false "" "$run" <<<"$stacks")" || return 1
+  # shellcheck disable=SC2034
+  SITE_PREFLIGHT_SWEEP_RUNS="$(jq -Rsc \
+    'split("\n") | map(select(length > 0) | split("\t")[0])' <<<"$selected")" || return 1
+  local preflight_status=0
+  site_preflight || preflight_status=$?
+  if [ "$preflight_status" -ne 0 ]; then
+    echo "Failed phase: $SITE_PHASE"
+    return "$preflight_status"
+  fi
+  unset SITE_PREFLIGHT_SWEEP_RUNS
+  trap site_up_exit EXIT
+
+  SITE_PHASE="sweep stale runs"
+  local sweep_status=0
+  ( site_sweep false "" "$run" "$selected" ) || sweep_status=$?
+  [ "$sweep_status" -ne 75 ] || return 75
+  [ "$sweep_status" -eq 0 ] ||
+    echo "Some stale runs could not be removed; deployment continues after conflict checks."
+  SITE_PHASE="site preflight"
+  site_preflight || return $?
+
+  SITE_PHASE="validate telemetry outputs"
+  site_validate_telemetry_outputs || return 1
+
   if [ -n "$version" ]; then
     if ! declare -F cp_release_summary >/dev/null; then
-      echo "Release summary support is unavailable; run without a version or install M6-9."
+      echo "cp_release_summary is unavailable; restore the deployment scripts before running ./deploy.sh site-up. Publish the release with ./deploy.sh build-release."
       return 1
     fi
     release_json="$(cp_release_summary "$version")" || return 1
@@ -157,15 +197,18 @@ main() {
     }
   fi
 
-  site_prepare "$run" || return 1
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  deploying="$(jq -er --arg own "$SITE_STACK" '
+  deploying="$(jq -r --arg own "$SITE_STACK" '
     [.[] | select(.name | startswith("cp-site-")) | select(.name != $own) |
-      select((.provisioningState // "") == "deploying")] | length' <<<"$stacks")" || return 1
-  if [ "$deploying" -gt 0 ]; then
-    echo "Another cloud site stack is deploying; retry when it has finished."
-    return 1
-  fi
+      select((.provisioningState // "" | ascii_downcase) as $state |
+        ["succeeded", "failed", "canceled"] | index($state) == null)] | .[].name' <<<"$stacks")" || return 1
+  while IFS= read -r other_stack; do
+    [ -z "$other_stack" ] || \
+      CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error \
+        cp_stack_settle "$other_stack" "$RG_SITE" || return $?
+  done <<<"$deploying"
+  CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error \
+    cp_stack_settle "$SITE_STACK" "$RG_SITE" || return $?
 
   SITE_PHASE="write join secret"
   existing=false
@@ -200,14 +243,14 @@ main() {
   rows=""
   SITE_PHASE="deploy site resources (phase one)"
   started="$SECONDS"
-  SITE_CREATED=true
-  site_stack_up "$phase_one_configure" "$phase_one_issuer" "$phase_one_release" || return 1
+  [ "$existing" = true ] || SITE_CREATED=true
+  site_stack_up "$phase_one_configure" "$phase_one_issuer" "$phase_one_release" || return $?
   duration=$((SECONDS - started))
   rows+="phase one (infrastructure)"$'\t'"Succeeded"$'\t'"${duration}s"$'\n'
 
   SITE_PHASE="wait for Azure Arc connection"
   started="$SECONDS"
-  site_wait "Azure Arc cluster connection" 1800 site_cluster_connected || return 1
+  site_wait "Azure Arc cluster connection" site_cluster_connected || return $?
   duration=$((SECONDS - started))
   rows+="Arc connection"$'\t'"Connected"$'\t'"${duration}s"$'\n'
 
@@ -225,7 +268,7 @@ main() {
   if [ -n "$version" ]; then
     SITE_PHASE="configure platform (phase two)"
     started="$SECONDS"
-    site_stack_up true "$issuer" "$release_json" true || return 1
+    site_stack_up true "$issuer" "$release_json" true || return $?
     duration=$((SECONDS - started))
     rows+="phase two (platform)"$'\t'"Succeeded"$'\t'"${duration}s"$'\n'
 
@@ -234,20 +277,18 @@ main() {
     started="$SECONDS"
     SITE_FLUX_VERIFICATION_FAILED=false
     SITE_VERIFICATION_SINCE=""
-    site_wait "Flux platform configuration to become Compliant" 1500 \
-      site_flux_platform_settled || return 1
+    site_wait "Flux platform configuration to become Compliant" \
+      site_flux_platform_settled || return $?
     if [ "$SITE_FLUX_VERIFICATION_FAILED" = true ]; then
       echo "A Flux source kept failing signature verification, so the wait ended early."
       return 1
     fi
     duration=$((SECONDS - started))
     rows+="Flux platform"$'\t'"Compliant"$'\t'"${duration}s"$'\n'
-    release_timeout=$((2400 - duration))
-    (( release_timeout >= 900 )) || release_timeout=900
 
     SITE_PHASE="configure releases (phase two)"
     started="$SECONDS"
-    site_stack_up true "$issuer" "$release_json" false || return 1
+    site_stack_up true "$issuer" "$release_json" false || return $?
     duration=$((SECONDS - started))
     rows+="phase two (releases)"$'\t'"Succeeded"$'\t'"${duration}s"$'\n'
 
@@ -257,7 +298,7 @@ main() {
     SITE_FLUX_VERIFICATION_FAILED=false
     # shellcheck disable=SC2034
     SITE_VERIFICATION_SINCE=""
-    site_wait "Flux configurations to become Compliant" "$release_timeout" site_flux_settled || return 1
+    site_wait "Flux configurations to become Compliant" site_flux_settled || return $?
     if [ "$SITE_FLUX_VERIFICATION_FAILED" = true ]; then
       echo "A Flux source kept failing signature verification, so the wait ended early."
       return 1
@@ -268,7 +309,7 @@ main() {
     # shellcheck disable=SC2034
     SITE_PHASE="configure site (phase two)"
     started="$SECONDS"
-    site_stack_up false "$issuer" '{}' || return 1
+    site_stack_up false "$issuer" '{}' || return $?
     duration=$((SECONDS - started))
     rows+="phase two (configuration)"$'\t'"Succeeded"$'\t'"${duration}s"$'\n'
   fi

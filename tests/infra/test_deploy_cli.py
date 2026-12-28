@@ -280,6 +280,12 @@ def test_help_for_platform_up_documents_fidelity_profile_duration() -> None:
     assert "30 to 45 minutes" in result.stdout
 
 
+def test_site_up_help_describes_failure_cleanup_budget() -> None:
+    result = run_deploy(["help", "site-up"], os.environ.copy())
+    assert result.returncode == 0
+    assert "1800-second budget that can extend beyond --max-minutes" in result.stdout
+
+
 def test_config_is_parsed_with_flag_environment_file_precedence(
     tmp_path: Path, cli_env: dict[str, str]
 ) -> None:

@@ -90,7 +90,7 @@ signature_wait_restored() {
   (( limit > 0 )) || limit=0
   stop=$((SECONDS + limit))
   while true; do
-    if site_flux_compliant && signature_probe &&
+    if site_flux_compliant >/dev/null && signature_probe &&
       jq -e '.ready == "True" and .verified == "True"' <<<"$SIGNATURE_PROBE" >/dev/null; then
       return 0
     fi
