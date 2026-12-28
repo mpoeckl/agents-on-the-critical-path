@@ -366,7 +366,7 @@ main() {
   else
     machine_name="$(cp_stack_output cp-platform "$RG_PLATFORM" buildMachineName |
       jq -er 'strings | select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,63}$"))')" ||
-      cp_fail "The platform build machine name is missing from compiled parameters and stack outputs."
+      cp_fail "The platform build machine name is missing from compiled parameters and stack outputs; set namePrefix in the platform parameter file."
   fi
   cp_build_machine_lease "$RG_PLATFORM" "$machine_name" || return $?
   cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$machine_name" platform-up || return $?

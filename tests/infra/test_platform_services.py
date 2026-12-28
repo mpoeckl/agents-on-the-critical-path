@@ -542,6 +542,7 @@ def test_platform_up_manages_pull_token_password_safely(
         assert request["expiry"] > int(time.time()) + 29 * 24 * 60 * 60
         assert (tmp_path / "file-mode.txt").read_text(encoding="utf-8").strip() == "600"
     expected_files = {"az", "bicep", "az-arguments.txt"}
+    expected_files.add("build-machine-leases")
     if generate:
         expected_files |= {"secret-capture.json", "file-mode.txt"}
     assert {path.name for path in tmp_path.iterdir()} == expected_files
@@ -627,6 +628,29 @@ def test_platform_up_leaves_the_disk_to_the_stack_without_a_name_prefix(
     assert not any(call[:2] in (["vm", "show"], ["disk", "update"]) for call in calls)
 
 
+def test_platform_up_without_prefix_or_existing_stack_names_the_parameter_fix(
+    tmp_path: Path,
+) -> None:
+    env, az_log, _ = make_fake_tools(tmp_path)
+    env["FAKE_WITHOUT_NAME_PREFIX"] = "1"
+    outputs = json.loads(env["AZ_STACK_OUTPUTS"])
+    outputs.pop("buildMachineName")
+    env["AZ_STACK_OUTPUTS"] = json.dumps(outputs)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/platform-up.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 1
+    assert "set namePrefix in the platform parameter file" in result.stdout
+    calls = az_log.read_text(encoding="utf-8")
+    assert "stack group create" not in calls
+    assert "vm get-instance-view" not in calls
+
+
 def test_platform_up_fails_closed_when_secret_attributes_cannot_be_read(
     tmp_path: Path,
 ) -> None:
@@ -649,6 +673,7 @@ def test_platform_up_fails_closed_when_secret_attributes_cannot_be_read(
         "az",
         "bicep",
         "az-arguments.txt",
+        "build-machine-leases",
     }
 
 
