@@ -91,7 +91,8 @@ update_stack() {
   local stack_no_wait="${CP_STACK_NO_WAIT:-false}"
   [ "$profile" != fidelity ] || stack_no_wait=true
   if [ "$profile" = fidelity ]; then
-    CP_NEW_GENERATION="${generation#g}" CP_STACK_NO_WAIT=true CP_PLATFORM_PROFILE="$profile" \
+    CP_NEW_GENERATION="${generation#g}" CP_STACK_NO_WAIT=true \
+      CP_STACK_RESUME_ACTIVE=true CP_PLATFORM_PROFILE="$profile" \
       cp_stack_up cp-platform "$RG_PLATFORM" "$root/infra/platform/main.bicep" \
       "$parameters_file" "$PLATFORM_DENY_SETTINGS_MODE" \
       "${PLATFORM_DENY_SETTINGS_EXCLUDED_ACTIONS[@]}" -- \

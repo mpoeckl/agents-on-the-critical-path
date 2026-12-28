@@ -91,6 +91,9 @@ printf '\\n' >>"$CP_STEP_CALLS"
 if [ "$step" = "${CP_STEP_SLEEP:-}" ]; then
   sleep 30
 fi
+if [ "$step" = "verify-empty" ]; then
+  printf 'Resource group rg-test is empty.\\n'
+fi
 if [ "$step" = "${CP_STEP_FAILURE:-}" ]; then
   status="${CP_STEP_STATUS:-1}"
   if [ "$status" != 75 ] || [ "$(grep -c "^$step" "$CP_STEP_CALLS")" -eq 1 ]; then
@@ -864,6 +867,7 @@ def test_down_removes_runs_and_stacks_in_dependency_order(
         "verify-empty",
     ]
     assert "Step: verify-empty" in result.stdout
+    assert "Resource group rg-test is empty." in result.stdout
 
 
 def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, str]) -> None:

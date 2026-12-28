@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -1950,6 +1951,36 @@ exec /usr/bin/timeout "$@"
         and calls.index(call) > calls.index(stack_create)
         for call in calls
     )
+
+
+def test_platform_up_fidelity_resumes_in_flight_stack_without_recreating(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACK_GENERATION"] = "g123abc"
+    env["AZ_STACK_RUNNING_READS"] = "100000"
+    env["CP_MAX_MINUTES"] = "1"
+    env["CP_MAX_END_EPOCH"] = str(int(time.time()) + 5)
+    env["CP_STALL_SECONDS"] = "1200"
+    env["CP_WAIT_INTERVAL"] = "0"
+
+    first_result = run_azure("platform-up", env, "fidelity")
+
+    assert first_result.returncode == 75, first_result.stdout + first_result.stderr
+    assert Path(env["AZ_STACK_CREATED"] + ".running").read_text().strip() != "0"
+    first_creates = [
+        call for call in read_az_calls(log_path) if call[:3] == ["stack", "group", "create"]
+    ]
+    assert len(first_creates) == 1
+
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("1\n", encoding="utf-8")
+    env.pop("CP_MAX_END_EPOCH")
+
+    resumed_result = run_azure("platform-up", env, "fidelity")
+
+    assert resumed_result.returncode == 0, resumed_result.stdout + resumed_result.stderr
+    calls = read_az_calls(log_path)
+    assert len([call for call in calls if call[:3] == ["stack", "group", "create"]]) == 1
 
 
 def test_platform_up_refuses_profile_change_while_site_stack_exists(

@@ -1954,7 +1954,7 @@ cp_stack_up() {
   local name="$1" resource_group="$2" template="$3" parameter_file="$4" deny_mode="$5"
   shift 5
   cp_keep_signed_in
-  local generation layer marker status
+  local generation layer marker status existing_state settled_state resume_active=false
   local -a excluded=() overrides=() tags args
   case "$name" in
     cp-platform) layer=platform ;;
@@ -1967,6 +1967,10 @@ cp_stack_up() {
       return 1
       ;;
   esac
+  if [ "${CP_STACK_RESUME_ACTIVE:-false}" = true ]; then
+    existing_state="$(cp_stack_state "$name" "$resource_group")" || return $?
+    cp_stack_active_state "$existing_state" && resume_active=true
+  fi
   status=0
   cp_stack_settle "$name" "$resource_group" || status=$?
   if (( status != 0 )); then
@@ -1974,6 +1978,12 @@ cp_stack_up() {
       cp_report_stack_failure "$name" "$resource_group" >&2
     fi
     return "$status"
+  fi
+  if [ "$resume_active" = true ]; then
+    settled_state="$(cp_stack_state "$name" "$resource_group")" || return $?
+    if [ "$settled_state" = succeeded ]; then
+      return 0
+    fi
   fi
   while [ "$#" -gt 0 ]; do
     if [ "$1" = "--" ]; then
