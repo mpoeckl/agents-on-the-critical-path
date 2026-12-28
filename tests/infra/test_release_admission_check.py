@@ -292,6 +292,9 @@ def _command_environment(
             commands = json.loads(command_path.read_text()) if command_path.exists() else {}
             with Path(os.environ["AZ_LOG"]).open("a", encoding="utf-8") as log:
                 log.write(json.dumps(args) + "\\n")
+            if args[:2] == ["resource", "list"]:
+                print("[]")
+                raise SystemExit(0)
             outputs = {
                 "clusterConfigurationApplied": True,
                 "identityMode": "workload-identity",

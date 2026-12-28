@@ -313,16 +313,30 @@ printf '%s\\n' '---' >> "$AZ_LOG"
 printf '%s\\n' "$@" >> "$AZ_LOG"
 query=""
 body=""
+method=""
 for ((index = 1; index <= $#; index++)); do
   if [ "${!index}" = "--query" ]; then
     next=$((index + 1))
     query="${!next}"
+  elif [ "${!index}" = "--method" ]; then
+    next=$((index + 1))
+    method="${!next}"
   elif [ "${!index}" = "--body" ]; then
     next=$((index + 1))
     body="${!next}"
   fi
 done
 case "$1 $2 $3" in
+  "version --output json") printf '%s\\n' '{"azure-cli":"2.85.0"}' ;;
+  "provider list --output")
+    printf '%s\\n' '[{"namespace":"Microsoft.KeyVault","registrationState":"Registered"}]'
+    ;;
+  "deployment group what-if")
+    printf '%s\\n' '{"changes":[]}'
+    ;;
+  "resource list --resource-group")
+    printf '%s\\n' '[]'
+    ;;
   "account show -o") printf '%s\\n' '{"user":{"type":"user","name":"operator"}}' ;;
   "ad signed-in-user show") printf '%s\\n' "$AZ_PRINCIPAL_ID" ;;
   "group show "*)
@@ -381,9 +395,15 @@ case "$1 $2 $3" in
     printf '{"name":"site-pull","credentials":{"passwords":%s}}\\n' "$AZ_TOKEN_PASSWORDS"
     ;;
   "rest "*)
-    path="${body#@}"
-    printf '%s\\n' "$(stat -c '%a' "$path")" > "$AZ_FILE_MODE"
-    jq -c '{value:.properties.value,expiry:.properties.attributes.exp}' "$path" > "$AZ_CAPTURE"
+    case "$method" in
+      get) printf '%s\\n' '{"value":[{"actions":["*"],"notActions":[]}]}' ;;
+      post) printf '%s\\n' '{"nameAvailable":true,"isSubdomainAvailable":true}' ;;
+      put)
+        path="${body#@}"
+        printf '%s\\n' "$(stat -c '%a' "$path")" > "$AZ_FILE_MODE"
+        jq -c '{value:.properties.value,expiry:.properties.attributes.exp}' "$path" > "$AZ_CAPTURE"
+        ;;
+    esac
     ;;
   *) printf '{}\\n' ;;
 esac
@@ -396,6 +416,7 @@ esac
         """#!/usr/bin/env python3
 import json
 import os
+import sys
 
 parameters = {
     "parameters": {
@@ -409,6 +430,12 @@ parameters = {
         }},
     }
 }
+if sys.argv[1] == "build":
+    print(json.dumps({"resources": [{
+        "type": "Microsoft.KeyVault/vaults",
+        "apiVersion": "2024-11-01",
+    }]}))
+    raise SystemExit(0)
 if os.environ.get("FAKE_WITHOUT_NAME_PREFIX"):
     del parameters["parameters"]["namePrefix"]
 print(json.dumps({"parametersJson": json.dumps(parameters)}))

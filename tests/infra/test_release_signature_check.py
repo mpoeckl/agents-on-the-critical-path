@@ -295,6 +295,10 @@ else:
 with Path(os.environ["AZ_LOG"]).open("a") as log:
     log.write(json.dumps(args) + "\\n")
 
+if args[:2] == ["resource", "list"]:
+    print("[]")
+    raise SystemExit(0)
+
 outputs = {{
     "clusterConfigurationApplied": True,
     "identityMode": "workload-identity",
