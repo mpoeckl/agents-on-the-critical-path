@@ -796,6 +796,32 @@ PY
           printf '%s\\n' "${AZ_STACK_PROFILE:-None}"
         fi
         ;;
+      tags)
+        if [ "${AZ_TAGS_DENIED:-0}" = 1 ]; then
+          message="ERROR: (AuthorizationFailed) private-tag-read-details-0123456789-"
+          message="${message}unredacted-content"
+          echo "$message" >&2
+          exit 1
+        fi
+        if [ "${AZ_TAGS_TRANSIENT_ONCE:-0}" = 1 ] &&
+          [ ! -f "$AZ_LOG.tags-failed" ]; then
+          : > "$AZ_LOG.tags-failed"
+          echo "ERROR: (InternalServerError) temporary tag read failure" >&2
+          exit 1
+        fi
+        if [ -f "$AZ_STACK_CREATED.new" ]; then
+          generation="${AZ_AFTER_CREATE_GENERATION:-${AZ_STACK_GENERATION:-None}}"
+          profile="${AZ_AFTER_CREATE_PROFILE:-${AZ_STACK_PROFILE:-None}}"
+        elif [ -f "$AZ_STACK_CREATED" ] &&
+          [ "$(cat "$AZ_STACK_CREATED.running")" -eq 0 ]; then
+          generation="${AZ_SETTLED_GENERATION:-${AZ_STACK_GENERATION:-None}}"
+          profile="${AZ_SETTLED_PROFILE:-${AZ_STACK_PROFILE:-None}}"
+        else
+          generation="${AZ_STACK_GENERATION:-None}"
+          profile="${AZ_STACK_PROFILE:-None}"
+        fi
+        printf '{"generation":"%s","platformProfile":"%s"}\\n' "$generation" "$profile"
+        ;;
       provisioningState)
         if [ -f "$AZ_STACK_CREATED" ] &&
           [ "$(cat "$AZ_STACK_CREATED.running")" -gt 0 ]; then
@@ -2046,6 +2072,66 @@ def test_platform_up_fidelity_recreates_when_settled_generation_differs(
     creates = [call for call in read_az_calls(log_path) if call[:3] == ["stack", "group", "create"]]
     assert len(creates) == 1
     assert "generation=g123abc" in creates[0]
+
+
+def test_platform_up_fidelity_retries_transient_settled_tag_read(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env.update(
+        {
+            "AZ_STACK_GENERATION": "g123abc",
+            "AZ_STACK_PROFILE": "fidelity",
+            "AZ_STACK_RUNNING_READS": "2",
+            "AZ_TAGS_TRANSIENT_ONCE": "1",
+            "CP_AZ_RETRY": "true",
+            "CP_AZ_RETRY_DELAYS": "0 0 0",
+            "CP_WAIT_INTERVAL": "0",
+        }
+    )
+    Path(env["AZ_STACK_CREATED"]).touch()
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("2\n", encoding="utf-8")
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = read_az_calls(log_path)
+    tag_reads = [
+        call
+        for call in calls
+        if call[:3] == ["stack", "group", "show"]
+        and "--query" in call
+        and call[call.index("--query") + 1] == "tags"
+    ]
+    assert len(tag_reads) == 2
+    assert len([call for call in calls if call[:3] == ["stack", "group", "create"]]) == 0
+
+
+def test_platform_up_fidelity_reports_permanent_settled_tag_read_failure(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env.update(
+        {
+            "AZ_STACK_GENERATION": "g123abc",
+            "AZ_STACK_PROFILE": "fidelity",
+            "AZ_STACK_RUNNING_READS": "2",
+            "AZ_TAGS_DENIED": "1",
+            "CP_WAIT_INTERVAL": "0",
+        }
+    )
+    Path(env["AZ_STACK_CREATED"]).touch()
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("2\n", encoding="utf-8")
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1
+    assert "Could not read settled tags for deployment stack cp-platform" in output
+    assert "AuthorizationFailed" in output
+    assert "<redacted>" in output
+    assert "private-tag-read-details-0123456789-unredacted-content" not in output
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
 
 
 @pytest.mark.parametrize("failed_state", ["Failed", "Canceled"])

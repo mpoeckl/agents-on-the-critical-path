@@ -1651,6 +1651,27 @@ CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
     assert "stalled" in result.stderr
 
 
+def test_fidelity_stack_up_continues_when_failure_report_fails(tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    script = f"""
+source '{LIBRARY}'
+cp_generation() {{ echo g123abc; }}
+cp_stack_state() {{
+  if [ "${{CP_STACK_SETTLED_STATE:-}}" = failed ]; then echo failed; else echo running; fi
+}}
+cp_stack_settle() {{ CP_STACK_SETTLED_STATE=failed; return 0; }}
+cp_report_stack_failure() {{ return 1; }}
+az() {{ printf '%s\\n' "$*" >>'{calls}'; }}
+CP_STACK_RESUME_ACTIVE=true cp_stack_up cp-platform rg main.bicep /dev/null DenyDelete
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=5
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Could not report the failed operation for deployment stack cp-platform" in result.stderr
+    assert "stack group create" in calls.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     "state",
     [

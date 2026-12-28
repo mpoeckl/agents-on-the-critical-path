@@ -1955,7 +1955,8 @@ cp_stack_up() {
   shift 5
   cp_keep_signed_in
   local generation layer marker status existing_state settled_state settled_generation
-  local settled_profile resume_active=false
+  local settled_profile settled_tags settled_tag_error settled_tags_error_file
+  local resume_active=false
   local -a excluded=() overrides=() tags args
   case "$name" in
     cp-platform) layer=platform ;;
@@ -1988,10 +1989,29 @@ cp_stack_up() {
     settled_state="$(cp_stack_state "$name" "$resource_group")" || return $?
     case "$settled_state" in
       succeeded)
-        settled_generation="$(az stack group show --name "$name" --resource-group "$resource_group" \
-          --query tags.generation -o tsv --only-show-errors)" || return 1
-        settled_profile="$(az stack group show --name "$name" --resource-group "$resource_group" \
-          --query tags.platformProfile -o tsv --only-show-errors)" || return 1
+        settled_tags_error_file="$(mktemp)" || return 1
+        if ! settled_tags="$(cp_az_retry stack group show --name "$name" \
+          --resource-group "$resource_group" --query tags -o json --only-show-errors \
+          2>"$settled_tags_error_file")"; then
+          settled_tag_error="$(<"$settled_tags_error_file")"
+          rm -f -- "$settled_tags_error_file"
+          printf 'Could not read settled tags for deployment stack %s: %s\n' "$name" \
+            "$(cp_wait_error_message "$settled_tag_error")" >&2
+          return 1
+        fi
+        rm -f -- "$settled_tags_error_file"
+        if ! settled_tags="$(jq -er '
+          if type == "object" and ((.generation // "") | type == "string") and
+            ((.platformProfile // "") | type == "string")
+          then [(.generation // ""), (.platformProfile // "")] | @tsv
+          else error("invalid tags")
+          end
+        ' <<<"$settled_tags" 2>/dev/null)"; then
+          printf 'Could not read settled tags for deployment stack %s: invalid tag data.\n' \
+            "$name" >&2
+          return 1
+        fi
+        IFS=$'\t' read -r settled_generation settled_profile <<<"$settled_tags"
         if [ "$settled_generation" = "$generation" ] && [ "$settled_profile" = fidelity ]; then
           return 0
         fi
@@ -1999,7 +2019,10 @@ cp_stack_up() {
       failed|canceled)
         printf 'The in-flight deployment stack %s ended in state %s; retrying the update.\n' \
           "$name" "$settled_state" >&2
-        cp_report_stack_failure "$name" "$resource_group" >&2
+        if ! cp_report_stack_failure "$name" "$resource_group" >&2; then
+          printf 'Could not report the failed operation for deployment stack %s; continuing the update.\n' \
+            "$name" >&2
+        fi
         ;;
     esac
   fi
