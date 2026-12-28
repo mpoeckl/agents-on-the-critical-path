@@ -352,6 +352,7 @@ case "$1 $2 $3" in
     case "$query" in
       tags.generation) printf '%s\\n' "$AZ_STACK_GENERATION" ;;
       outputs.suffix.value) printf '%s\\n' "abc12345" ;;
+      outputs.buildMachineName.value) jq -c '.buildMachineName.value' <<<"$AZ_STACK_OUTPUTS" ;;
       outputs) printf '%s\\n' "$AZ_STACK_OUTPUTS" ;;
       deploymentId) printf '%s\\n' "${AZ_STACK_DEPLOYMENT_ID:-}" ;;
     esac
@@ -530,7 +531,8 @@ def test_platform_up_manages_pull_token_password_safely(
     ]
     arguments = [argument for call in calls for argument in call]
     assert ("acr" in arguments and "credential" in arguments) is generate
-    assert ("rest" in arguments) is generate
+    rest_writes = any(call[:3] == ["rest", "--method", "put"] for call in calls)
+    assert rest_writes is generate
     assert not any(call[:2] == ["keyvault", "secret"] for call in calls)
     assert PASSWORD not in arguments
     assert PASSWORD not in az_log.read_text(encoding="utf-8")

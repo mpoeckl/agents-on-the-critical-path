@@ -251,8 +251,10 @@ restore_build_disk() {
 preflight_build_disk_name() {
   local parameters_file="$1" name_prefix disk_name resources owner
   name_prefix="$(jq -er '.parameters.namePrefix.value | strings |
-    select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,30}$"))' "$parameters_file")" ||
-    cp_fail "The platform name prefix is missing from compiled parameters."
+    select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,30}$"))' "$parameters_file" 2>/dev/null)" || {
+    build_disk_status_row="$(printf 'build machine disk\t%s' 'not checked')"
+    return 0
+  }
   disk_name="vm-${name_prefix}-build-disk-os-01"
   resources="$(az resource list --resource-group "$RG_PLATFORM" -o json --only-show-errors)" ||
     cp_fail "Could not check for an orphaned build machine disk."
@@ -355,10 +357,17 @@ main() {
   new_temporary_file
   parameters_file="$new_temporary_file_path"
   build_parameters "$generation" "$parameters_file" "$profile"
-  name_prefix="$(jq -er '.parameters.namePrefix.value | strings |
-    select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,30}$"))' "$parameters_file")" ||
-    cp_fail "The platform name prefix is missing from compiled parameters."
-  machine_name="vm-${name_prefix}-build"
+  name_prefix="$(jq -er '.parameters.namePrefix.value | strings' "$parameters_file")" ||
+    name_prefix=""
+  if [ -n "$name_prefix" ]; then
+    [[ "$name_prefix" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,30}$ ]] ||
+      cp_fail "The platform name prefix is invalid."
+    machine_name="vm-${name_prefix}-build"
+  else
+    machine_name="$(cp_stack_output cp-platform "$RG_PLATFORM" buildMachineName |
+      jq -er 'strings | select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,63}$"))')" ||
+      cp_fail "The platform build machine name is missing from compiled parameters and stack outputs."
+  fi
   cp_build_machine_lease "$RG_PLATFORM" "$machine_name" || return $?
   cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$machine_name" platform-up || return $?
   cp_deployment_soft_delete_preflight "$RG_PLATFORM" "$root/infra/platform/main.bicep" \
