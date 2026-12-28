@@ -32,6 +32,13 @@ fi
         encoding="utf-8",
     )
     fake_az.chmod(0o755)
+    fake_bicep = tmp_path / "bicep"
+    parameters = json.dumps({"parameters": {"namePrefix": {"value": "cp"}}})
+    fake_bicep.write_text(
+        f"#!/bin/bash\nprintf '%s\\n' '{json.dumps({'parametersJson': parameters})}'\n",
+        encoding="utf-8",
+    )
+    fake_bicep.chmod(0o755)
     env = os.environ.copy()
     env.update(
         {
@@ -42,6 +49,9 @@ fi
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "HOME": str(tmp_path),
             "CP_LOG_DIR": str(tmp_path / "logs"),
+            "CP_BICEP_BIN": str(fake_bicep),
+            "CP_WAIT_INTERVAL": "0",
+            "CP_AZ_RETRY_DELAYS": "0 0 0",
         }
     )
     return env
@@ -851,8 +861,9 @@ def test_down_removes_runs_and_stacks_in_dependency_order(
         "status",
         "sweep",
         "soft-deleted",
+        "verify-empty",
     ]
-    assert "Resource group rg-test is empty." in result.stdout
+    assert "Step: verify-empty" in result.stdout
 
 
 def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, str]) -> None:
@@ -889,6 +900,7 @@ def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, s
                 "status",
                 "sweep",
                 "soft-deleted",
+                "verify-empty",
             ],
         ),
         (
@@ -901,6 +913,7 @@ def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, s
                 "status",
                 "sweep",
                 "soft-deleted\tpurge",
+                "verify-empty",
             ],
         ),
     ],
