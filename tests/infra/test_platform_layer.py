@@ -640,6 +640,7 @@ if output is None:
     parameters = {
         "parameters": {
             "location": {"value": os.environ["AZURE_LOCATION"]},
+            "namePrefix": {"value": "cp"},
             "generation": {"value": os.environ["CP_GENERATION"]},
             "buildMachineSize": {"value": "Standard_D4s_v6"},
             "fidelityEdge": {"value": parameter_file.endswith("fidelity.bicepparam")},
@@ -1059,6 +1060,43 @@ def test_platform_preflight_refuses_taken_registry(
     assert result.returncode == 1
     assert "takenregistry is unavailable: AlreadyExists" in result.stdout
     assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log))
+
+
+@pytest.mark.parametrize(
+    "managed_by",
+    [
+        "",
+        (
+            "/subscriptions/test/resourceGroups/rg-test/providers/"
+            "Microsoft.Compute/virtualMachines/vm-cp-build"
+        ),
+    ],
+)
+def test_platform_preflight_handles_existing_build_disk(
+    fake_az: tuple[dict[str, str], Path], managed_by: str
+) -> None:
+    env, log = fake_az
+    disk_id = f"{env['AZ_GROUP_ID']}/providers/Microsoft.Compute/disks/"
+    env["AZ_RESOURCES"] = json.dumps(
+        [
+            {
+                "id": disk_id + "vm-cp-build-disk-os-01",
+                "name": "vm-cp-build-disk-os-01",
+                "type": "Microsoft.Compute/disks",
+                "managedBy": managed_by or None,
+            }
+        ]
+    )
+    result = run_azure("platform-up", env)
+    calls = read_az_calls(log)
+    if managed_by:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert any(call[:3] == ["stack", "group", "create"] for call in calls)
+    else:
+        assert result.returncode == 1
+        assert "vm-cp-build-disk-os-01" in result.stdout
+        assert "./deploy.sh platform-up" in result.stdout
+        assert not any(call[:3] == ["stack", "group", "create"] for call in calls)
 
 
 def test_platform_preflight_ignores_azure_cli_stderr_notice(

@@ -217,6 +217,34 @@ restore_build_disk() {
   build_disk_status_row="$(printf 'build machine disk\trestored from %s' "$sku")"
 }
 
+preflight_build_disk_name() {
+  local parameters_file="$1" name_prefix disk_name resources owner
+  name_prefix="$(jq -er '.parameters.namePrefix.value | strings |
+    select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,30}$"))' "$parameters_file")" ||
+    cp_fail "The platform name prefix is missing from compiled parameters."
+  disk_name="vm-${name_prefix}-build-disk-os-01"
+  resources="$(az resource list --resource-group "$RG_PLATFORM" -o json --only-show-errors)" ||
+    cp_fail "Could not check for an orphaned build machine disk."
+  jq -e 'type == "array" and all(.[]; (.id | type) == "string" and
+    (.name | type) == "string" and (.type | type) == "string")' <<<"$resources" >/dev/null ||
+    cp_fail "The platform resource inventory is malformed."
+  owner="$(jq -r --arg name "$disk_name" '
+    [.[] | select((.type | ascii_downcase) == "microsoft.compute/disks" and
+      (.name | ascii_downcase) == ($name | ascii_downcase))
+      | (.managedBy // "")] | first // ""' <<<"$resources")" ||
+    cp_fail "Could not inspect the build machine disk owner."
+  if [ -z "$owner" ]; then
+    if jq -e --arg name "$disk_name" '
+      any(.[]; (.type | ascii_downcase) == "microsoft.compute/disks" and
+        (.name | ascii_downcase) == ($name | ascii_downcase))
+    ' <<<"$resources" >/dev/null; then
+      printf 'Unowned build machine disk %s blocks platform deployment.\n' "$disk_name" >&2
+      echo "Confirm the disk is unused, remove it, then retry ./deploy.sh platform-up." >&2
+      return 1
+    fi
+  fi
+}
+
 deallocate_build_machine() {
   local outputs="$1" machine_name power_state remaining
   machine_name="$(jq -er '.buildMachineName.value | strings | select(length > 0)' <<<"$outputs")" ||
@@ -274,6 +302,8 @@ main() {
   build_parameters "$generation" "$parameters_file"
   cp_deployment_soft_delete_preflight "$RG_PLATFORM" "$root/infra/platform/main.bicep" \
     "$parameters_file" "$CP_LOCATION" || cp_fail "Platform soft-delete preflight failed."
+  preflight_build_disk_name "$parameters_file" ||
+    cp_fail "Platform build disk preflight failed."
   principal_info="$(deployer_principal_id)" || return $?
   IFS=$'\t' read -r principal_id principal_type <<<"$principal_info"
   if deployer_is_owner "$principal_id" "$group_id"; then

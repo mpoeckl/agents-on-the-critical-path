@@ -86,7 +86,7 @@ All Azure Verified Module versions are pinned in [`bom.yaml`](../bom.yaml).
 
 The suffix is `take(uniqueString(resourceGroup().id, 'platform', generation), 8)`. Resource names, including the globally scoped Key Vault and Log Analytics workspace names, include this suffix so another generation does not collide with soft-deleted names. The network is named `vnet-<namePrefix>-platform-<suffix>`, the Key Vault `kv-<namePrefix>-<suffix>`, the workspace `log-<namePrefix>-<suffix>`, and the resolver `dnspr-<namePrefix>-<suffix>`.
 
-Before a stack update, the optional build disk guard checks whether external cost automation changed the deallocated build machine's OS disk SKU and restores the template SKU if needed. If the machine or its disk cannot be identified, the stack update proceeds without this guard.
+Before a stack update, preflight refuses an unowned disk with the build machine's implicit OS disk name; confirm it is unused and remove it before retrying. The optional build disk guard checks whether external cost automation changed the existing deallocated build machine's OS disk SKU and restores the template SKU if needed. Normal VM deletion also deletes its OS disk, but the SKU guard remains useful while the VM is retained across deallocation and platform updates. If the machine or its disk cannot be identified, the stack update proceeds without this optional SKU guard.
 
 The test address plan uses `10.40.0.0/22`, with `10.40.0.0/24` for private endpoints, `10.40.1.0/27` for the build subnet and `10.40.1.32/28` for the resolver. `10.40.2.0/24` is reserved for the optional fidelity subnets.
 
