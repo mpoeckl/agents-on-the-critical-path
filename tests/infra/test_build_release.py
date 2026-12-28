@@ -2832,6 +2832,35 @@ def test_build_machine_lease_refuses_concurrent_cli_use(
     assert "already leased" in second.stderr
 
 
+@pytest.mark.parametrize(
+    ("resource_group", "machine"),
+    [("", "vm-build"), ("rg-platform", "invalid/name")],
+)
+def test_build_machine_lease_invalid_names_return_one(
+    resource_group: str, machine: str
+) -> None:
+    library = ROOT / "scripts/azure-ops.d/lib.sh"
+    result = subprocess.run(  # noqa: S603
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; cp_build_machine_lease "$RESOURCE_GROUP" "$MACHINE"',
+        ],
+        capture_output=True,
+        text=True,
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(library),
+            "RESOURCE_GROUP": resource_group,
+            "MACHINE": machine,
+        },
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 1
+    assert "invalid resource group or VM name" in result.stderr
+
+
 def test_build_release_command_passes_parameters_and_prints_tables_without_identifiers(
     build_command_environment: dict[str, str],
 ) -> None:

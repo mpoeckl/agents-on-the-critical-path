@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh platform-down"
   cp_init
-  local group stacks dependent resources state cleanup_ids managed_ids
+  local group stacks dependent resources state cleanup_ids managed_ids machine_name status
   local application_id="" rules='{"value":[]}' own_rule=""
   declare -A seen=()
   for group in "$RG_CLOUD" "$RG_SITE"; do
@@ -29,6 +29,16 @@ main() {
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return $?
   if [ "$state" != not-found ]; then
     application_id="$(cp_stack_output cp-platform "$RG_PLATFORM" applicationInsightsId | jq -r '. // empty')"
+    machine_name="$(cp_stack_output cp-platform "$RG_PLATFORM" buildMachineName |
+      jq -er 'strings | select(length > 0)')" ||
+      cp_fail "The platform build machine name is unavailable; cannot safely remove the platform."
+    cp_build_machine_lease "$RG_PLATFORM" "$machine_name" || return $?
+    if cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$machine_name" platform-down; then
+      :
+    else
+      status=$?
+      return "$status"
+    fi
   fi
   if [ -n "$application_id" ]; then
     if rules="$(az rest --method get \

@@ -277,7 +277,7 @@ main() {
   cp_deployment_provider_preflight "$root/infra/platform/main.bicep" ||
     cp_fail "Resource provider preflight failed."
   local started="$SECONDS" group_id principal_id principal_type principal_info stacks dependent
-  local generation outputs output_names rows stack_status=0 parameters_file
+  local generation outputs output_names rows stack_status=0 parameters_file name_prefix machine_name
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" ||
     cp_fail "Could not check site deployment stacks."
   dependent="$(jq -er '[.[] | select(.name |
@@ -300,6 +300,12 @@ main() {
   new_temporary_file
   parameters_file="$new_temporary_file_path"
   build_parameters "$generation" "$parameters_file"
+  name_prefix="$(jq -er '.parameters.namePrefix.value | strings |
+    select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,30}$"))' "$parameters_file")" ||
+    cp_fail "The platform name prefix is missing from compiled parameters."
+  machine_name="vm-${name_prefix}-build"
+  cp_build_machine_lease "$RG_PLATFORM" "$machine_name" || return $?
+  cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$machine_name" platform-up || return $?
   cp_deployment_soft_delete_preflight "$RG_PLATFORM" "$root/infra/platform/main.bicep" \
     "$parameters_file" "$CP_LOCATION" || cp_fail "Platform soft-delete preflight failed."
   preflight_build_disk_name "$parameters_file" ||

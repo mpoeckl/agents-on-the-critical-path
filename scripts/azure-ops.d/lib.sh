@@ -1400,7 +1400,7 @@ cp_build_machine_lease() {
   [[ "$resource_group" =~ ^[A-Za-z0-9_.()-]{1,90}$ &&
      "$vm" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,63}$ ]] || {
     echo "Build machine lease received an invalid resource group or VM name." >&2
-    return 2
+    return 1
   }
   command -v flock >/dev/null 2>&1 || {
     echo "Required build machine lease tool is missing: flock. Run ./deploy.sh check." >&2
@@ -1688,6 +1688,9 @@ cp_vm_run_command() {
   CP_VM_RUN_COMMAND_RESOURCE_GROUP="$resource_group"
   CP_VM_RUN_COMMAND_VM="$vm"
   CP_VM_RUN_COMMAND_NAME="$run_command"
+  if [ "$resource_group" = "${RG_PLATFORM:-}" ]; then
+    cp_build_machine_lease "$resource_group" "$vm" || return $?
+  fi
   cp_build_machine_wait_for_run_commands "$resource_group" "$vm" "$run_command" || return $?
   if resource="$(cp_vm_run_command_read 2>&1)"; then
     existing_hash="$(jq -r '.tags["cp-script-hash"] // empty' <<<"$resource")" || return 1

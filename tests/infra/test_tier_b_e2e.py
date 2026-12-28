@@ -51,6 +51,8 @@ def emit(value):
 
 if args[:2] == ["account", "show"]:
     emit("subscription")
+elif args[:2] == ["resource", "list"]:
+    emit([])
 elif args[:3] == ["role", "assignment", "list"]:
     emit([])
 elif args[:3] == ["stack", "group", "show"]:
@@ -98,6 +100,9 @@ elif args[:2] == ["connectedk8s", "show"]:
     emit("Connected")
 elif args[:2] == ["vm", "get-instance-view"]:
     emit("PowerState/deallocated")
+elif args[:3] == ["vm", "run-command", "show"]:
+    print("ERROR: (ResourceNotFound) run command does not exist", file=sys.stderr)
+    raise SystemExit(1)
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
     compliance = "NonCompliant" if fail == "flux" else "Compliant"
     emit([{"name": "platform", "complianceState": compliance}])

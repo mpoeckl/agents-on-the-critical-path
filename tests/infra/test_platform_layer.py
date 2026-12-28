@@ -778,6 +778,7 @@ PY
       provisioningState) printf '%s\\n' "${AZ_STACK_STATE:-Succeeded}" ;;
       outputs.suffix.value) printf '%s\\n' "abc12345" ;;
       outputs.applicationInsightsId.value) printf '%s\\n' "${AZ_APP_INSIGHTS_ID:-null}" ;;
+      outputs.buildMachineName.value) printf '%s\\n' '"vm-cp-build"' ;;
       "resources[].id") printf '%s\\n' "${AZ_MANAGED_IDS:-[]}" ;;
       outputs) printf '%s\\n' "$AZ_STACK_OUTPUTS" ;;
     esac
@@ -862,6 +863,10 @@ JSON
       exit 1
     fi
     printf '%s\\n' "${AZ_RESOURCES:-[]}"
+    ;;
+  "vm run-command show")
+    if [ -n "${AZ_RUN_COMMAND_RESOURCE:-}" ]; then printf '%s\\n' "$AZ_RUN_COMMAND_RESOURCE"
+    else echo "ERROR: (ResourceNotFound) run command not found" >&2; exit 1; fi
     ;;
   *) printf '{}\\n' ;;
 esac

@@ -210,7 +210,9 @@ import base64, json, os, sys
 args = sys.argv[1:]
 with open(os.environ["MIRROR_LOG"], "a") as log:
     log.write(json.dumps(args[:3] if args[:2] == ["vm", "run-command"] else args) + "\\n")
-if args[:3] == ["stack", "group", "show"]:
+if args[:2] == ["resource", "list"]:
+    print("[]")
+elif args[:3] == ["stack", "group", "show"]:
     print(json.dumps({"registryLoginServer": {"value": "example.azurecr.io"},
                       "registryId": {"value": "/subscriptions/12345678-9abc-4def-8123-456789abcdef/"
                                      "resourceGroups/rg-test/providers/Microsoft.ContainerRegistry/"
@@ -886,7 +888,9 @@ import json, os, sys
 args = sys.argv[1:]
 with open(os.environ["REGISTRY_LOG"], "a") as log:
     log.write(json.dumps(args) + "\\n")
-if args[:3] == ["stack", "group", "show"]:
+if args[:2] == ["resource", "list"]:
+    print("[]")
+elif args[:3] == ["stack", "group", "show"]:
     print(json.dumps({key: {"value": value} for key, value in {
         "registryLoginServer": "example.azurecr.io",
         "registryDataHost": "example.westeurope.data.azurecr.io",
