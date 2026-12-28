@@ -18,6 +18,19 @@ RUN = "r123abc"
 
 def _run(command: Path, env: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
     env["AZ_REMAINING_RESOURCES"] = env["AZ_SITE_RUN_RESOURCES"]
+    cloud_vnet_id = env.get(
+        "AZ_CLOUD_VNET_ID",
+        "/subscriptions/00000000-0000-0000-0000-000000000000"
+        "/resourceGroups/rg-test/providers/Microsoft.Network/virtualNetworks/vnet-cp-cloud",
+    )
+    env["AZ_VNET_PEERINGS"] = json.dumps(
+        [
+            {
+                "peeringState": env.get("AZ_SITE_PEERING_STATE", "Connected"),
+                "remoteVirtualNetwork": {"id": cloud_vnet_id},
+            }
+        ]
+    )
     return subprocess.run(
         ["bash", str(command), *arguments],
         capture_output=True,
