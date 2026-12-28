@@ -6,7 +6,6 @@ import json
 import os
 import re
 import subprocess
-import time
 from pathlib import Path
 from typing import Any
 
@@ -775,20 +774,43 @@ PY
   "role assignment create") exit 0 ;;
   "stack group show")
     case "$query" in
-      tags.generation) printf '%s\\n' "${AZ_STACK_GENERATION:-None}" ;;
-      tags.platformProfile) printf '%s\\n' "${AZ_STACK_PROFILE:-None}" ;;
+      tags.generation)
+        if [ -f "$AZ_STACK_CREATED.new" ]; then
+          printf '%s\\n' "${AZ_AFTER_CREATE_GENERATION:-${AZ_STACK_GENERATION:-None}}"
+        elif [ -f "$AZ_STACK_CREATED" ] &&
+          [ "$(cat "$AZ_STACK_CREATED.running")" -eq 0 ] &&
+          [ -n "${AZ_SETTLED_GENERATION:-}" ]; then
+          printf '%s\\n' "$AZ_SETTLED_GENERATION"
+        else
+          printf '%s\\n' "${AZ_STACK_GENERATION:-None}"
+        fi
+        ;;
+      tags.platformProfile)
+        if [ -f "$AZ_STACK_CREATED.new" ]; then
+          printf '%s\\n' "${AZ_AFTER_CREATE_PROFILE:-${AZ_STACK_PROFILE:-None}}"
+        elif [ -f "$AZ_STACK_CREATED" ] &&
+          [ "$(cat "$AZ_STACK_CREATED.running")" -eq 0 ] &&
+          [ -n "${AZ_SETTLED_PROFILE:-}" ]; then
+          printf '%s\\n' "$AZ_SETTLED_PROFILE"
+        else
+          printf '%s\\n' "${AZ_STACK_PROFILE:-None}"
+        fi
+        ;;
       provisioningState)
         if [ -f "$AZ_STACK_CREATED" ] &&
           [ "$(cat "$AZ_STACK_CREATED.running")" -gt 0 ]; then
           remaining=$(cat "$AZ_STACK_CREATED.running")
           echo "$((remaining - 1))" > "$AZ_STACK_CREATED.running"
           printf '%s\\n' Running
+        elif [ -f "$AZ_STACK_CREATED.new" ]; then
+          printf '%s\\n' "${AZ_NEW_STACK_STATE:-Succeeded}"
         else
           printf '%s\\n' "${AZ_STACK_STATE:-Succeeded}"
         fi
         ;;
       deploymentId)
-        if [ -f "$AZ_STACK_CREATED" ]; then printf '%s\\n' deployment-new
+        if [ -n "${AZ_DEPLOYMENT_ID:-}" ]; then printf '%s\\n' "$AZ_DEPLOYMENT_ID"
+        elif [ -f "$AZ_STACK_CREATED.new" ]; then printf '%s\\n' deployment-new
         else printf '%s\\n' deployment-old; fi
         ;;
       outputs.suffix.value) printf '%s\\n' "abc12345" ;;
@@ -797,7 +819,7 @@ PY
       "resources[].id") printf '%s\\n' "${AZ_MANAGED_IDS:-[]}" ;;
       outputs) printf '%s\\n' "$AZ_STACK_OUTPUTS" ;;
       "")
-        if [ -f "$AZ_STACK_CREATED" ]; then deployment=deployment-new
+        if [ -f "$AZ_STACK_CREATED.new" ]; then deployment=deployment-new
         else deployment=deployment-old; fi
         stack_state="${AZ_STACK_STATE:-Succeeded}"
         if [ -f "$AZ_STACK_CREATED" ] &&
@@ -805,6 +827,8 @@ PY
           remaining=$(cat "$AZ_STACK_CREATED.running")
           echo "$((remaining - 1))" > "$AZ_STACK_CREATED.running"
           stack_state=Running
+        elif [ -f "$AZ_STACK_CREATED.new" ]; then
+          stack_state="${AZ_NEW_STACK_STATE:-Succeeded}"
         fi
         printf '{"properties":{"provisioningState":"%s","resources":[],"deploymentId":"%s"}}\\n' \
           "$stack_state" "$deployment"
@@ -813,6 +837,7 @@ PY
     ;;
   "stack group create")
     : > "$AZ_STACK_CREATED"
+    : > "$AZ_STACK_CREATED.new"
     printf '%s\\n' "${AZ_STACK_RUNNING_READS:-0}" > "$AZ_STACK_CREATED.running"
     ;;
   "stack group list")
@@ -820,8 +845,10 @@ PY
     printf '%s\\n' "${!variable:-${AZ_STACKS:-[]}}"
     ;;
   "stack group delete") exit 0 ;;
-  "deployment operation group list")
-    if [ -f "$AZ_STACK_CREATED" ] &&
+  "deployment operation group")
+    if [ -n "${AZ_DEPLOYMENT_OPERATIONS:-}" ]; then
+      printf '%s\\n' "$AZ_DEPLOYMENT_OPERATIONS"
+    elif [ -f "$AZ_STACK_CREATED" ] &&
       [ "$(cat "$AZ_STACK_CREATED.running")" -gt 0 ]; then
       printf '%s\\n' '[{"properties":{"provisioningState":"Running",'\
 ' "timestamp":"2026-01-01T00:00:00Z"}}]'
@@ -1958,11 +1985,25 @@ def test_platform_up_fidelity_resumes_in_flight_stack_without_recreating(
 ) -> None:
     env, log_path = fake_az
     env["AZ_STACK_GENERATION"] = "g123abc"
+    env["AZ_STACK_PROFILE"] = "fidelity"
     env["AZ_STACK_RUNNING_READS"] = "100000"
     env["CP_MAX_MINUTES"] = "1"
-    env["CP_MAX_END_EPOCH"] = str(int(time.time()) + 5)
+    env["CP_MAX_END_EPOCH"] = "4102444800"
     env["CP_STALL_SECONDS"] = "1200"
     env["CP_WAIT_INTERVAL"] = "0"
+    date_path = Path(env["PATH"].split(os.pathsep)[0]) / "date"
+    date_path.write_text(
+        """#!/usr/bin/env bash
+if [ "$1" = +%s ] && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+  [ -f "$AZ_STACK_CREATED.new" ]; then
+  printf '%s\\n' "$CP_MAX_END_EPOCH"
+else
+  exec /usr/bin/date "$@"
+fi
+""",
+        encoding="utf-8",
+    )
+    date_path.chmod(0o755)
 
     first_result = run_azure("platform-up", env, "fidelity")
 
@@ -1975,12 +2016,91 @@ def test_platform_up_fidelity_resumes_in_flight_stack_without_recreating(
 
     Path(env["AZ_STACK_CREATED"] + ".running").write_text("1\n", encoding="utf-8")
     env.pop("CP_MAX_END_EPOCH")
+    env.pop("CP_MAX_MINUTES")
 
     resumed_result = run_azure("platform-up", env, "fidelity")
 
     assert resumed_result.returncode == 0, resumed_result.stdout + resumed_result.stderr
     calls = read_az_calls(log_path)
     assert len([call for call in calls if call[:3] == ["stack", "group", "create"]]) == 1
+
+
+def test_platform_up_fidelity_recreates_when_settled_generation_differs(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACK_GENERATION"] = "g123abc"
+    env["AZ_STACK_PROFILE"] = "fidelity"
+    env["AZ_SETTLED_GENERATION"] = "g456def"
+    env["AZ_SETTLED_PROFILE"] = "fidelity"
+    env["AZ_AFTER_CREATE_GENERATION"] = "g123abc"
+    env["AZ_AFTER_CREATE_PROFILE"] = "fidelity"
+    env["AZ_STACK_RUNNING_READS"] = "2"
+    env["CP_WAIT_INTERVAL"] = "0"
+    Path(env["AZ_STACK_CREATED"]).touch()
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("2\n", encoding="utf-8")
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    creates = [call for call in read_az_calls(log_path) if call[:3] == ["stack", "group", "create"]]
+    assert len(creates) == 1
+    assert "generation=g123abc" in creates[0]
+
+
+@pytest.mark.parametrize("failed_state", ["Failed", "Canceled"])
+def test_platform_up_fidelity_reports_and_retries_failed_in_flight_stack(
+    fake_az: tuple[dict[str, str], Path], failed_state: str
+) -> None:
+    env, log_path = fake_az
+    operation_details = "private-operation-message-that-must-not-be-printed-0123456789"
+    env.update(
+        {
+            "AZ_STACK_GENERATION": "g123abc",
+            "AZ_STACK_PROFILE": "fidelity",
+            "AZ_STACK_STATE": failed_state,
+            "AZ_STACK_RUNNING_READS": "1",
+            "CP_WAIT_INTERVAL": "0",
+            "AZ_DEPLOYMENT_ID": (
+                "/subscriptions/test/resourceGroups/rg-test/providers/"
+                "Microsoft.Resources/deployments/platform-deploy"
+            ),
+            "AZ_DEPLOYMENT_OPERATIONS": json.dumps(
+                [
+                    {
+                        "properties": {
+                            "provisioningState": "Failed",
+                            "targetResource": {
+                                "resourceType": "Microsoft.Network/virtualNetworks",
+                                "resourceName": "vnet-test",
+                            },
+                            "statusCode": "BadRequest",
+                            "statusMessage": {
+                                "error": {
+                                    "code": "BadRequest",
+                                    "message": operation_details,
+                                }
+                            },
+                        }
+                    }
+                ]
+            ),
+        }
+    )
+    Path(env["AZ_STACK_CREATED"]).touch()
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("1\n", encoding="utf-8")
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    assert f"ended in state {failed_state.lower()}; retrying the update" in output
+    assert "<redacted>" in output
+    assert operation_details not in output
+    assert (
+        len([call for call in read_az_calls(log_path) if call[:3] == ["stack", "group", "create"]])
+        == 1
+    )
 
 
 def test_platform_up_refuses_profile_change_while_site_stack_exists(

@@ -1954,7 +1954,8 @@ cp_stack_up() {
   local name="$1" resource_group="$2" template="$3" parameter_file="$4" deny_mode="$5"
   shift 5
   cp_keep_signed_in
-  local generation layer marker status existing_state settled_state resume_active=false
+  local generation layer marker status existing_state settled_state settled_generation
+  local settled_profile resume_active=false
   local -a excluded=() overrides=() tags args
   case "$name" in
     cp-platform) layer=platform ;;
@@ -1968,6 +1969,7 @@ cp_stack_up() {
       ;;
   esac
   if [ "${CP_STACK_RESUME_ACTIVE:-false}" = true ]; then
+    generation="$(cp_generation "$name" "$resource_group")" || return $?
     existing_state="$(cp_stack_state "$name" "$resource_group")" || return $?
     cp_stack_active_state "$existing_state" && resume_active=true
   fi
@@ -1979,11 +1981,27 @@ cp_stack_up() {
     fi
     return "$status"
   fi
+  if [ "${CP_STACK_RESUME_ACTIVE:-false}" != true ]; then
+    generation="$(cp_generation "$name" "$resource_group")" || return $?
+  fi
   if [ "$resume_active" = true ]; then
     settled_state="$(cp_stack_state "$name" "$resource_group")" || return $?
-    if [ "$settled_state" = succeeded ]; then
-      return 0
-    fi
+    case "$settled_state" in
+      succeeded)
+        settled_generation="$(az stack group show --name "$name" --resource-group "$resource_group" \
+          --query tags.generation -o tsv --only-show-errors)" || return 1
+        settled_profile="$(az stack group show --name "$name" --resource-group "$resource_group" \
+          --query tags.platformProfile -o tsv --only-show-errors)" || return 1
+        if [ "$settled_generation" = "$generation" ] && [ "$settled_profile" = fidelity ]; then
+          return 0
+        fi
+        ;;
+      failed|canceled)
+        printf 'The in-flight deployment stack %s ended in state %s; retrying the update.\n' \
+          "$name" "$settled_state" >&2
+        cp_report_stack_failure "$name" "$resource_group" >&2
+        ;;
+    esac
   fi
   while [ "$#" -gt 0 ]; do
     if [ "$1" = "--" ]; then
@@ -1994,7 +2012,6 @@ cp_stack_up() {
     excluded+=("$1")
     shift
   done
-  generation="$(cp_generation "$name" "$resource_group")" || return $?
   tags=(project=agents-on-the-critical-path "layer=$layer" "generation=$generation")
   if [ "$layer" = platform ]; then
     local platform_profile="${CP_PLATFORM_PROFILE:-test}"
