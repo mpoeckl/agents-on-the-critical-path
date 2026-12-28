@@ -1262,10 +1262,9 @@ cp_wait_progress() {
   shift 2
   cp_max_init || return $?
   local interval="${CP_WAIT_INTERVAL:-15}" progress_interval="${CP_PROGRESS_SECONDS:-60}"
-  local transient_predicate="${CP_WAIT_TRANSIENT_PREDICATE:-cp_wait_transient_error}"
   local directory token previous="" signal="waiting for first observation" error="" last_error=""
   local last_progress="$SECONDS" next_progress="$SECONDS" status now remaining delay
-  local operation_observed=false current_active transient_status
+  local operation_observed=false current_active
   [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[0-9]+$ &&
      "$progress_interval" =~ ^[1-9][0-9]*$ &&
      ( -z "${CP_MAX_END_EPOCH:-}" || "${CP_MAX_END_EPOCH}" =~ ^[0-9]+$ ) ]] || {
@@ -1326,14 +1325,12 @@ cp_wait_progress() {
     if [ -n "$error" ]; then
       last_error="$error"
     fi
-    transient_status=1
     if [ -n "$error" ]; then
       [ "$operation_observed" = true ] && CP_WAIT_ACTIVE=true
-      "$transient_predicate" "$error" && transient_status=0
-      CP_WAIT_ACTIVE="$current_active"
     fi
     if { (( status != 1 )) || [ -n "$error" ]; } &&
-      (( transient_status != 0 )); then
+      ! { [ -n "$error" ] && "${CP_WAIT_TRANSIENT_PREDICATE:-cp_wait_transient_error}" "$error"; }; then
+      CP_WAIT_ACTIVE="$current_active"
       printf '%s: probe failed (code %s).\n' "$description" \
         "$(cp_az_error_code "$error")" >&2
       [ -z "$error" ] || cp_wait_error_message "$error" >&2
@@ -1343,6 +1340,7 @@ cp_wait_progress() {
         *) return 1 ;;
       esac
     fi
+    CP_WAIT_ACTIVE="$current_active"
     if [ -z "$error" ]; then
       token="$(<"$directory/token")"
       if [ "$token" != "$previous" ]; then
