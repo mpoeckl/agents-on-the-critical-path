@@ -44,7 +44,7 @@ def test_sanitising_pipeline_stops_on_failed_step() -> None:
 
 
 @pytest.fixture
-def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
+def fake_az(tmp_path: Path, compiled_parameters: Path) -> tuple[dict[str, str], Path]:
     log_path = tmp_path / "az-arguments.txt"
     az_path = tmp_path / "az"
     az_path.write_text(
@@ -112,9 +112,36 @@ esac
         "AZ_TEST_GUID": GUID,
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
+        "CP_BICEP_BIN": str(compiled_parameters),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
     return env, log_path
+
+
+@pytest.fixture(scope="session")
+def compiled_parameters(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    directory = tmp_path_factory.mktemp("soft-deleted-parameters")
+    for layer in ("platform", "cloud-zone"):
+        result = subprocess.run(
+            ["bicep", "build-params", str(ROOT / f"infra/{layer}/test.bicepparam"), "--stdout"],
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+        (directory / f"{layer}.json").write_text(result.stdout, encoding="utf-8")
+    executable = directory / "bicep"
+    executable.write_text(
+        "#!/usr/bin/env bash\n"
+        '[ "$#" -eq 3 ] && [ "$1" = build-params ] && [ "$3" = --stdout ] || exit 1\n'
+        'case "$2" in\n'
+        f'  "{ROOT}/infra/platform/test.bicepparam") cat "{directory}/platform.json" ;;\n'
+        f'  "{ROOT}/infra/cloud-zone/test.bicepparam") cat "{directory}/cloud-zone.json" ;;\n'
+        "  *) exit 1 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    executable.chmod(0o755)
+    return executable
 
 
 def run_command(env: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -296,6 +323,7 @@ def test_listing_uses_compiled_custom_prefix(
         encoding="utf-8",
     )
     bicep.chmod(0o755)
+    env["CP_BICEP_BIN"] = str(bicep)
     env["AZ_KEYVAULTS"] = json.dumps(
         [
             {"name": "kv-xy-test", "location": "swedencentral"},
