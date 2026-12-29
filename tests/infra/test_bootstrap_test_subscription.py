@@ -238,12 +238,13 @@ def environment(tmp_path: Path, compiled_templates: dict[str, dict[str, object]]
     bicep = tmp_path / "bicep"
     bicep.write_text(
         "#!/usr/bin/env bash\n"
-        'if [ "$1" = "--version" ]; then echo "Bicep CLI version 0.1.0"; exit 0; fi\n'
-        'case "$3" in\n'
-        f'  */platform/main.bicep) cat "{template_paths["platform"]}" ;;\n'
-        f'  */cloud-zone/main.bicep) cat "{template_paths["cloud-zone"]}" ;;\n'
-        '  *) echo "Unexpected Bicep template: $3" >&2; exit 2 ;;\n'
-        "esac\n",
+        'if [ "$1" = "build" ] && [ "$2" = "--stdout" ]; then\n'
+        '  case "$3" in\n'
+        '    */platform/main.bicep) cat "$FAKE_PLATFORM_TEMPLATE"; exit $? ;;\n'
+        '    */cloud-zone/main.bicep) cat "$FAKE_CLOUD_ZONE_TEMPLATE"; exit $? ;;\n'
+        "  esac\n"
+        "fi\n"
+        'exec "$FAKE_REAL_BICEP" "$@"\n',
         encoding="utf-8",
     )
     bicep.chmod(0o755)
@@ -254,6 +255,7 @@ def environment(tmp_path: Path, compiled_templates: dict[str, dict[str, object]]
         "FAKE_LOG": str(tmp_path / "calls.jsonl"),
         "FAKE_PLATFORM_TEMPLATE": str(template_paths["platform"]),
         "FAKE_CLOUD_ZONE_TEMPLATE": str(template_paths["cloud-zone"]),
+        "FAKE_REAL_BICEP": shutil.which("bicep") or "bicep",
         "BOOTSTRAP_RETRY_SECONDS": "0",
         "BOOTSTRAP_PRINCIPAL_RETRY_SECONDS": "0",
         "GITHUB_REPOSITORY": "",
