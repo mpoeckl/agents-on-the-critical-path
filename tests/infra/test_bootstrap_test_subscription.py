@@ -20,6 +20,13 @@ RESOURCE_GROUP = "rg-test"
 REPO = "example/test-repository"
 
 
+def _real_bicep() -> str:
+    executable = shutil.which("bicep")
+    if executable is None:
+        raise RuntimeError("Bicep CLI is required for bootstrap subscription tests.")
+    return executable
+
+
 def _run(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
     federation = []
     if "--no-federation" not in args and "--remove" not in args:
@@ -202,13 +209,20 @@ def test_provider_wait_reports_stalled_pending_providers() -> None:
     assert "stalled: Example" in result.stderr
 
 
+def test_bootstrap_fixture_requires_real_bicep(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    with pytest.raises(RuntimeError, match="Bicep CLI is required"):
+        _real_bicep()
+
+
 @pytest.fixture(scope="session")
 def compiled_templates() -> dict[str, dict[str, object]]:
     templates = {}
+    bicep = _real_bicep()
     for name in ("platform", "cloud-zone"):
         result = subprocess.run(
             [
-                shutil.which("bicep") or "bicep",
+                bicep,
                 "build",
                 "--stdout",
                 str(ROOT / f"infra/{name}/main.bicep"),
@@ -244,6 +258,9 @@ def environment(tmp_path: Path, compiled_templates: dict[str, dict[str, object]]
         '    */cloud-zone/main.bicep) cat "$FAKE_CLOUD_ZONE_TEMPLATE"; exit $? ;;\n'
         "  esac\n"
         "fi\n"
+        'if [ -z "$FAKE_REAL_BICEP" ] || [ ! -x "$FAKE_REAL_BICEP" ]; then\n'
+        '  echo "Real Bicep executable is unavailable." >&2; exit 127\n'
+        "fi\n"
         'exec "$FAKE_REAL_BICEP" "$@"\n',
         encoding="utf-8",
     )
@@ -255,7 +272,7 @@ def environment(tmp_path: Path, compiled_templates: dict[str, dict[str, object]]
         "FAKE_LOG": str(tmp_path / "calls.jsonl"),
         "FAKE_PLATFORM_TEMPLATE": str(template_paths["platform"]),
         "FAKE_CLOUD_ZONE_TEMPLATE": str(template_paths["cloud-zone"]),
-        "FAKE_REAL_BICEP": shutil.which("bicep") or "bicep",
+        "FAKE_REAL_BICEP": _real_bicep(),
         "BOOTSTRAP_RETRY_SECONDS": "0",
         "BOOTSTRAP_PRINCIPAL_RETRY_SECONDS": "0",
         "GITHUB_REPOSITORY": "",
