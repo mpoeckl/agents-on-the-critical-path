@@ -685,10 +685,13 @@ def test_existing_worker_image_read_retries_throttling(
     _release_stub(tmp_path, env)
     _existing_cloud_apps(env)
     env["AZ_APP_THROTTLE_ONCE"] = "cp-workflow-host"
+    env["CP_AZ_RETRY_DELAYS"] = "0 0 0"
     result = _run_up(env, "123abcd-1")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "containerapp show --name cp-workflow-host" in log.read_text()
+    assert log.read_text().count("containerapp show --name cp-workflow-host") >= 2
     assert Path(env["AZ_APP_THROTTLE_STATE"]).exists()
+    assert "network application-gateway show-backend-health" in log.read_text()
+    assert int(Path(env["CURL_READINESS_COUNT"]).read_text()) >= 1
 
 
 def test_existing_workers_refuse_unversioned_update(

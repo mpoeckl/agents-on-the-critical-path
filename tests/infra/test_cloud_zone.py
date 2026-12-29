@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess  # noqa: S404
+import sys
 from pathlib import Path
 
 import pytest
@@ -1171,7 +1172,7 @@ print(status)
         "CURL_HEADER_MODE_CAPTURE": str(tmp_path / "curl-header-modes"),
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
-        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "PATH": f"{tmp_path}:{Path(sys.executable).parent}:{os.environ['PATH']}",
     }
     return env, log
 
