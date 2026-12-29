@@ -313,19 +313,18 @@ def environment(
     }
 
 
-FAKE_CLI = """#!/usr/bin/env python3
+FAKE_CLI = """#!/usr/bin/env -S python3 -I -S
 import json
 import os
-import subprocess
 import sys
-from pathlib import Path
 
-command = Path(sys.argv[0]).name
+command = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
-state_path = Path(os.environ["FAKE_STATE"])
-state = json.loads(state_path.read_text(encoding="utf-8"))
-log_path = Path(os.environ["FAKE_LOG"])
-with log_path.open("a", encoding="utf-8") as log:
+state_path = os.environ["FAKE_STATE"]
+with open(state_path, encoding="utf-8") as source:
+    state = json.load(source)
+log_path = os.environ["FAKE_LOG"]
+with open(log_path, "a", encoding="utf-8") as log:
     log.write(json.dumps({"command": command, "args": args}) + "\\n")
     log.flush()
 
@@ -336,7 +335,9 @@ def option(name, default=""):
         return default
 
 def save():
-    state_path.write_text(json.dumps(state), encoding="utf-8")
+    serialized = json.dumps(state)
+    with open(state_path, "w", encoding="utf-8") as destination:
+        destination.write(serialized)
 
 def emit(value):
     if option("-o") == "tsv" or option("--output") == "tsv":
@@ -502,6 +503,9 @@ elif args[:2] == ["provider", "show"]:
             types = ["clusters"]
             locations = ["West Europe"]
         else:
+            import subprocess
+            from pathlib import Path
+
             type_map = state.setdefault("regional_resource_types", {})
             if not type_map:
                 for template_path in (
@@ -598,8 +602,10 @@ elif args[:3] == ["ad", "sp", "list"]:
         sys.exit(1)
     transient_failures = int(state.get("service_principal_transient_failures", 0))
     filter_value = option("--filter")
+    with open(log_path, encoding="utf-8") as log:
+        logged_calls = log.read().splitlines()
     attempts = sum(
-        1 for line in log_path.read_text(encoding="utf-8").splitlines()
+        1 for line in logged_calls
         if (entry := json.loads(line))["command"] == "az"
         and entry["args"][:3] == ["ad", "sp", "list"]
         and filter_value in entry["args"]
