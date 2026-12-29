@@ -18,6 +18,7 @@ SCRIPT = ROOT / "scripts/bootstrap-test-subscription.sh"
 SUBSCRIPTION = "test-subscription"
 RESOURCE_GROUP = "rg-test"
 REPO = "example/test-repository"
+_STANDARD_SETUP_STATE: str | None = None
 
 
 def _real_bicep() -> str:
@@ -311,6 +312,22 @@ def environment(
         "BOOTSTRAP_PRINCIPAL_RETRY_SECONDS": "0",
         "GITHUB_REPOSITORY": "",
     }
+
+
+@pytest.fixture
+def prepared_environment(environment: dict[str, str]) -> dict[str, str]:
+    global _STANDARD_SETUP_STATE
+
+    state_path = Path(environment["FAKE_STATE"])
+    log_path = Path(environment["FAKE_LOG"])
+    if _STANDARD_SETUP_STATE is None:
+        result = _run(environment)
+        assert result.returncode == 0, _output(result)
+        _STANDARD_SETUP_STATE = state_path.read_text(encoding="utf-8")
+    else:
+        state_path.write_text(_STANDARD_SETUP_STATE, encoding="utf-8")
+    log_path.write_text("", encoding="utf-8")
+    return environment
 
 
 FAKE_CLI = """#!/usr/bin/env -S python3 -I -S
@@ -1156,9 +1173,8 @@ def test_check_mode_reports_missing_items_without_changes(environment: dict[str,
     ]
 
 
-def test_check_mode_detects_wrong_github_variable(environment: dict[str, str]) -> None:
-    result = _run(environment)
-    assert result.returncode == 0, _output(result)
+def test_check_mode_detects_wrong_github_variable(prepared_environment: dict[str, str]) -> None:
+    environment = prepared_environment
     path = Path(environment["FAKE_STATE"])
     state = json.loads(path.read_text(encoding="utf-8"))
     state["variables"]["AZURE_RESOURCE_GROUP"] = "different-group"
@@ -1200,9 +1216,12 @@ def test_check_mode_detects_wrong_github_variable(environment: dict[str, str]) -
     ],
 )
 def test_check_tags_when_directory_cannot_be_read(
-    environment: dict[str, str], tags: dict[str, str], expected_status: int, expected_text: str
+    prepared_environment: dict[str, str],
+    tags: dict[str, str],
+    expected_status: int,
+    expected_text: str,
 ) -> None:
-    assert _run(environment).returncode == 0
+    environment = prepared_environment
     _update_state(environment, service_principal_missing=True, tags=tags)
     before = len(_calls(environment, "az"))
     result = _run(environment, "--check", "--skip-github")
@@ -1285,8 +1304,8 @@ def test_setup_reports_missing_service_principals_without_retrying(
     )
 
 
-def test_check_rejects_an_incorrect_readable_tag(environment: dict[str, str]) -> None:
-    assert _run(environment).returncode == 0
+def test_check_rejects_an_incorrect_readable_tag(prepared_environment: dict[str, str]) -> None:
+    environment = prepared_environment
     state = json.loads(Path(environment["FAKE_STATE"]).read_text(encoding="utf-8"))
     state["tags"]["cpAzureLocalProviderObjectId"] = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     _update_state(environment, tags=state["tags"])
@@ -1509,8 +1528,10 @@ def test_missing_model_or_ai_quota_is_reported(environment: dict[str, str], gap:
     assert "missing" in target or "unavailable" in target or "not available" in target
 
 
-def test_remove_refuses_nonempty_group_without_calling_github(environment: dict[str, str]) -> None:
-    assert _run(environment).returncode == 0
+def test_remove_refuses_nonempty_group_without_calling_github(
+    prepared_environment: dict[str, str],
+) -> None:
+    environment = prepared_environment
     _update_state(environment, extra_resources=True)
     az_before = len(_calls(environment, "az"))
     gh_before = len(_calls(environment, "gh"))
@@ -1525,8 +1546,10 @@ def test_remove_refuses_nonempty_group_without_calling_github(environment: dict[
     "failure",
     ["resource_list_fails", "group_read_fails", "identity_read_fails", "malformed_resources"],
 )
-def test_remove_fails_closed_on_read_error(environment: dict[str, str], failure: str) -> None:
-    assert _run(environment).returncode == 0
+def test_remove_fails_closed_on_read_error(
+    prepared_environment: dict[str, str], failure: str
+) -> None:
+    environment = prepared_environment
     _update_state(environment, **{failure: True})
     az_before = len(_calls(environment, "az"))
     gh_before = len(_calls(environment, "gh"))
@@ -1537,9 +1560,9 @@ def test_remove_fails_closed_on_read_error(environment: dict[str, str], failure:
 
 
 def test_remove_dry_run_changes_nothing_and_does_not_call_github(
-    environment: dict[str, str],
+    prepared_environment: dict[str, str],
 ) -> None:
-    assert _run(environment).returncode == 0
+    environment = prepared_environment
     az_before = len(_calls(environment, "az"))
     gh_before = len(_calls(environment, "gh"))
     _run(environment, "--remove")
@@ -1548,9 +1571,9 @@ def test_remove_dry_run_changes_nothing_and_does_not_call_github(
 
 
 def test_remove_empty_group_deletes_assignments_and_group_without_github(
-    environment: dict[str, str],
+    prepared_environment: dict[str, str],
 ) -> None:
-    assert _run(environment).returncode == 0
+    environment = prepared_environment
     az_before = len(_calls(environment, "az"))
     gh_before = len(_calls(environment, "gh"))
     result = _run(environment, "--remove", "--yes")
@@ -1568,9 +1591,9 @@ def test_remove_empty_group_deletes_assignments_and_group_without_github(
 
 
 def test_retire_previews_then_removes_identity_and_assignments(
-    environment: dict[str, str], tmp_path: Path
+    prepared_environment: dict[str, str], tmp_path: Path
 ) -> None:
-    assert _run(environment).returncode == 0
+    environment = prepared_environment
     env = environment | {
         "AZURE_SUBSCRIPTION_ID": SUBSCRIPTION,
         "AZURE_RESOURCE_GROUP": RESOURCE_GROUP,
@@ -1623,9 +1646,9 @@ def test_retire_refuses_existing_stacks(environment: dict[str, str]) -> None:
 
 
 def test_force_removes_nonempty_group_without_purging_or_calling_github(
-    environment: dict[str, str],
+    prepared_environment: dict[str, str],
 ) -> None:
-    assert _run(environment).returncode == 0
+    environment = prepared_environment
     _update_state(environment, extra_resources=True)
     az_before = len(_calls(environment, "az"))
     gh_before = len(_calls(environment, "gh"))
@@ -1638,9 +1661,9 @@ def test_force_removes_nonempty_group_without_purging_or_calling_github(
 
 
 def test_remove_with_force_refuses_deployment_stacks_before_any_delete(
-    environment: dict[str, str],
+    prepared_environment: dict[str, str],
 ) -> None:
-    assert _run(environment).returncode == 0
+    environment = prepared_environment
     _update_state(environment, stacks=[{"name": "cp-platform"}])
     az_before = len(_calls(environment, "az"))
     result = _run(environment, "--remove", "--yes", "--force")
@@ -1653,9 +1676,9 @@ def test_remove_with_force_refuses_deployment_stacks_before_any_delete(
 
 
 def test_remove_checks_each_recovery_backup_management_type(
-    environment: dict[str, str],
+    prepared_environment: dict[str, str],
 ) -> None:
-    assert _run(environment).returncode == 0
+    environment = prepared_environment
     _update_state(environment, recovery_vault="recovery-vault")
     az_before = len(_calls(environment, "az"))
     result = _run(environment, "--remove", "--yes", "--force")
@@ -1674,9 +1697,9 @@ def test_remove_checks_each_recovery_backup_management_type(
 
 
 def test_remove_refuses_recovery_vault_with_protected_backup_items(
-    environment: dict[str, str],
+    prepared_environment: dict[str, str],
 ) -> None:
-    assert _run(environment).returncode == 0
+    environment = prepared_environment
     _update_state(
         environment,
         recovery_vault="recovery-vault",
@@ -1702,9 +1725,10 @@ def test_remove_refuses_recovery_vault_with_protected_backup_items(
     assert not _mutations(calls)
 
 
-def test_remove_lists_soft_deleted_resources_without_purging(environment: dict[str, str]) -> None:
-    result = _run(environment)
-    assert result.returncode == 0, _output(result)
+def test_remove_lists_soft_deleted_resources_without_purging(
+    prepared_environment: dict[str, str],
+) -> None:
+    environment = prepared_environment
     _update_state(
         environment,
         deleted={
