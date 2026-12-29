@@ -235,8 +235,27 @@ def compiled_templates() -> dict[str, dict[str, object]]:
     return templates
 
 
+@pytest.fixture(scope="session")
+def compiled_parameters() -> dict[str, str]:
+    parameters = {}
+    bicep = _real_bicep()
+    for name in ("platform", "cloud-zone"):
+        result = subprocess.run(
+            [bicep, "build-params", str(ROOT / f"infra/{name}/test.bicepparam"), "--stdout"],
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+        parameters[name] = result.stdout
+    return parameters
+
+
 @pytest.fixture
-def environment(tmp_path: Path, compiled_templates: dict[str, dict[str, object]]) -> dict[str, str]:
+def environment(
+    tmp_path: Path,
+    compiled_templates: dict[str, dict[str, object]],
+    compiled_parameters: dict[str, str],
+) -> dict[str, str]:
     # The stand-ins persist their resources between invocations of the setup script.
     state = tmp_path / "state.json"
     state.write_text("{}", encoding="utf-8")
@@ -249,6 +268,11 @@ def environment(tmp_path: Path, compiled_templates: dict[str, dict[str, object]]
         template_path = tmp_path / f"{name}.json"
         template_path.write_text(json.dumps(template), encoding="utf-8")
         template_paths[name] = template_path
+    parameter_paths = {}
+    for name, parameters in compiled_parameters.items():
+        parameter_path = tmp_path / f"{name}-parameters.json"
+        parameter_path.write_text(parameters, encoding="utf-8")
+        parameter_paths[name] = parameter_path
     bicep = tmp_path / "bicep"
     bicep.write_text(
         "#!/usr/bin/env bash\n"
@@ -256,6 +280,14 @@ def environment(tmp_path: Path, compiled_templates: dict[str, dict[str, object]]
         '  case "$3" in\n'
         '    */platform/main.bicep) cat "$FAKE_PLATFORM_TEMPLATE"; exit $? ;;\n'
         '    */cloud-zone/main.bicep) cat "$FAKE_CLOUD_ZONE_TEMPLATE"; exit $? ;;\n'
+        "  esac\n"
+        "fi\n"
+        'if [ "$#" -eq 3 ] && [ "$1" = "build-params" ] && [ "$3" = "--stdout" ]; then\n'
+        '  case "$2" in\n'
+        f'    "{ROOT}/infra/platform/test.bicepparam") '
+        'cat "$FAKE_PLATFORM_PARAMETERS"; exit $? ;;\n'
+        f'    "{ROOT}/infra/cloud-zone/test.bicepparam") '
+        'cat "$FAKE_CLOUD_ZONE_PARAMETERS"; exit $? ;;\n'
         "  esac\n"
         "fi\n"
         'if [ -z "$FAKE_REAL_BICEP" ] || [ ! -x "$FAKE_REAL_BICEP" ]; then\n'
@@ -272,6 +304,8 @@ def environment(tmp_path: Path, compiled_templates: dict[str, dict[str, object]]
         "FAKE_LOG": str(tmp_path / "calls.jsonl"),
         "FAKE_PLATFORM_TEMPLATE": str(template_paths["platform"]),
         "FAKE_CLOUD_ZONE_TEMPLATE": str(template_paths["cloud-zone"]),
+        "FAKE_PLATFORM_PARAMETERS": str(parameter_paths["platform"]),
+        "FAKE_CLOUD_ZONE_PARAMETERS": str(parameter_paths["cloud-zone"]),
         "FAKE_REAL_BICEP": _real_bicep(),
         "BOOTSTRAP_RETRY_SECONDS": "0",
         "BOOTSTRAP_PRINCIPAL_RETRY_SECONDS": "0",
