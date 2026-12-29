@@ -202,8 +202,27 @@ def test_provider_wait_reports_stalled_pending_providers() -> None:
     assert "stalled: Example" in result.stderr
 
 
+@pytest.fixture(scope="session")
+def compiled_templates() -> dict[str, dict[str, object]]:
+    templates = {}
+    for name in ("platform", "cloud-zone"):
+        result = subprocess.run(
+            [
+                shutil.which("bicep") or "bicep",
+                "build",
+                "--stdout",
+                str(ROOT / f"infra/{name}/main.bicep"),
+            ],
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+        templates[name] = json.loads(result.stdout)
+    return templates
+
+
 @pytest.fixture
-def environment(tmp_path: Path) -> dict[str, str]:
+def environment(tmp_path: Path, compiled_templates: dict[str, dict[str, object]]) -> dict[str, str]:
     # The stand-ins persist their resources between invocations of the setup script.
     state = tmp_path / "state.json"
     state.write_text("{}", encoding="utf-8")
@@ -211,11 +230,30 @@ def environment(tmp_path: Path) -> dict[str, str]:
         stand_in = tmp_path / command
         stand_in.write_text(FAKE_CLI, encoding="utf-8")
         stand_in.chmod(0o755)
+    template_paths = {}
+    for name, template in compiled_templates.items():
+        template_path = tmp_path / f"{name}.json"
+        template_path.write_text(json.dumps(template), encoding="utf-8")
+        template_paths[name] = template_path
+    bicep = tmp_path / "bicep"
+    bicep.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = "--version" ]; then echo "Bicep CLI version 0.1.0"; exit 0; fi\n'
+        'case "$3" in\n'
+        f'  */platform/main.bicep) cat "{template_paths["platform"]}" ;;\n'
+        f'  */cloud-zone/main.bicep) cat "{template_paths["cloud-zone"]}" ;;\n'
+        '  *) echo "Unexpected Bicep template: $3" >&2; exit 2 ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    bicep.chmod(0o755)
     return {
         **os.environ,
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
         "FAKE_STATE": str(state),
         "FAKE_LOG": str(tmp_path / "calls.jsonl"),
+        "FAKE_PLATFORM_TEMPLATE": str(template_paths["platform"]),
+        "FAKE_CLOUD_ZONE_TEMPLATE": str(template_paths["cloud-zone"]),
         "BOOTSTRAP_RETRY_SECONDS": "0",
         "BOOTSTRAP_PRINCIPAL_RETRY_SECONDS": "0",
         "GITHUB_REPOSITORY": "",
@@ -839,19 +877,9 @@ def test_check_refuses_permission_quota_and_region_gaps(
     assert not _calls(environment, "curl")
 
 
-def test_check_reports_api_management_region_gap(environment: dict[str, str]) -> None:
-    compiled = subprocess.run(
-        [
-            shutil.which("bicep") or "bicep",
-            "build",
-            "--stdout",
-            str(ROOT / "infra/platform/main.bicep"),
-        ],
-        capture_output=True,
-        check=True,
-        text=True,
-    )
-
+def test_check_reports_api_management_region_gap(
+    environment: dict[str, str], compiled_templates: dict[str, dict[str, object]]
+) -> None:
     def has_global_private_dns_zone(
         template: dict[str, object], parameters: dict[str, object] | None = None
     ) -> bool:
@@ -900,7 +928,7 @@ def test_check_reports_api_management_region_gap(environment: dict[str, str]) ->
                 return True
         return False
 
-    assert has_global_private_dns_zone(json.loads(compiled.stdout))
+    assert has_global_private_dns_zone(compiled_templates["platform"])
     assert _run(environment, "--no-federation").returncode == 0
     _update_state(environment, apim_region_missing=True, registry_global=True)
     result = _run(environment, "--check", "--no-federation")
