@@ -1016,6 +1016,54 @@ cp_release_default_version() {
   printf '%s\n' "$version"
 }
 
+cp_up_state_read() {
+  local data
+  data="$(az group show --name "$AZURE_RESOURCE_GROUP" -o json --only-show-errors 2>/dev/null)" || {
+    echo "Could not read deployment state from the resource group." >&2
+    return 1
+  }
+  jq -e 'type == "object" and ((.tags // {}) | type == "object")' <<<"$data" >/dev/null || {
+    echo "Resource group deployment state is malformed." >&2
+    return 1
+  }
+  CP_UP_STORED_VERSION="$(jq -r '.tags.cpUpReleaseVersion // ""' <<<"$data")"
+  CP_UP_STORED_RUN="$(jq -r '.tags.cpUpRunId // ""' <<<"$data")"
+  CP_UP_STORED_COMMIT="$(jq -r '.tags.cpUpSourceCommit // ""' <<<"$data")"
+  CP_UP_STORED_STATUS="$(jq -r '.tags.cpUpStatus // ""' <<<"$data")"
+  if [ -n "$CP_UP_STORED_VERSION$CP_UP_STORED_RUN$CP_UP_STORED_COMMIT$CP_UP_STORED_STATUS" ]; then
+    if ! { cp_release_version_check "$CP_UP_STORED_VERSION" &&
+      cp_run_id_ok "$CP_UP_STORED_RUN" &&
+      [[ "$CP_UP_STORED_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
+      [[ "$CP_UP_STORED_STATUS" = incomplete || "$CP_UP_STORED_STATUS" = completed ]]; }; then
+      echo "Resource group deployment state is malformed." >&2
+      return 1
+    fi
+  fi
+}
+
+cp_up_state_write() {
+  local status="$1" resource_id
+  resource_id="/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$AZURE_RESOURCE_GROUP"
+  az tag update --resource-id "$resource_id" --operation Merge --tags \
+    "cpUpReleaseVersion=$CP_RELEASE_NUMBER" "cpUpRunId=$CP_RUN_ID" \
+    "cpUpSourceCommit=$CP_SOURCE_COMMIT" "cpUpStatus=$status" \
+    --only-show-errors -o none 2>/dev/null || {
+      echo "Could not update deployment state in the resource group." >&2
+      return 1
+    }
+}
+
+cp_up_state_clear() {
+  local resource_id
+  resource_id="/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$AZURE_RESOURCE_GROUP"
+  az tag update --resource-id "$resource_id" --operation Delete --tags \
+    cpUpReleaseVersion cpUpRunId cpUpSourceCommit cpUpStatus \
+    --only-show-errors -o none 2>/dev/null || {
+      echo "Could not clear deployment state in the resource group." >&2
+      return 1
+    }
+}
+
 cp_release_preflight() {
   local root="$1" commit="$CP_SOURCE_COMMIT" repository_url="$CP_SOURCE_REPOSITORY"
   local changes refs remote_commit _remote_ref remote_match=false error_file attempt remaining

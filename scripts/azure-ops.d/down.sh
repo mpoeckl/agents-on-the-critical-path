@@ -47,6 +47,7 @@ main() {
     run_step tier-b-down "$run"
   done <<<"$tier_b_runs"
 
+  cp_up_state_clear || return $?
   [ "$all" = true ] || return 0
   run_step cloud-zone-down
   run_step platform-down

@@ -27,6 +27,20 @@ elif [ "$1 $2 $3" = "stack group list" ]; then
   printf '%s\\n' "${AZ_STACKS_JSON:-[]}"
 elif [ "$1 $2" = "resource list" ]; then
   printf '%s\\n' "${AZ_RESOURCES_JSON:-[]}"
+elif [ "$1 $2" = "group show" ]; then
+  if [ -f "$HOME/up-state.json" ]; then cat "$HOME/up-state.json"; else echo '{"tags":{}}'; fi
+elif [ "$1 $2" = "tag update" ]; then
+  if [[ " $* " == *" --operation Delete "* ]]; then
+    echo '{"tags":{}}' >"$HOME/up-state.json"
+  else
+    tags='{}'
+    for arg in "$@"; do
+      case "$arg" in
+        cpUp*=*) tags="$(jq --arg k "${arg%%=*}" --arg v "${arg#*=}" '. + {($k):$v}' <<<"$tags")" ;;
+      esac
+    done
+    jq -n --argjson tags "$tags" '{tags:$tags}' >"$HOME/up-state.json"
+  fi
 fi
 """,
         encoding="utf-8",
@@ -84,6 +98,9 @@ if [ -n "${CP_GENERATION_CALLS:-}" ]; then
 fi
 step="${1##*/}"
 step="${step%.sh}"
+if [ "$step" = "build-release" ] && [ -n "${CP_BUILD_CALLS:-}" ]; then
+  printf '%s\\t%s\\n' "$CP_RELEASE_NUMBER" "$CP_RUN_ID" >>"$CP_BUILD_CALLS"
+fi
 printf '%s' "$step" >>"$CP_STEP_CALLS"
 shift
 printf '\\t%s' "$@" >>"$CP_STEP_CALLS"
@@ -265,7 +282,7 @@ def deployment_config(tmp_path: Path, *, run: str | None = None) -> Path:
         "AZURE_SUBSCRIPTION_ID=active-subscription\n"
         "AZURE_LOCATION=eastus\n"
         "AZURE_RESOURCE_GROUP=rg-test\n"
-        "CP_RELEASE_VERSION=release-1\n" + (f"\nCP_RUN_ID={run}\n" if run else ""),
+        "CP_RELEASE_NUMBER=release-1\n" + (f"\nCP_RUN_ID={run}\n" if run else ""),
         encoding="utf-8",
     )
     return config
@@ -601,6 +618,7 @@ def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict
         'case "$*" in\n'
         '  "account show --query id"*) echo active-subscription ;;\n'
         '  "version --output json") echo \'{"azure-cli":"2.70.0"}\' ;;\n'
+        '  "group show --name"*" -o json "*) echo \'{"tags":{}}\' ;;\n'
         '  "group show --name"*) echo "$AZ_GROUP_ID" ;;\n'
         '  "stack group show"*) echo g123abc ;;\n'
         '  "keyvault list-deleted"*) printf "%s\\n" "$AZ_DELETED_KV" ;;\n'
@@ -676,6 +694,7 @@ def test_missing_stacks_only_conflict_when_generation_is_known(
         'case "$*" in\n'
         '  "account show --query id"*) echo active-subscription ;;\n'
         '  "version --output json") echo \'{"azure-cli":"2.70.0"}\' ;;\n'
+        '  "group show --name"*" -o json "*) echo \'{"tags":{}}\' ;;\n'
         '  "group show --name"*) echo "$AZ_GROUP_ID" ;;\n'
         '  "stack group show"*) echo "(DeploymentStackNotFound) not found" >&2; exit 1 ;;\n'
         '  "keyvault list-deleted"*) echo "$AZ_DELETED_KV" ;;\n'
@@ -731,6 +750,72 @@ def test_up_uses_documented_order_and_prints_run_and_version(
     assert len(set(generation_calls.read_text().splitlines())) == 1
     assert "Run ID: r" in result.stdout
     assert "Release version: release-1" in result.stdout
+
+
+def test_up_resumes_persisted_release_and_run(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    build_calls = tmp_path / "builds.txt"
+    cli_env["CP_BUILD_CALLS"] = str(build_calls)
+    fake_date = tmp_path / "date"
+    fake_date.write_text(
+        '#!/bin/bash\nif [ "$*" = "-u +%Y%m%d%H%M" ]; then echo "$FAKE_CLOCK"; '
+        'else exec /bin/date "$@"; fi\n',
+        encoding="utf-8",
+    )
+    fake_date.chmod(0o755)
+    cli_env["FAKE_CLOCK"] = "202612301100"
+    config = deployment_config(tmp_path)
+    config.write_text(config.read_text().replace("CP_RELEASE_NUMBER=release-1\n", ""))
+    cli_env.update({"CP_STEP_FAILURE": "site-up", "CP_STEP_STATUS": "75"})
+    first = run_deploy(["--max-minutes", "1", "--config", str(config), "up"], cli_env)
+    assert first.returncode == 75, first.stdout + first.stderr
+    state = json.loads((tmp_path / "up-state.json").read_text())["tags"]
+    assert state["cpUpStatus"] == "incomplete"
+    assert f"./deploy.sh --max-minutes 1 --config {config} up" in first.stdout
+    cli_env.pop("CP_STEP_FAILURE")
+    cli_env["FAKE_CLOCK"] = "202612301200"
+    second = run_deploy(["--config", str(config), "up"], cli_env)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert (
+        f"Resuming release {state['cpUpReleaseVersion']}, run {state['cpUpRunId']}" in second.stdout
+    )
+    sites = [
+        line.split("\t") for line in calls.read_text().splitlines() if line.startswith("site-up")
+    ]
+    assert len(sites) == 2
+    assert all(line[1:] == [state["cpUpRunId"], state["cpUpReleaseVersion"]] for line in sites)
+    assert (
+        build_calls.read_text().splitlines()
+        == [f"{state['cpUpReleaseVersion']}\t{state['cpUpRunId']}"] * 2
+    )
+    assert json.loads((tmp_path / "up-state.json").read_text())["tags"]["cpUpStatus"] == "completed"
+
+
+def test_up_override_and_unfinished_commit_guard(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    config = deployment_config(tmp_path)
+    config.write_text(config.read_text().replace("CP_RELEASE_NUMBER=release-1\n", ""))
+    cli_env["CP_STEP_FAILURE"] = "check"
+    first = run_deploy(["--config", str(config), "up"], cli_env)
+    assert first.returncode == 1
+    state = json.loads((tmp_path / "up-state.json").read_text())["tags"]
+    before = calls.read_text()
+    cli_env["CP_SOURCE_COMMIT"] = "b" * 40
+    blocked = run_deploy(["--config", str(config), "up"], cli_env)
+    assert blocked.returncode == 1
+    assert state["cpUpRunId"] in blocked.stderr
+    assert calls.read_text() == before
+    cli_env.pop("CP_STEP_FAILURE")
+    cli_env["CP_RELEASE_NUMBER"] = "override-1"
+    overridden = run_deploy(["--config", str(config), "up"], cli_env)
+    assert overridden.returncode == 0, overridden.stdout + overridden.stderr
+    assert (
+        json.loads((tmp_path / "up-state.json").read_text())["tags"]["cpUpReleaseVersion"]
+        == "override-1"
+    )
+    removed = run_deploy(["--config", str(config), "down"], cli_env)
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    assert json.loads((tmp_path / "up-state.json").read_text())["tags"] == {}
 
 
 def test_up_stops_at_first_failed_step(tmp_path: Path, cli_env: dict[str, str]) -> None:

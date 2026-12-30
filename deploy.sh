@@ -5,6 +5,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script_dir="$root/scripts/azure-ops.d"
 source "$script_dir/lib.sh"
+printf -v original_arguments ' %q' "$@"
 
 usage() {
   printf 'Usage: ./deploy.sh [options] <command> [arguments]\n'
@@ -80,7 +81,7 @@ assume_yes=false
 mask_identifiers=true
 declare -A file_config=()
 declare -A command_config=()
-allowed_keys=" AZURE_SUBSCRIPTION_ID AZURE_LOCATION AZURE_RESOURCE_GROUP TIER_B_INSTANCE_REGION TIER_B_VM_SIZE CP_DEPLOYER_OBJECT_ID CP_STALL_SECONDS CP_IMAGE_STALL_SECONDS CP_VM_RUN_COMMAND_STALL_SECONDS CP_NOTIFICATION_STALL_SECONDS CP_PROVISIONING_STALL_SECONDS CP_RELEASE_VERSION "
+allowed_keys=" AZURE_SUBSCRIPTION_ID AZURE_LOCATION AZURE_RESOURCE_GROUP TIER_B_INSTANCE_REGION TIER_B_VM_SIZE CP_DEPLOYER_OBJECT_ID CP_STALL_SECONDS CP_IMAGE_STALL_SECONDS CP_VM_RUN_COMMAND_STALL_SECONDS CP_NOTIFICATION_STALL_SECONDS CP_PROVISIONING_STALL_SECONDS CP_RELEASE_NUMBER CP_RUN_ID "
 
 usage_error() {
   if [ -n "$command_name" ]; then
@@ -187,7 +188,7 @@ fi
 for key in AZURE_SUBSCRIPTION_ID AZURE_LOCATION AZURE_RESOURCE_GROUP \
   TIER_B_INSTANCE_REGION TIER_B_VM_SIZE CP_DEPLOYER_OBJECT_ID CP_STALL_SECONDS CP_IMAGE_STALL_SECONDS \
   CP_VM_RUN_COMMAND_STALL_SECONDS CP_NOTIFICATION_STALL_SECONDS CP_PROVISIONING_STALL_SECONDS \
-  CP_RELEASE_VERSION; do
+  CP_RELEASE_NUMBER CP_RUN_ID; do
   if [ -z "${!key:-}" ] && [ "${file_config[$key]+x}" = x ]; then
     printf -v "$key" '%s' "${file_config[$key]}"
     declare -gx "$key"
@@ -197,12 +198,10 @@ for key in "${!command_config[@]}"; do
   printf -v "$key" '%s' "${command_config[$key]}"
   declare -gx "$key"
 done
-if [ -n "${CP_RELEASE_VERSION:-}" ]; then
-  CP_RELEASE_NUMBER="$CP_RELEASE_VERSION"
-  export CP_RELEASE_NUMBER
-fi
-
 case "$command_name" in
+  up)
+    CP_COMMAND_RESULT_RESUME="./deploy.sh$original_arguments"
+    ;;
   build-release)
     cp_release_source "$root" || exit $?
     CP_RELEASE_NUMBER="$(cp_release_default_version)" || exit $?

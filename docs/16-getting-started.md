@@ -76,7 +76,7 @@ The configuration file contains unquoted `KEY=value` lines. Environment variable
 | `CP_VM_RUN_COMMAND_STALL_SECONDS` | No | `1200`; VM run command progress timeout |
 | `CP_NOTIFICATION_STALL_SECONDS` | No | `300`; notification progress timeout |
 | `CP_PROVISIONING_STALL_SECONDS` | No | `900`; provisioning progress timeout |
-| `CP_RELEASE_VERSION` | No | Derived from the source commit and current time; set a stable value before deployment if the same release must be resumed |
+| `CP_RELEASE_NUMBER` | No | Derived from the source commit and current time; `up` stores it in Azure for resumption |
 
 For authenticated Docker Hub imports, set both `CP_DOCKERHUB_USERNAME` and `CP_DOCKERHUB_TOKEN` in the operator shell, not in the file. Leave both unset for anonymous imports.
 
@@ -143,7 +143,7 @@ Run `./deploy.sh verify <run>` for the Tier A checks, including the end-to-end r
 
 The infrastructure guide lists further checks of the Tier A site (isolation, public exchange access, release signature and admission, telemetry, link loss and the incident drill); the order is in the [test session](../infra/README.md#test-session). Read-only commands locate the cause of a failure without changes: `./deploy.sh status`, `./deploy.sh site-diagnostics <run>`, `./deploy.sh site-flow-state <run>`, `./deploy.sh flow-diagnostics <minutes>`, `./deploy.sh tier-b-status <run>` and `./deploy.sh tier-b-site-diagnostics <run>`.
 
-Each command ends with `RESULT command=<command> status=<status> exit=<code>`. Exit code 4 means progress stalled; investigate with the read-only diagnostics before retrying. Exit code 75 means the operation is incomplete or interrupted, and the result includes a `resume` field. Resume with `./deploy.sh` and the printed arguments after checking the reported state. Deployment stages reconcile existing Azure state, and safe idempotent operations can be repeated; do not blindly repeat an operation that requests manual continuation. Set `CP_RELEASE_VERSION` before the first `up` and keep it unchanged when resuming: otherwise a later invocation derives a new release version and run ID.
+Each command ends with `RESULT command=<command> status=<status> exit=<code>`. Exit code 4 means progress stalled; investigate with the read-only diagnostics before retrying. Exit code 75 means the operation is incomplete or interrupted, and the result includes a `resume` field. Resume with the printed command after checking the reported state. Deployment stages reconcile existing Azure state, and safe idempotent operations can be repeated; do not blindly repeat an operation that requests manual continuation. `up` stores the release version, run ID and source commit on the resource group. A later `up` with the same commit resumes these values unless `CP_RELEASE_NUMBER` or `CP_RUN_ID` is set explicitly. An unfinished run from a different commit must be resumed using its original commit, removed with `down`, or explicitly overridden.
 
 ## 16.5 What the result shows
 
