@@ -166,7 +166,7 @@ Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform
 
 `./deploy.sh down --all --purge` additionally requests purge of supported soft-deleted resources. Review the list first: some resources, including Azure Local vaults, require manual review and are not purged automatically.
 
-No repository template declares a Recovery Services vault. A vault in the configured resource group is created outside the design, for example by an Azure service default or a backup policy. Review the `vault-remove` preview before using `./deploy.sh --yes vault-remove`. The command deletes supported backup data and exits 75 when retention prevents deletion; rerun the printed command after the retention period. Unsupported backup types and registered containers require the manual fallback below.
+No repository template declares a Recovery Services vault. A vault in the configured resource group is created outside the design, for example by an Azure service default or a backup policy. Review the `vault-remove` preview before using `./deploy.sh --yes vault-remove`. Azure CLI implements undelete and delete-backup-data operations for `AzureIaasVM`, which the command handles automatically. `AzureStorage` and `AzureWorkload` items are marked manual along with their registered containers, so the preview and removal preflight classify the item consistently. Other unsupported backup types and registered containers also require the manual fallback below. Retention blocks deletion with exit 75; rerun the printed command after the retention date.
 
 ### Manual fallback
 

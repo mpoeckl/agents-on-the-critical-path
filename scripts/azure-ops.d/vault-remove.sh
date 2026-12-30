@@ -185,7 +185,7 @@ main() {
            soft: (((.properties.resourceState // .resourceState // "") | ascii_downcase) == "softdeleted"
              or ((.properties.deleteState // .deleteState // "") | ascii_downcase) == "tobedeleted"
              or (.properties.isScheduledForDeferredDelete // .isScheduledForDeferredDelete // false)),
-           manual: (["azureiaasvm", "azurestorage", "azureworkload"] | index(($type | ascii_downcase)) == null)}],
+           manual: (($type | ascii_downcase) != "azureiaasvm")}],
         containers: [$containers[] |
           (.properties.backupManagementType // .backupManagementType // "") as $type |
           {name: .name, type: $type,

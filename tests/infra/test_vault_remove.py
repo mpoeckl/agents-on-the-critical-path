@@ -200,6 +200,21 @@ def test_preview_does_not_filter_management_types(azure: tuple[dict[str, str], P
     )
 
 
+@pytest.mark.parametrize("management", ["AzureStorage", "AzureWorkload"])
+def test_item_types_with_manual_container_are_also_marked_manual(
+    azure: tuple[dict[str, str], Path], management: str
+) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    entry = item("needs-manual-container")
+    entry["properties"]["backupManagementType"] = management
+    data["items"] = [entry]
+    state.write_text(json.dumps(data))
+    result = run(env)
+    assert result.returncode == 0
+    assert f'manual: {management} "needs-manual-container"' in result.stdout
+
+
 def test_unsupported_soft_item_stops_before_mutation(azure: tuple[dict[str, str], Path]) -> None:
     env, state = azure
     data = json.loads(state.read_text())

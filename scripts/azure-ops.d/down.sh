@@ -3,6 +3,8 @@
 # Removes deployed runs, optionally removes all stacks and purges soft-deleted resources.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+vault_temp=""
+trap 'if [ -n "${vault_temp:-}" ]; then rm -f -- "$vault_temp"; fi' EXIT
 
 run_step() {
   local step="$1"
@@ -12,7 +14,8 @@ run_step() {
 }
 
 main() {
-  local all=false purge=false vault_preview="" verify_status=0 manual_required=false status
+  local all=false purge=false vault_preview="" vault_output="" vault_status=0 \
+    verify_status=0 manual_required=false
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --all) [ "$all" = false ] || cp_fail "Duplicate --all option."; all=true ;;
@@ -52,13 +55,18 @@ main() {
   run_step cloud-zone-down
   run_step platform-down
   printf '\nStep: vault-remove\n'
-  if vault_preview="$(CP_VAULT_SKIP_VERIFY=true bash "$(dirname "${BASH_SOURCE[0]}")/vault-remove.sh")"; then
-    printf '%s\n' "$vault_preview"
+  vault_temp="$(mktemp)" || return 1
+  vault_output="$vault_temp"
+  if CP_VAULT_SKIP_VERIFY=true bash "$(dirname "${BASH_SOURCE[0]}")/vault-remove.sh" 2>&1 |
+    tee "$vault_output"; then
+    vault_status=0
   else
-    status=$?
-    printf '%s\n' "$vault_preview"
-    return "$status"
+    vault_status=$?
   fi
+  vault_preview="$(<"$vault_output")"
+  rm -f -- "$vault_output"
+  vault_temp=""
+  (( vault_status == 0 )) || return "$vault_status"
   grep -q '^  manual:' <<<"$vault_preview" && manual_required=true
   run_step status
   run_step sweep --all

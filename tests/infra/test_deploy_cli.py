@@ -127,6 +127,11 @@ if [ "$step" = "vault-remove" ] && [ "${CP_VAULT_PRESENT:-false}" = true ]; then
     printf 'Next: ./deploy.sh --yes vault-remove\\n'
   fi
 fi
+if [ "$step" = "vault-remove" ] && [ -n "${CP_VAULT_FAKE_STATUS:-}" ]; then
+  printf 'Backup retention blocks deletion until 2027-02-20.\\n'
+  printf 'Resume with ./deploy.sh --yes vault-remove\\n'
+  exit "$CP_VAULT_FAKE_STATUS"
+fi
 if [ "$step" = "${CP_STEP_FAILURE:-}" ]; then
   status="${CP_STEP_STATUS:-1}"
   if [ "$status" != 75 ] || [ "$(grep -c "^$step" "$CP_STEP_CALLS")" -eq 1 ]; then
@@ -1066,6 +1071,19 @@ def test_down_all_preview_reports_next_vault_action(
     result = run_deploy(["--config", str(deployment_config(tmp_path)), "down", "--all"], cli_env)
     assert result.returncode == 1
     assert result.stdout.rfind(expected) > result.stdout.rfind("Step: verify-empty")
+
+
+def test_down_all_streams_vault_exit_75_and_resume_line(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    install_step_fake(tmp_path, cli_env)
+    cli_env["CP_VAULT_FAKE_STATUS"] = "75"
+    result = run_deploy(
+        ["--yes", "--config", str(deployment_config(tmp_path)), "down", "--all"], cli_env
+    )
+    assert result.returncode == 75
+    assert "Backup retention blocks deletion until 2027-02-20." in result.stdout
+    assert "Resume with ./deploy.sh --yes vault-remove" in result.stdout
 
 
 @pytest.mark.parametrize(
