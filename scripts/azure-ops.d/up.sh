@@ -29,7 +29,7 @@ run_step() {
 }
 
 main() {
-  local tier_b=false run version
+  local tier_b=false run version status
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --tier-b) [ "$tier_b" = false ] || cp_fail "Duplicate --tier-b option."; tier_b=true ;;
@@ -87,7 +87,11 @@ main() {
     fi
     run_step tier-b-site-up "$run" "$version"
   fi
-  cp_up_state_write completed
+  cp_up_state_write completed || {
+    status=$?
+    echo "Deployment finished, but its state could not be marked completed. A new commit will be refused until ./deploy.sh down or an explicit CP_RELEASE_NUMBER or CP_RUN_ID is used." >&2
+    return "$status"
+  }
 }
 
 main "$@"

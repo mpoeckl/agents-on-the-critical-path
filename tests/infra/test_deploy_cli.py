@@ -30,6 +30,9 @@ elif [ "$1 $2" = "resource list" ]; then
 elif [ "$1 $2" = "group show" ]; then
   if [ -f "$HOME/up-state.json" ]; then cat "$HOME/up-state.json"; else echo '{"tags":{}}'; fi
 elif [ "$1 $2" = "tag update" ]; then
+  if [ "${CP_FAIL_COMPLETED:-false}" = true ] && [[ " $* " == *" cpUpStatus=completed "* ]]; then
+    exit 1
+  fi
   if [[ " $* " == *" --operation Delete "* ]]; then
     echo '{"tags":{}}' >"$HOME/up-state.json"
   else
@@ -818,6 +821,36 @@ def test_up_override_and_unfinished_commit_guard(tmp_path: Path, cli_env: dict[s
     assert json.loads((tmp_path / "up-state.json").read_text())["tags"] == {}
 
 
+def test_up_reports_completion_state_write_failure(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    install_step_fake(tmp_path, cli_env)
+    cli_env["CP_FAIL_COMPLETED"] = "true"
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "up"], cli_env)
+    assert result.returncode == 1
+    assert "Deployment finished, but its state could not be marked completed" in result.stderr
+    assert "./deploy.sh down" in result.stderr
+    assert (
+        json.loads((tmp_path / "up-state.json").read_text())["tags"]["cpUpStatus"] == "incomplete"
+    )
+
+
+def test_up_explicit_run_id_alone_replaces_stored_run(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    install_step_fake(tmp_path, cli_env)
+    config = deployment_config(tmp_path)
+    config.write_text(config.read_text().replace("CP_RELEASE_NUMBER=release-1\n", ""))
+    cli_env["CP_STEP_FAILURE"] = "check"
+    assert run_deploy(["--config", str(config), "up"], cli_env).returncode == 1
+    original = json.loads((tmp_path / "up-state.json").read_text())["tags"]
+    cli_env.pop("CP_STEP_FAILURE")
+    cli_env["CP_RUN_ID"] = "rabcdef"
+    result = run_deploy(["--config", str(config), "up"], cli_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = json.loads((tmp_path / "up-state.json").read_text())["tags"]
+    assert original["cpUpRunId"] != "rabcdef"
+    assert state["cpUpRunId"] == "rabcdef"
+
+
 def test_up_stops_at_first_failed_step(tmp_path: Path, cli_env: dict[str, str]) -> None:
     calls = install_step_fake(tmp_path, cli_env)
     cli_env["CP_STEP_FAILURE"] = "mirror-images"
@@ -973,6 +1006,31 @@ def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, s
         "site-down",
         "tier-b-down",
     ]
+
+
+def test_down_failed_site_removal_preserves_state(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    install_step_fake(tmp_path, cli_env)
+    state = {"tags": {"cpUpRunId": "r123456"}}
+    (tmp_path / "up-state.json").write_text(json.dumps(state), encoding="utf-8")
+    cli_env.update(
+        {
+            "CP_STEP_FAILURE": "site-down",
+            "AZ_STACKS_JSON": '[{"name":"cp-site-r123456","tags":{"run":"r123456"}}]',
+        }
+    )
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "down"], cli_env)
+    assert result.returncode == 1
+    assert json.loads((tmp_path / "up-state.json").read_text()) == state
+
+
+def test_down_all_clears_state(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    install_step_fake(tmp_path, cli_env)
+    (tmp_path / "up-state.json").write_text(
+        json.dumps({"tags": {"cpUpRunId": "r123456"}}), encoding="utf-8"
+    )
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "down", "--all"], cli_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads((tmp_path / "up-state.json").read_text())["tags"] == {}
 
 
 @pytest.mark.parametrize(
