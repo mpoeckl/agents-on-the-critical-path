@@ -166,7 +166,7 @@ Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform
 
 `./deploy.sh down --all --purge` additionally requests purge of supported soft-deleted resources. Review the list first: some resources, including Azure Local vaults, require manual review and are not purged automatically.
 
-Azure Local provisioning started by the Tier B LocalBox deployment can leave a `Microsoft.RecoveryServices/vaults` resource named `RSVault-<suffix>` in the resource group. No repository template declares a Recovery Services vault. It may be created outside the design by a service default or subscription policy. `vault-remove` is the supported automated cleanup; review its preview before using `./deploy.sh --yes vault-remove`. The command deletes backup data and exits 75 when retention prevents deletion; rerun the printed command after the retention period. The manual steps below are a fallback if the command cannot complete cleanup. After all deployment stacks are removed, find the vault and its protected items:
+Azure Local provisioning started by the Tier B LocalBox deployment can leave a `Microsoft.RecoveryServices/vaults` resource named `RSVault-<suffix>` in the resource group. No repository template declares a Recovery Services vault. It may be created outside the design by a service default or subscription policy. Review the `vault-remove` preview before using `./deploy.sh --yes vault-remove`. The command deletes backup data and exits 75 when retention prevents deletion; rerun the printed command after the retention period. Azure CLI cannot restore soft-deleted items for every backup management type, and registered servers or storage accounts can also prevent vault deletion. For those cases, use the [Azure Backup vault deletion guidance](https://learn.microsoft.com/azure/backup/backup-azure-delete-vault) as a manual fallback. After all deployment stacks are removed, find the vault and its protected items:
 
 ```bash
 RG='<resource-group>'
@@ -174,11 +174,8 @@ az resource list --resource-group "$RG" \
   --resource-type Microsoft.RecoveryServices/vaults \
   --query '[].name' --output tsv
 VAULT='<vault-name>'
-for type in AzureIaasVM MAB AzureStorage AzureWorkload; do
-  az backup item list --resource-group "$RG" --vault-name "$VAULT" \
-    --backup-management-type "$type" \
-    --query '[].{item:name,resourceId:id}' --output table
-done
+az backup item list --resource-group "$RG" --vault-name "$VAULT" \
+  --query '[].{item:name,resourceId:id}' --output table
 ```
 
 For each protected item, first confirm that its backup data can be deleted. Then stop protection and request backup-data deletion using its resource ID from the listing:

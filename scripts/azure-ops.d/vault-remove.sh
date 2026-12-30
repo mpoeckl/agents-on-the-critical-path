@@ -22,20 +22,17 @@ vault_inventory() {
 }
 
 item_inventory() {
-  local vault="$1" type result status combined='[]'
-  for type in AzureIaasVM MAB AzureStorage AzureWorkload; do
-    result="$(az backup item list --resource-group "$AZURE_RESOURCE_GROUP" \
-      --subscription "$AZURE_SUBSCRIPTION_ID" --vault-name "$vault" \
-      --backup-management-type "$type" -o json --only-show-errors 2>/dev/null)" || {
-      status=$?; echo "Could not list backup items." >&2; return "$status";
-    }
-    jq -e 'type == "array" and all(.[]; type == "object" and
-      (.id | type == "string") and (.name | type == "string"))' <<<"$result" >/dev/null || {
-      echo "Invalid backup item inventory." >&2; return 1;
-    }
-    combined="$(jq -cn --argjson a "$combined" --argjson b "$result" '$a + $b')" || return 1
-  done
-  ITEMS="$combined"
+  local vault="$1" result status
+  result="$(az backup item list --resource-group "$AZURE_RESOURCE_GROUP" \
+    --subscription "$AZURE_SUBSCRIPTION_ID" --vault-name "$vault" \
+    -o json --only-show-errors 2>/dev/null)" || {
+    status=$?; echo "Could not list backup items." >&2; return "$status";
+  }
+  jq -e 'type == "array" and all(.[]; type == "object" and
+    (.id | type == "string") and (.name | type == "string"))' <<<"$result" >/dev/null || {
+    echo "Invalid backup item inventory." >&2; return 1;
+  }
+  ITEMS="$result"
 }
 
 check_item() {
@@ -136,7 +133,7 @@ main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh vault-remove"
   cp_init
   cp_deadline 60
-  local vault id item name state props row expected soft status
+  local vault id item name state props row expected soft status management
   vault_inventory || return $?
   while IFS= read -r row; do
     vault="$(jq -r '.name // ""' <<<"$row")"
@@ -151,6 +148,14 @@ main() {
       check_item "$id" "$vault" || { echo "Invalid backup item scope." >&2; return 1; }
       if soft_item "$item"; then soft="soft-deleted"; else soft=protected; fi
       printf '  %s: %s\n' "$soft" "$name"
+      if [ "$soft" = soft-deleted ] && [ "${CP_ASSUME_YES:-false}" = true ]; then
+        management="$(jq -r '.properties.backupManagementType // "" | ascii_downcase' <<<"$item")"
+        case "$management" in
+          mab|dpm|azurebackupserver|azuresql)
+            echo "Azure CLI cannot restore this backup management type; use the manual fallback." >&2
+            return 1 ;;
+        esac
+      fi
     done < <(jq -c '.[]' <<<"$ITEMS")
     [ "${CP_ASSUME_YES:-false}" = true ] || continue
     props="$(az backup vault backup-properties show --resource-group "$AZURE_RESOURCE_GROUP" \

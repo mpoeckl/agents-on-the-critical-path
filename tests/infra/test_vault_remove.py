@@ -34,8 +34,7 @@ with open(os.environ["CALLS"], "a") as log:
 if args[:2] == ["resource", "list"]:
     print(json.dumps(state["vaults"]))
 elif args[:3] == ["backup", "item", "list"]:
-    kind = args[args.index("--backup-management-type") + 1]
-    print(json.dumps([i for i in state["items"] if i["kind"] == kind]))
+    print(json.dumps(state["items"]))
 elif args[:4] == ["backup", "vault", "backup-properties", "show"]:
     print(json.dumps([{}, {"properties": {"softDeleteFeatureState": state["soft_state"]}}]))
 elif args[:4] == ["backup", "vault", "backup-properties", "set"]:
@@ -178,6 +177,33 @@ def test_preview_escapes_item_names(azure: tuple[dict[str, str], Path]) -> None:
     result = run(env)
     assert result.returncode == 0
     assert r"sql/database\nnext" in result.stdout
+
+
+def test_preview_does_not_filter_management_types(azure: tuple[dict[str, str], Path]) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    entry = item("other")
+    entry["kind"] = "DPM"
+    data["items"] = [entry]
+    state.write_text(json.dumps(data))
+    result = run(env)
+    assert result.returncode == 0
+    assert 'protected: "other"' in result.stdout
+    assert not any("--backup-management-type" in c for c in calls(env))
+
+
+def test_unsupported_soft_item_stops_before_mutation(azure: tuple[dict[str, str], Path]) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    entry = item("deleted", True)
+    entry["properties"]["backupManagementType"] = "MAB"
+    data["items"] = [entry]
+    state.write_text(json.dumps(data))
+    env["CP_ASSUME_YES"] = "true"
+    result = run(env)
+    assert result.returncode == 1
+    assert "manual fallback" in result.stdout
+    assert not any(c[:3] == ["backup", "protection", "undelete"] for c in calls(env))
 
 
 def test_retention_uses_original_resume_command(azure: tuple[dict[str, str], Path]) -> None:
