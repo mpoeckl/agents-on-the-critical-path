@@ -3,8 +3,8 @@
 `./deploy.sh build-release` starts the private build machine when it is deallocated,
 installs the tools from `tools.sh`, and runs `build-release.sh` through Azure
 Run Command. The machine is deallocated on exit only when the command started
-it. The operation workflow serialises Azure operations, so only one release
-build runs at a time.
+it. A host-local `flock` lease serialises operations using the build machine, so
+only one release build runs at a time.
 
 The command builds every entry in `images.txt` once from the requested commit,
 scans it with Trivy, writes an SPDX JSON software bill of materials, and signs
@@ -36,8 +36,8 @@ release key lets the test exercise admission and the workload Flux identity
 after release signature verification has succeeded. Their tags and digests are
 included in the release summary and compact receipt.
 
-The version combines the first seven characters of the Git commit with the
-workflow run number. The tool summary includes the
+The default version combines the first seven characters of the Git commit with
+the UTC date and time in `YYYYMMDDHHMM` form. The tool summary includes the
 Ubuntu package versions of Docker, Git and jq and the pinned versions of Azure
 CLI, cosign, Flux, ORAS, Kustomize and Trivy. Tool downloads are checked against
 their SHA-256 values before installation. `infra/bom.yaml` records the release

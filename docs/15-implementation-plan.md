@@ -245,7 +245,7 @@ The reference implementation does not test the following. Each entry is a gap in
 
 HSM integration and ExpressRoute remain Tier C, as recorded in the assumptions register.
 
-## 15.9 Decisions and open items
+## 15.8 Decisions and open items
 
 | Topic | Proposal or decision |
 | --- | --- |

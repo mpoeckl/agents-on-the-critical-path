@@ -19,8 +19,7 @@
 # Contributor and Role Based Access Control Administrator on the group, with a
 # condition preventing assignment or removal of Owner, User Access Administrator
 # and Role Based Access Control Administrator, and Reader on the subscription.
-# It sets five repository variables and, if both webhook options are supplied,
-# the optional webhook secrets. --skip-github prints the variables.
+# It sets five repository variables. --skip-github prints the variables.
 # --no-federation only registers providers and prepares the tagged resource group.
 # It creates no deployment identity, federated credential or repository setting.
 # A second setup run changes nothing when the existing setup is correct.
@@ -54,8 +53,6 @@ RESOURCE_GROUP="rg-critical-path-test"
 IDENTITY="id-critical-path-github"
 IDENTITY_EXPLICIT=0
 REPO=""
-WEBHOOK_URL=""
-WEBHOOK_SECRET=""
 MODE=setup
 YES=0
 FORCE=0
@@ -71,12 +68,12 @@ KUBERNETES_RUNTIME_APP_ID="087fca6e-4606-4d41-b3f6-5ebdf75b8b4c"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-  echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--identity-name <name>] [--github-federation --repo <owner/repo> [--confirm-subjects] [--skip-github] [--subscription-purge-role]] [--no-federation] [--webhook-url <url> --webhook-secret <secret>] [--check | --remove [--yes] [--force]]"
+  echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--identity-name <name>] [--github-federation --repo <owner/repo> [--confirm-subjects] [--skip-github] [--subscription-purge-role]] [--no-federation] [--check | --remove [--yes] [--force]]"
   echo "Default: set up the subscription. --check: inspect without changes. --remove: preview removal; add --yes to remove."
 }
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --subscription|--location|--resource-group|--identity-name|--repo|--webhook-url|--webhook-secret)
+    --subscription|--location|--resource-group|--identity-name|--repo)
       if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]]; then usage >&2; exit 1; fi
       case "$1" in
         --subscription) SUBSCRIPTION="$2" ;;
@@ -84,8 +81,6 @@ while [ "$#" -gt 0 ]; do
         --resource-group) RESOURCE_GROUP="$2" ;;
         --identity-name) IDENTITY="$2"; IDENTITY_EXPLICIT=1 ;;
         --repo) REPO="$2" ;;
-        --webhook-url) WEBHOOK_URL="$2" ;;
-        --webhook-secret) WEBHOOK_SECRET="$2" ;;
       esac
       shift 2 ;;
     --check|--remove)
@@ -118,16 +113,12 @@ if [ "$FEDERATION_REQUESTED" -eq 1 ]; then
   [ "$MODE" != remove ] || { echo "--github-federation cannot be used with --remove." >&2; exit 1; }
   [ -n "$REPO" ] || { echo "--repo is required with --github-federation." >&2; exit 1; }
   [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Invalid repository." >&2; exit 1; }
-elif [ "$CONFIRM_SUBJECTS" -eq 1 ] || [ "$SKIP_GITHUB" -eq 1 ] || [ -n "$WEBHOOK_URL$WEBHOOK_SECRET" ]; then
+elif [ "$CONFIRM_SUBJECTS" -eq 1 ] || [ "$SKIP_GITHUB" -eq 1 ]; then
   echo "GitHub options require --github-federation." >&2; exit 1
 fi
 [ "$CONFIRM_SUBJECTS" -eq 0 ] || [ "$MODE" = setup ] || { echo "--confirm-subjects requires setup." >&2; exit 1; }
 if [ "$MODE" != remove ] && { [ "$YES" -eq 1 ] || [ "$FORCE" -eq 1 ]; }; then
   echo "--yes and --force require --remove." >&2; exit 1
-fi
-if { [ -n "$WEBHOOK_URL" ] && [ -z "$WEBHOOK_SECRET" ]; } ||
-   { [ -z "$WEBHOOK_URL" ] && [ -n "$WEBHOOK_SECRET" ]; }; then
-  echo "Both webhook options are required together." >&2; exit 1
 fi
 if [ "$MODE" = check ]; then
   set -E
@@ -782,7 +773,7 @@ inspect() {
 
 setup() {
   local provider state local_id runtime_id principal client roles role scope condition existing attempt name subject cred
-  local group_exists group identities credentials variables variable value secrets
+  local group_exists group identities credentials variables variable value
   local -a args
   preflight
   if [ "$NO_FEDERATION" -eq 0 ]; then
@@ -905,17 +896,6 @@ setup() {
         gh variable set "$variable" --repo "$REPO" --body "$value"
       fi
     done
-    if [ -n "$WEBHOOK_URL" ]; then
-      secrets=$(gh secret list --repo "$REPO" --json name)
-      jq -e 'type == "array"' <<<"$secrets" >/dev/null
-      if ! jq -e 'any(.[]; .name == "SUPERVISOR_WEBHOOK_URL")' <<<"$secrets" >/dev/null; then
-        printf '%s' "$WEBHOOK_URL" | gh secret set SUPERVISOR_WEBHOOK_URL --repo "$REPO"
-      fi
-      if ! jq -e 'any(.[]; .name == "SUPERVISOR_WEBHOOK_SECRET")' <<<"$secrets" >/dev/null; then
-        printf '%s' "$WEBHOOK_SECRET" | gh secret set SUPERVISOR_WEBHOOK_SECRET --repo "$REPO"
-      fi
-      echo "Existing webhook secrets are retained; rotate them separately in GitHub."
-    fi
   elif [ "$SKIP_GITHUB" -eq 1 ]; then
     echo "GitHub setup skipped; set these repository variables manually:"
     printf 'AZURE_CLIENT_ID=%s\nAZURE_TENANT_ID=%s\nAZURE_SUBSCRIPTION_ID=%s\nAZURE_RESOURCE_GROUP=%s\nAZURE_LOCATION=%s\n' "$client" "$TENANT" "$SUBSCRIPTION" "$RESOURCE_GROUP" "$LOCATION"

@@ -219,9 +219,9 @@ previous run stopped.
 
 The VM retains the `cpadmin` login, mixed authentication, TCP port 1433, the
 inbound firewall rule limited to the logical network and pod range, and the
-new server certificate with its private key. The temporary PFX, its password
-and the Kubernetes certificate resources are removed from the runner and
-cluster.
+new server certificate with its private key. The temporary PFX and password
+files are removed from the operator's command environment; the Kubernetes
+certificate resources are removed from the cluster.
 
 The Tier B end-to-end ingress check uses Azure Arc Run Command on the SQL
 Server VM to verify TLS reachability from the operator network. It also checks
@@ -240,8 +240,8 @@ cannot be read. Node names pass through `safe_name`.
 `announcing-node-hosts-endpoint=yes|no|unknown` states whether the announcing
 node hosts a ready endpoint; missing node evidence gives `unknown`.
 
-The Tier B gateway uses workload identity because the test pipeline cannot
-register an application; the adapter enables the OIDC issuer and workload
+The Tier B gateway uses workload identity because the reference environment does
+not register an application; the adapter enables the OIDC issuer and workload
 identity when the cluster is created. This AKS enabled by Azure Arc feature is
 in preview, so this test does not exercise the default certificate credential.
 At the maximum run time, the command exits 75 and prints the resume command in

@@ -183,15 +183,15 @@ The test environment of the reference implementation lives in one resource group
 | The same person can read the service principals of the directory | The setup stores the object IDs of the Azure Local resource provider and of the Kubernetes runtime application as tags of the resource group, because the deployment identity cannot read the directory |
 | Quota in the region of the test environment (`swedencentral` by default): 20 vCPUs of the Dsv6 family for the build machine and two site nodes (the second for a rebuild beside a running site), 32 vCPUs of the Esv6 family for the Tier B host, 52 regional vCPUs in total, and 10 capacity units of `gpt-5.4-mini` with the `DataZoneStandard` deployment type | The sizes and the model come from the test parameter files; the setup reports the free quota for each and what to request |
 | No subscription automation that disables shared key access or public network access of storage accounts | The cloud witness of the nested Azure Local instance needs the storage account key and its public blob endpoint |
-| Optional repository-federation credentials | Federation can grant a deployment identity access through workload identity; it is separate from the Azure resource setup |
+| Optional federation credentials | Federation can grant a deployment identity access through workload identity; it is separate from the Azure resource setup |
 
 ### Running the setup
 
 The setup runs in Azure Cloud Shell (Bash), or in a Linux or WSL shell with the Azure CLI, `jq`, `curl` and Bash 4 or later, from the root of a clone of the repository:
 
 ```bash
-az login --tenant <tenant ID>    # not needed in Cloud Shell
-az account set --subscription <subscription ID>
+az login --tenant <tenant-id>    # not needed in Cloud Shell
+az account set --subscription <subscription-id>
 cp deploy.env.example deploy.env
 # Edit deploy.env for the target subscription, location and resource group.
 ./deploy.sh prepare
@@ -208,7 +208,7 @@ The setup never requests quota. When the table shows a gap, request the named qu
 
 ### Moving the test environment to another subscription
 
-The repository variables point at one subscription at a time. To move the environment:
+The `deploy.env` settings point at one subscription at a time. To move the environment:
 
 1. Remove every deployment from the current subscription: `./deploy.sh site-down <run>` for each site run, `./deploy.sh tier-b-down <run>` for a Tier B run, then `./deploy.sh cloud-zone-down` and `./deploy.sh platform-down`. Deleted Key Vaults, Azure AI services accounts and API Management services remain soft-deleted until their retention period ends; `./deploy.sh soft-deleted` lists them and deleted Log Analytics workspaces, and the owner can purge the supported resources with the listed commands.
 2. Optionally retire the setup of the current subscription with `./deploy.sh retire`, which needs no `--force` when the resource group holds no other resources. The platform stack removes the Failure Anomalies rule of Application Insights, and `./deploy.sh platform-down` deletes the `Application Insights Smart Detection` action group that Azure creates for a new component, unless another alert rule in the subscription refers to it or its references cannot be verified.

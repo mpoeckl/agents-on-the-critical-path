@@ -21,12 +21,10 @@ The [getting started guide](../docs/16-getting-started.md) gives the order in wh
 The workstation composites are `./deploy.sh up [--tier-b]`,
 `./deploy.sh verify <run> [--tier-b]` and `./deploy.sh down [--all [--purge]]`.
 
-The workflow signs in to Azure with a GitHub OIDC token as federated credential.
-That assertion is valid for five minutes and the first access tokens for about an
-hour, so commands renew the sign-in between the polls of their waits and before
-each deployment: the shared library requests a new OIDC token and signs in again,
-passing the token only through a file in a private directory. Outside GitHub
-Actions the renewal does nothing.
+Commands use the Azure CLI account signed in by the operator's shell. Optional
+GitHub federation supports unattended automation: when its identity variables
+are present, commands refresh the short-lived federated sign-in between waits
+and before deployments, passing the token only through a private file.
 
 Commands run scripts on the Linux machines of the test environment, such as the
 node of a cloud site or the build machine, through Run Command. Run Command runs
@@ -137,12 +135,12 @@ local deployment lock. This lock does not coordinate operators on different mach
 | `./deploy.sh cloud-smoke` | Runs the cloud-zone model endpoint smoke job. | Yes | 10 |
 | `./deploy.sh cloud-zone-down` | Removes the cloud zone stack after dependent site runs are removed. | Yes | 60 |
 | `./deploy.sh cloud-zone-up [<release version> \| --remove-apps]` | Creates or updates the cloud zone stack. `--remove-apps` removes existing worker apps during an unversioned update. | Yes | 75 |
-| `./deploy.sh exchange-public-check` | Checks that Service Bus refuses public endpoint requests with and without a pipeline token. | No | 5 |
+| `./deploy.sh exchange-public-check` | Checks that Service Bus refuses public endpoint requests with and without an Azure CLI token. | No | 5 |
 | `./deploy.sh extension-versions <extension> [<extension> ...] \| --site <run>` | Lists published Azure CLI extension versions and package digests for the bill of materials; a name with dots, such as `microsoft.flux`, is a cluster extension type, listed with its versions on the stable release train in the region; `--site <run>` lists the extensions installed on the site's connected cluster with their pinned and installed versions. | No | |
-| `./deploy.sh file-digests <https URL> [<https URL> ...]` | Downloads release files on the runner and prints their size and SHA-256 digest. | No | |
+| `./deploy.sh file-digests <https URL> [<https URL> ...]` | Downloads release files on the operator machine and prints their size and SHA-256 digest. | No | |
 | `./deploy.sh flow-diagnostics <minutes>` | Locates where a message flow stopped, without content: the message counts and last access of each exchange queue and the allowlisted spans and log events of the units in the platform workspace for the last 5 to 1440 minutes. | No | 15 |
 | `./deploy.sh github-federation --repo <owner/repo> [--identity-name <name>] [--check \| --confirm-subjects] [--skip-github]` | Creates or checks the optional GitHub workload identity federation after displaying the expected repository subjects. | Yes | |
-| `./deploy.sh image-digests <image reference> [<image reference> ...]` | Prints image index and platform image digests on the runner. | No | |
+| `./deploy.sh image-digests <image reference> [<image reference> ...]` | Prints image index and platform image digests on the operator machine. | No | |
 | `./deploy.sh incident-drill <run>` | Closes open test cases first, then records a synthetic near miss, contains the agent step, preserves the case, gates reinstatement and cleans up the test run. | Yes | 100 |
 | `./deploy.sh link-loss-check <run>` | Closes open test cases first, then verifies that local work continues during exchange link loss and delivery resumes without duplicates after restoration. | Yes | 110 |
 | `./deploy.sh mirror-images` | Imports pinned site images and charts into the private platform registry. | Yes | 90 |
@@ -171,7 +169,7 @@ local deployment lock. This lock does not coordinate operators on different mach
 | `./deploy.sh telemetry-canary-check <run>` | Sends filtered and raw telemetry canaries through the site and cloud collectors, then scans the candidate monitoring tables that the workspace has and checks metrics. | Yes | 60 |
 | `./deploy.sh tier-a-e2e <run>` | Closes open test cases first, then runs the hello-world partner message through approval, commit, read-back and ledger verification on the Tier A site. | Yes | 110 |
 | `./deploy.sh tier-b-audit-diagnostics <run> [probe]` | Reports Azure Local Kubernetes audit settings, offered categories, extension health, collector pod log summaries, audit record counts, workspace cap state and `_LogOperation` diagnostics without content; `probe` creates and deletes one ConfigMap in `tier-a-tests`. | Yes | 20 |
-| `./deploy.sh tier-b-down <run>` | Removes LocalBox resources in dependency order, preserving the custom location, resource bridge, cluster and host stack while projected resources remain. Storage containers and logical networks have a 900-second default wait within the command deadline. At a blocking deadline the workflow requests continuation subject to its guards. Orphans use the resource-specific delete and then an ordinary ARM delete, with lock reporting before each attempt. A refused orphan delete requires the portal or a support request. Rerun the command if resources remain. Removes role assignments and disables the password secret after resource cleanup; their failures still fail the command. | Yes | 60 |
+| `./deploy.sh tier-b-down <run>` | Removes LocalBox resources in dependency order, preserving the custom location, resource bridge, cluster and host stack while projected resources remain. Storage containers and logical networks have a 900-second default wait within the command deadline. At a blocking deadline it exits 75 and prints a resume command. Orphans use the resource-specific delete and then an ordinary ARM delete, with lock reporting before each attempt. A refused orphan delete requires the portal or a support request. Rerun the command if resources remain. Removes role assignments and disables the password secret after resource cleanup; their failures still fail the command. | Yes | 60 |
 | `./deploy.sh tier-b-e2e <run>` | Checks the local ingress load balancer addresses and TLS response from the operator network using the SQL Server VM, and verifies that the pod network is refused by the source ranges. Closes open test cases first, then runs the hello-world partner message through approval, commit, read-back and ledger verification on the Tier B site. | Yes | 110 |
 | `./deploy.sh tier-b-k8s-upgrade <run> [<version>]` | Upgrades the Tier B cluster control plane and node pools to an offered Kubernetes version and reports their state, Arc connection and Flux compliance. | Yes | 110 |
 | `./deploy.sh tier-b-policy-check <run>` | Checks the stable Azure Policy extension and Gatekeeper admission with a temporary namespace-limited assignment; removes the assignment and retains a successful extension. Uses the digest-pinned `tier-a-tests` release image and checks its admission by server-side dry run before assignment, reporting `probe admitted without constraint` as Yes, No or Not run. The assignment allows the other release images and excludes the probe. Do not run while a Tier A test job runs in `tier-a-tests`. Reads the built-in definition first and creates and removes the assignment through Azure Resource Manager, as the site template does. Starts the build machine to read the release if needed and deallocates it afterwards. | Yes | 60 |
@@ -207,11 +205,11 @@ message content.
 
 | Script | Purpose |
 | --- | --- |
-| `bootstrap-test-subscription.sh` | Internal subscription preparation used by `./deploy.sh prepare` and `./deploy.sh github-federation`. Federation is opt-in. Use `./deploy.sh github-federation --repo <owner/repo>` to display and confirm the two main-branch subjects before any setup changes. For non-interactive use, review the subjects and pass `--confirm-subjects`. Use `./deploy.sh github-federation --repo <owner/repo> --check` to inspect the identity and all its credentials; unexpected or unreadable credentials are reported as gaps. `--skip-github` prints repository variables for manual entry. The identity has resource-group-scoped rights and subscription Reader access for quota checks. |
-| `ci.sh` | Checks of continuous integration without Azure access, run by the CI workflow for pull requests |
+| `bootstrap-test-subscription.sh` | Subscription preparation used by `./deploy.sh prepare` and `./deploy.sh github-federation`. Federation is opt-in. Use `./deploy.sh github-federation --repo <owner/repo>` to display and confirm the two expected subjects before setup changes. For non-interactive use, review the subjects and pass `--confirm-subjects`. Use `./deploy.sh github-federation --repo <owner/repo> --check` to inspect the identity and all its credentials; unexpected or unreadable credentials are reported as gaps. `--skip-github` prints repository variables for manual entry. The identity has resource-group-scoped rights and subscription Reader access for quota checks. |
+| `ci.sh` | Runs local checks without Azure access |
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |
 | `evaluate-agents.sh` | Runs the on-demand `hello-v1` agent evaluation with the pinned model, reports the gate and measures, then removes the inner loop |
-| `scripts/models.sh <command> [args]` | Runs model digest pinning, candidate trials, client profile tests or agent evaluation on the runner |
+| `bash scripts/models.sh <command> [args]` | Runs model digest pinning, candidate trials, client profile tests or agent evaluation on the operator machine |
 | `pull_models.py` | Pulls models registered for `local-inner-loop` from the local Ollama API and verifies their SHA-256 digests |
 
 The test identity is limited to the test resource group, with Reader on the
@@ -237,7 +235,7 @@ only when their API digests match the register. `all-minilm:22m` and
 `qwen2.5:7b-instruct` are pinned by model digest; `bash scripts/models.sh model-trial`
 compares candidate models before one enters the register. Run
 `bash scripts/models.sh model-profile-tests` to execute the marked client profile
-tests on the runner and clean up the model container and volume.
+tests on the operator machine and clean up the model container and volume.
 Run `bash scripts/evaluate-agents.sh` to evaluate
 `hello-v1` with `hello-explorer@5` and the pinned model. `bash scripts/models.sh evaluate-agents`
 runs the same script. It makes no Azure changes. The report is evidence, not a

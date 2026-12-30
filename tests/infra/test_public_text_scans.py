@@ -59,6 +59,16 @@ PYTHON_USER_CALLS = {
     "add_argument",
     "ArgumentParser",
 }
+SCRIPT_TEXT_ALLOWLIST = {
+    "scripts/dev-setup.sh": (
+        "removed together with copilot-setup-steps.yml in the release preparation"
+    )
+}
+PUBLIC_AUTOMATION_WORDING = re.compile(
+    r"\bGitHub Actions\b|\brepository variables?\b|\boperation workflow\b"
+    r"|\boperations issue\b|\bon the runner\b",
+    re.IGNORECASE,
+)
 ALLOWED_MARKDOWN_GUIDS = {
     (
         "docs/10-api-reference.md",
@@ -182,6 +192,9 @@ def user_facing_script_texts() -> Iterator[tuple[str, int, str]]:
     script_paths.append(ROOT / "deploy.sh")
 
     for path in script_paths:
+        relative_path = str(path.relative_to(ROOT))
+        if relative_path in SCRIPT_TEXT_ALLOWLIST:
+            continue
         source = path.read_text(encoding="utf-8")
         if path.suffix == ".py":
             items = _python_user_text(path, source)
@@ -233,6 +246,30 @@ def script_findings(pattern: re.Pattern[str]) -> list[str]:
     ]
 
 
+def _optional_federation_context(relative_path: str, line: str, section: str) -> bool:
+    if relative_path == "docs/16-getting-started.md":
+        return section == "Optional GitHub federation"
+    return relative_path == "scripts/README.md" and "./deploy.sh github-federation" in line
+
+
+def public_automation_wording_findings() -> list[str]:
+    findings: list[str] = []
+    for path in public_markdown_files():
+        relative_path = str(path.relative_to(ROOT))
+        section = ""
+        for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            heading = re.match(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
+            if heading:
+                section = heading.group(1).lstrip("0123456789. ").strip()
+            if _optional_federation_context(relative_path, line, section):
+                continue
+            findings.extend(
+                f"{relative_path}:{line_number}: {match.group()}"
+                for match in PUBLIC_AUTOMATION_WORDING.finditer(line)
+            )
+    return findings
+
+
 def test_public_markdown_has_no_legacy_azure_prefix() -> None:
     findings = markdown_findings(LEGACY_AZURE_PREFIX) + script_findings(LEGACY_AZURE_PREFIX)
     assert not findings, "\n".join(findings)
@@ -246,6 +283,44 @@ def test_public_markdown_has_no_supervisor_or_copilot_mentions() -> None:
         + script_findings(COPILOT)
     )
     assert not findings, "\n".join(findings)
+
+
+def test_public_markdown_avoids_internal_automation_wording() -> None:
+    findings = public_automation_wording_findings()
+    assert not findings, "\n".join(findings)
+
+
+def test_automation_wording_is_only_allowlisted_for_federation() -> None:
+    examples = [
+        "GitHub Actions",
+        "repository variable",
+        "operation workflow",
+        "operations issue",
+        "on the runner",
+    ]
+    for example in examples:
+        assert PUBLIC_AUTOMATION_WORDING.search(example)
+    assert _optional_federation_context(
+        "docs/16-getting-started.md",
+        "Optional GitHub federation",
+        "Optional GitHub federation",
+    )
+    assert _optional_federation_context(
+        "scripts/README.md",
+        "`./deploy.sh github-federation` prints repository variables",
+        "Azure operations command table",
+    )
+    assert not _optional_federation_context(
+        "docs/16-getting-started.md",
+        "GitHub Actions",
+        "Prepare the subscription",
+    )
+
+
+def test_development_setup_is_allowlisted_for_release_preparation() -> None:
+    assert SCRIPT_TEXT_ALLOWLIST["scripts/dev-setup.sh"] == (
+        "removed together with copilot-setup-steps.yml in the release preparation"
+    )
 
 
 def test_public_markdown_uses_no_em_or_en_dashes() -> None:

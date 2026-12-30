@@ -1,8 +1,8 @@
 # Infrastructure
 
 The infrastructure deploys the platform, cloud zone and local-zone sites from
-code. The test environment places every deployed layer in the one resource group
-named by the repository variable `AZURE_RESOURCE_GROUP`. The platform, cloud
+code. The test environment places every deployed layer in the resource group
+configured by `AZURE_RESOURCE_GROUP` in `deploy.env`. The platform, cloud
 zone and each site run have their own deployment stack, with deny settings
 protecting the resources each stack manages.
 
@@ -126,8 +126,7 @@ without an action group and removes it with the stack. Azure can still create
 the `Application Insights Smart Detection` action group for a new component;
 `./deploy.sh platform-down` deletes it unless another alert rule in the subscription
 refers to it or its references cannot be verified. A resource group without
-other resources is then removed with
-`bootstrap-test-subscription.sh --remove --yes` without `--force`.
+other resources is then removed with `./deploy.sh --yes retire`.
 
 ## Bill of materials and capabilities
 

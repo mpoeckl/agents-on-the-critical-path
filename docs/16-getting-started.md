@@ -30,29 +30,34 @@ cp deploy.env.example deploy.env
 ./deploy.sh check
 ```
 
-Federation is not enabled by `prepare`. To opt in, sign in with `gh auth login` or use `--skip-github`, then run `./deploy.sh github-federation --repo <owner>/<repository>` with the same subscription, resource group and location options. Review and confirm both displayed subjects. For non-interactive use, review the subjects first and pass `--confirm-subjects`, or use the global `--yes` option.
-
-The preparation and optional federation setup create or check the following items:
+`prepare` creates or checks the following Azure resources:
 
 | Item | Content |
 | --- | --- |
 | Resource providers | Registration of the providers that the deployments use; the setup waits for progress until all are registered |
 | Resource group | The configured group and location, with tags for the project, the purpose and the object IDs of the Azure Local and Kubernetes runtime service principals when available |
-| Identity | Optional user-assigned managed identity `id-critical-path-github` by default; `./deploy.sh github-federation --identity-name <name>` selects another name, recorded in the resource group tag `cpPipelineIdentityName` |
-| Federated credentials | Optional federation creates two credentials for the `main` branch, one by names and one by immutable owner and repository IDs |
-| Role assignments | Optional federation grants Contributor and a constrained Role Based Access Control Administrator on the resource group, and Reader on the subscription |
-| Repository variables | Optional federation sets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` and `AZURE_LOCATION` |
 
 A second run changes nothing when the setup is correct:
 
 | Mode | Effect |
 | --- | --- |
 | `./deploy.sh prepare` | Prepares the resource group without GitHub federation |
-| `./deploy.sh check` | Checks preparation and capabilities without changes. Existing federation credentials are reported as unverified, without contacting GitHub |
-| `./deploy.sh github-federation --repo <owner>/<repository> --check` | Checks the identity, expected credentials and the entire credential inventory against the explicit repository; unexpected credentials are gaps |
-| `./deploy.sh github-federation --repo <owner>/<repository> --skip-github` | Prints the five repository variables instead of setting them |
+| `./deploy.sh check` | Checks preparation and capabilities without changes |
 
-Request any missing quota in the Azure portal before deployment. `--repo` is required for federation and has no default.
+Request any missing quota in the Azure portal before deployment.
+
+### Optional GitHub federation
+
+Federation is not enabled by `prepare` and is not required for deployment. To opt in to unattended GitHub Actions, sign in with `gh auth login` or use `--skip-github`, then run `./deploy.sh github-federation --repo <owner>/<repository>` with the same subscription, resource group and location settings. Review and confirm both displayed subjects. For non-interactive use, review the subjects first and pass `--confirm-subjects`, or use the global `--yes` option. The repository name is required and has no default.
+
+| Item or mode | Optional federation behaviour |
+| --- | --- |
+| Identity | Creates a user-assigned managed identity named `id-critical-path-github` by default; `--identity-name <name>` selects another name |
+| Federated credentials | Creates two credentials for the `main` branch, one by repository names and one by immutable owner and repository IDs |
+| Role assignments | Grants Contributor and a constrained Role Based Access Control Administrator role on the resource group, and Reader on the subscription |
+| Repository variables | Sets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` and `AZURE_LOCATION` |
+| `./deploy.sh github-federation --repo <owner>/<repository> --check` | Checks the identity, expected credentials and full credential inventory; unexpected credentials are gaps |
+| `./deploy.sh github-federation --repo <owner>/<repository> --skip-github` | Prints the five repository variables for manual configuration |
 
 ### Configuration
 
@@ -157,7 +162,38 @@ Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform
 | 5 | `./deploy.sh status`, then `./deploy.sh sweep` | Lists leftovers, then removes stale or abandoned site runs |
 | 6 | `./deploy.sh soft-deleted` | Lists soft-deleted Key Vaults, Azure AI services accounts, API Management services and Log Analytics workspaces. `./deploy.sh soft-deleted purge` requires subscription-level rights; bootstrap can optionally grant the narrowly scoped purge role |
 
-`./deploy.sh down --all --purge` additionally requests purge. Review the list first: some resources, including Azure Local vaults, require manual review and are not purged automatically. A Recovery Services vault can retain protected items and require separate removal according to Azure's recovery and retention procedures before the group is empty.
+`./deploy.sh down --all --purge` additionally requests purge of supported soft-deleted resources. Review the list first: some resources, including Azure Local vaults, require manual review and are not purged automatically.
+
+Azure Local provisioning started by the Tier B LocalBox deployment can leave a `Microsoft.RecoveryServices/vaults` resource named `RSVault-<suffix>` in the resource group. No `./deploy.sh` command currently removes this vault. After all deployment stacks are removed, find the vault and its protected items:
+
+```bash
+RG='<resource-group>'
+az resource list --resource-group "$RG" \
+  --resource-type Microsoft.RecoveryServices/vaults \
+  --query '[].name' --output tsv
+VAULT='<vault-name>'
+for type in AzureIaasVM MAB AzureStorage AzureWorkload; do
+  az backup item list --resource-group "$RG" --vault-name "$VAULT" \
+    --backup-management-type "$type" \
+    --query '[].{item:name,resourceId:id}' --output table
+done
+```
+
+For each protected item, first confirm that its backup data can be deleted. Then stop protection and request backup-data deletion using its resource ID from the listing:
+
+```bash
+az backup protection disable --ids '<item-resource-id>' \
+  --delete-backup-data true --yes
+```
+
+This deletes recovery points. Azure Backup retains soft-deleted data for its configured retention period, 14 days by default; the vault cannot be deleted while protected or soft-deleted items remain. Wait until that period has elapsed and the vault reports no backup items, then delete the vault:
+
+```bash
+az backup vault delete --resource-group "$RG" --name "$VAULT"
+./deploy.sh verify-empty
+```
+
+`verify-empty` must pass before the resource group is empty. This manual Recovery Services vault cleanup is an operations gap for a follow-up deployment command.
 
 ### Troubleshooting Tier B removal
 
