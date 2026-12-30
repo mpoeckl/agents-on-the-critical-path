@@ -25,9 +25,9 @@ flowchart TD
 ```
 
 - **Build once.** Each service image is built once per commit, scanned, accompanied by a software bill of materials, signed and pushed to Azure Container Registry. Environments differ only by configuration.
-- **Cloud zone.** The pipeline deploys infrastructure with Bicep and new Container Apps revisions, authenticating to Azure with workload identity federation (no stored secrets).
-- **Build machine.** Image push and signing, release publication and smoke tests run on a build machine with a network path to the registry's private endpoint (default): a self-hosted runner of the source control service, or a virtual machine in the platform network that the pipeline drives through Azure Resource Manager (for example Run Command), without inbound connections; one build at a time. The registry is never opened to public access, not even for the first deployment.
-- **Local zone.** The pipeline does not reach into the local zone. It publishes the release (rendered manifests with image digests, configuration and the migration version) as a signed OCI artifact to Azure Container Registry, or as a signed commit to a Git release repository in the operator network; the registry mirror of each data centre pulls it with the images. Flux verifies the release signature before applying it, and admission control verifies the image signatures ([ADR-0014](adr/ADR-0014-gitops-signed-images.md)). The platform source follows the same path from its own pipeline ([supply chain](09-security.md#97-supply-chain)).
+- **Cloud zone.** Deployment automation deploys infrastructure with Bicep and new Container Apps revisions, authenticating to Azure with workload identity federation (no stored secrets).
+- **Build machine.** Image push and signing, release publication and smoke tests run on a build machine with a network path to the registry's private endpoint (default): a virtual machine in the platform network managed through Azure Resource Manager (for example Run Command), without inbound connections; one build at a time. The registry is never opened to public access, not even for the first deployment.
+- **Local zone.** Deployment automation does not reach into the local zone. It publishes the release (rendered manifests with image digests, configuration and the migration version) as a signed OCI artifact to Azure Container Registry, or as a signed commit to a Git release repository in the operator network; the registry mirror of each data centre pulls it with the images. Flux verifies the release signature before applying it, and admission control verifies the image signatures ([ADR-0014](adr/ADR-0014-gitops-signed-images.md)). The platform source follows the same path from its own release process ([supply chain](09-security.md#97-supply-chain)).
 - **Independent releases.** The zones take releases at different times, also while the local zone is disconnected; message type versions keep them compatible ([schema evolution](07-zone-exchange.md#711-schema-evolution)). Database migrations are forward only and compatible with the previous release, so that a rollback runs the previous images against the migrated database; ledger tables are only extended.
 - **Workers.** Container Apps run in single revision mode, since a revision without traffic still consumes queues. Runs resume only under the workflow version that wrote their checkpoint ([workflow definition](11-extending-the-framework.md#workflow-definition)).
 - **Promotion** from development to test, pre-production and production uses the same digests.
@@ -57,7 +57,7 @@ Workloads and cluster configuration are deployed by the same code on every site;
 | Zone exchange namespace (`exchangeNamespace`) | Service Bus namespace of the environment, reached through its private endpoint over the operator network | Service Bus namespace in the platform group, through its private endpoint |
 | Identity mode | Certificate credential; workload identity only on clusters created after its general availability | The same as Azure Local where the test environment can register the gateway's application; otherwise workload identity for the gateway through a switch of the adapter ([test environment](12-test-environment.md#125-tier-a-design)) |
 
-The shared layers use only capabilities that are generally available on AKS on Azure Local. The capability matrix records the status per site; a pipeline check refuses shared manifests that use a capability outside it.
+The shared layers use only capabilities that are generally available on AKS on Azure Local. The capability matrix records the status per site; release validation refuses shared manifests that use a capability outside it.
 
 | Capability | AKS on Azure Local | K3s connected to Arc | Shared layers |
 | --- | --- | --- | --- |
@@ -93,7 +93,7 @@ Changes that affect safety-relevant functions also pass the operator's own modif
 
 ## 13.4 Configuration management
 
-- Configuration artefacts (agent specifications, prompts, tool manifests, rule sets and parameters, decision types, workflow definitions, model roles, message schemas, release contracts) are versioned in source control and released through the pipeline. Evaluation sets are versioned apart from them; held-out sets are kept apart from the authors ([governance](14-evaluation-and-governance.md#147-governance)).
+- Configuration artefacts (agent specifications, prompts, tool manifests, rule sets and parameters, decision types, workflow definitions, model roles, message schemas, release contracts) are versioned in source control and included in each release. Evaluation sets are versioned apart from them; held-out sets are kept apart from the authors ([governance](14-evaluation-and-governance.md#147-governance)).
 - Each zone holds a runtime copy of the released configuration. Services read only released versions.
 - Every audit record names the versions that applied, so that a decision can be traced to the exact configuration.
 - A release of a decision type, rule set or workflow definition (with its ranking objective) applies to `new-proposals` (default) or also to `open-decisions`, whose current versions it then supersedes ([protocol](05-decision-and-action-protocol.md#52-decision-lifecycle)); the approving owner decides. The decision service records each release once, with a hash of its content, when it starts; a release with `open-decisions` takes effect when it is recorded. During a rolling deployment, a version that a workflow host replica still running the earlier configuration submits after such a release is superseded at once and recalculated. A rule set version stays in the configuration while an open decision records it, and the decision service does not become ready otherwise.
@@ -142,6 +142,8 @@ The behaviour under failures follows from explicit dependencies:
 | The solution as a whole | No assistance | n/a | Existing procedures and the systems of record, which always hold the authoritative state |
 
 ## 13.7 Operational procedures
+
+For the reference implementation, use `./deploy.sh up [--tier-b]` to deploy the test environment, `./deploy.sh verify <run> [--tier-b]` to run its verification checks and `./deploy.sh down --all` to remove the runs and deployed stacks. The [getting started guide](16-getting-started.md) gives the full operator sequence and individual commands. These reference commands supplement, and do not replace, the production procedures below.
 
 | Procedure | Trigger | Owner |
 | --- | --- | --- |

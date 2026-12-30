@@ -37,7 +37,7 @@ placeholders, not production thresholds. The frozen report below is the rules-on
 baseline and is unchanged by the agent evaluation.
 
 For a short diagnostic run, pass `--cases base-supported,stop-missing-input
---repeats 1 --trace` to `scripts/evaluate-agents.sh` or `/azure evaluate-agents`.
+--repeats 1 --trace` to `bash scripts/evaluate-agents.sh`.
 This writes `hello-v1.hello-explorer.diagnostic.json` and a JSON-lines model
 trace beside it. The diagnostic gate is informational; the command fails if the
 test fails or planned runs lack records. Traces contain synthetic evaluation

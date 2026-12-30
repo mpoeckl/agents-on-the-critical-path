@@ -9,17 +9,17 @@ or Azure Cloud Shell. Copy `deploy.env.example` to `deploy.env`, set the target
 subscription, location and resource group, then use `./deploy.sh help` to list
 commands and their usage.
 
-Deployment commands give the same result when they run again. Every command ends
+Deployment commands reconcile existing Azure state when they run again. Every command ends
 with a non-zero exit code on failure and changes only resources of the test
 environment. `./deploy.sh platform-whatif` and `./deploy.sh site-whatif` preview changes
 through Azure Resource Manager before they are applied. Teardown follows every
 Tier A run, also after a failure, and `./deploy.sh sweep` removes what a cancelled job
 leaves behind.
 
-The [getting started guide](../docs/16-getting-started.md) gives the order in which to run the commands from an empty subscription.
+The [getting started guide](../docs/16-getting-started.md) gives the order in which to run the commands from an empty resource group.
 
 The workstation composites are `./deploy.sh up [--tier-b]`,
-`./deploy.sh verify <run> [--tier-b]` and `./deploy.sh down [--all]`.
+`./deploy.sh verify <run> [--tier-b]` and `./deploy.sh down [--all [--purge]]`.
 
 The workflow signs in to Azure with a GitHub OIDC token as federated credential.
 That assertion is valid for five minutes and the first access tokens for about an
@@ -95,7 +95,10 @@ An absent deployment stack therefore remains distinguishable from an unreadable
 stack on a first deployment. Unreadable stack state and generation errors report
 only a sanitised error code, not the Azure CLI message.
 
-When a command exits 75, rerun it to resume from Azure state.
+The result line has the form `RESULT command=<command> status=<status> exit=<code>`.
+Exit code 4 means progress stalled and needs investigation. Exit code 75 means an
+operation is incomplete; the result includes a `resume` field. Check the reported
+state and use `./deploy.sh` with the printed arguments to resume from Azure state.
 
 Some subscriptions schedule regular virtual machines, including the build
 machine and Tier A nodes, to be deallocated. A Tier A site whose node was
@@ -179,8 +182,8 @@ local deployment lock. This lock does not coordinate operators on different mach
 | `./deploy.sh tier-b-up <run> [<instance region>] [--force]` | Creates the nested Azure Local host and waits for its bootstrap extension. The progress-based wait stalls after 20 minutes without a change. `--force` is accepted and has no additional effect. | Yes | 110 |
 | `./deploy.sh vm-image-versions <publisher> <offer> <sku>` | Lists recent marketplace VM image versions in the test region. | No | |
 
-`soft-deleted purge` requires subscription-scope purge rights. If the pipeline
-identity does not have them, the subscription owner can run it. The resource
+`./deploy.sh soft-deleted purge` requires subscription-scope purge rights. If the
+deployment identity does not have them, the subscription owner can run it. The resource
 prefixes and required rights are described in the [infrastructure guide](../infra/README.md).
 Soft-deleted `localbox-kv-` vaults are listed for manual review and are not
 purged by this command because the name alone does not establish ownership.

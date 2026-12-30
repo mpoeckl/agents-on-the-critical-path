@@ -4,13 +4,26 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 README = ROOT / "scripts/README.md"
 DISPATCHER = ROOT / "deploy.sh"
 COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
+GLOBAL_OPTIONS_WITH_VALUES = {
+    "--subscription",
+    "--location",
+    "--resource-group",
+    "--config",
+    "--output",
+    "--log-dir",
+    "--max-minutes",
+}
+GLOBAL_FLAG_OPTIONS = {"--yes", "--no-mask"}
 
 
 def public_markdown() -> list[Path]:
@@ -37,6 +50,42 @@ def command_rows() -> list[tuple[str, str]]:
         assert command is not None, usage
         rows.append((usage, command.group(1)))
     return rows
+
+
+def command_after_global_options(invocation: str) -> str | None:
+    """Extract the dispatched command after deploy.sh global options."""
+    tokens = shlex.split(invocation)
+    try:
+        index = tokens.index("./deploy.sh") + 1
+    except ValueError:
+        return None
+
+    while index < len(tokens):
+        token = tokens[index]
+        if token in GLOBAL_FLAG_OPTIONS:
+            index += 1
+        elif token in GLOBAL_OPTIONS_WITH_VALUES:
+            if index + 1 >= len(tokens):
+                return None
+            index += 2
+        else:
+            if re.fullmatch(r"[a-z][a-z0-9-]*", token) or token.startswith("--"):
+                return token
+            return None
+    return None
+
+
+def documented_commands(text: str) -> set[str]:
+    names: set[str] = set()
+    for match in re.finditer(r"\./deploy\.sh\b", text):
+        invocation = text[match.start() :].splitlines()[0]
+        closing_backtick = invocation.find("`")
+        if closing_backtick >= 0:
+            invocation = invocation[:closing_backtick]
+        command = command_after_global_options(invocation)
+        if command is not None:
+            names.add(command)
+    return names
 
 
 def test_command_table_lists_every_command_file_usage() -> None:
@@ -78,10 +127,21 @@ def test_command_table_lists_builtin_help_commands() -> None:
 def test_documentation_names_only_documented_operations() -> None:
     documented = {command for _, command in command_rows()}
     for path in public_markdown():
-        names = set(
-            re.findall(r"\./deploy\.sh ([a-z][a-z0-9-]*)", path.read_text(encoding="utf-8"))
-        )
+        names = documented_commands(path.read_text(encoding="utf-8"))
         assert names <= documented, f"{path}: {sorted(names - documented)}"
+
+
+@pytest.mark.parametrize(
+    ("invocation", "expected"),
+    [
+        ("./deploy.sh retire", "retire"),
+        ("./deploy.sh --yes retire", "retire"),
+        ("./deploy.sh --max-minutes 15 --resource-group test-group retire", "retire"),
+        ("./deploy.sh --output markdown --no-mask retire", "retire"),
+    ],
+)
+def test_command_extraction_skips_global_options(invocation: str, expected: str) -> None:
+    assert command_after_global_options(invocation) == expected
 
 
 def test_public_markdown_has_closing_line() -> None:

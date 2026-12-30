@@ -12,8 +12,8 @@ The deployment is a test environment. Its cloud zone runs in an Azure region, an
 | Directory | The same person can read the service principals of the directory. External guest accounts often cannot |
 | Quota | In the region of the test environment (`swedencentral` by default): 20 vCPUs of the Dsv6 family, 32 vCPUs of the Esv6 family for Tier B only, 52 regional vCPUs in total, and 10 capacity units of `gpt-5.4-mini` with the `DataZoneStandard` deployment type. The setup reports the free quota and what to request; it never requests quota. The sizes come from the test parameter files ([section 12.9](12-test-environment.md#requirements)) |
 | Subscription policy | No automation that disables shared key access or public network access of storage accounts. Some subscriptions schedule regular virtual machines to stop; redeploy a Tier A site if its node is stopped ([section 12.8](12-test-environment.md#128-risks-and-limits)) |
-| Tools | Azure CLI, `jq` and Bash 4 or later, in Azure Cloud Shell (Bash), Linux or WSL. Optional federation also needs `curl` and, unless using `--skip-github`, the GitHub CLI signed in with administration rights on the repository |
-| Repository | A local copy of this repository. GitHub is not required for deployment |
+| Tools | Azure CLI, Git, `jq`, Python 3 and Bash 4 or later, in Azure Cloud Shell (Bash), Linux or WSL. Optional federation also needs `curl` and, unless using `--skip-github`, the GitHub CLI signed in with administration rights on the repository |
+| Repository | A clean Git checkout whose HTTPS origin is accessible to the operator and the build machine and contains the selected commit. A GitHub account or workflow is not required |
 
 GPU sizes are parameters of the site adapters. The test parameter files use general-purpose sizes, so no GPU quota is needed.
 
@@ -37,7 +37,7 @@ The preparation and optional federation setup create or check the following item
 | Item | Content |
 | --- | --- |
 | Resource providers | Registration of the providers that the deployments use; the setup waits for progress until all are registered |
-| Resource group | `rg-critical-path-test` by default (`--resource-group`), in `swedencentral` by default (`--location`), with tags for the project, the purpose and the object IDs of the Azure Local and Kubernetes runtime service principals |
+| Resource group | The configured group and location, with tags for the project, the purpose and the object IDs of the Azure Local and Kubernetes runtime service principals when available |
 | Identity | Optional user-assigned managed identity `id-critical-path-github` by default; `./deploy.sh github-federation --identity-name <name>` selects another name, recorded in the resource group tag `cpPipelineIdentityName` |
 | Federated credentials | Optional federation creates two credentials for the `main` branch, one by names and one by immutable owner and repository IDs |
 | Role assignments | Optional federation grants Contributor and a constrained Role Based Access Control Administrator on the resource group, and Reader on the subscription |
@@ -71,7 +71,7 @@ The configuration file contains unquoted `KEY=value` lines. Environment variable
 | `CP_VM_RUN_COMMAND_STALL_SECONDS` | No | `1200`; VM run command progress timeout |
 | `CP_NOTIFICATION_STALL_SECONDS` | No | `300`; notification progress timeout |
 | `CP_PROVISIONING_STALL_SECONDS` | No | `900`; provisioning progress timeout |
-| `CP_RELEASE_VERSION` | No | Derived from the source; release version used by deployment |
+| `CP_RELEASE_VERSION` | No | Derived from the source commit and current time; set a stable value before deployment if the same release must be resumed |
 
 For authenticated Docker Hub imports, set both `CP_DOCKERHUB_USERNAME` and `CP_DOCKERHUB_TOKEN` in the operator shell, not in the file. Leave both unset for anonymous imports.
 
@@ -138,7 +138,7 @@ Run `./deploy.sh verify <run>` for the Tier A checks, including the end-to-end r
 
 The infrastructure guide lists further checks of the Tier A site (isolation, public exchange access, release signature and admission, telemetry, link loss and the incident drill); the order is in the [test session](../infra/README.md#test-session). Read-only commands locate the cause of a failure without changes: `./deploy.sh status`, `./deploy.sh site-diagnostics <run>`, `./deploy.sh site-flow-state <run>`, `./deploy.sh flow-diagnostics <minutes>`, `./deploy.sh tier-b-status <run>` and `./deploy.sh tier-b-site-diagnostics <run>`.
 
-Each command ends with `RESULT command=<command> status=<status> exit=<code>`. Exit code 4 means progress stalled; investigate with the read-only diagnostics before retrying. Exit code 75 means the operation is incomplete or interrupted, and the result includes a `resume` field. Resume with `./deploy.sh` and the printed arguments after checking the reported state. Deployment stages reconcile existing Azure state, and safe idempotent operations can be repeated; do not blindly repeat an operation that requests manual continuation.
+Each command ends with `RESULT command=<command> status=<status> exit=<code>`. Exit code 4 means progress stalled; investigate with the read-only diagnostics before retrying. Exit code 75 means the operation is incomplete or interrupted, and the result includes a `resume` field. Resume with `./deploy.sh` and the printed arguments after checking the reported state. Deployment stages reconcile existing Azure state, and safe idempotent operations can be repeated; do not blindly repeat an operation that requests manual continuation. Set `CP_RELEASE_VERSION` before the first `up` and keep it unchanged when resuming: otherwise a later invocation derives a new release version and run ID.
 
 ## 16.5 What the result shows
 

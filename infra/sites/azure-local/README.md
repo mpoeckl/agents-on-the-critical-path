@@ -228,7 +228,7 @@ checks that the pod network is refused by the source ranges and checks the
 boundary gateway readiness path where applicable. The result reports only the
 address and content-free outcomes; the run command and probe job are removed.
 
-For a Tier B site, `/azure tier-b-policy-check <run>` tries the Azure Policy
+For a Tier B site, `./deploy.sh tier-b-policy-check <run>` tries the Azure Policy
 extension on the stable train without a version pin, outside the site stack.
 It tests a temporary deny assignment limited to `tier-a-tests`, removes that
 assignment afterwards and retains the extension only if it becomes ready.
@@ -238,7 +238,7 @@ The test excludes the release's decision-service probe image from its
 digest-pinned allowlist and starts the build machine to read the release if
 needed, deallocating it afterwards. A Kyverno-only denial does not prove
 Gatekeeper enforcement.
-`/azure tier-b-site-down <run>` removes the extension before the stack.
+`./deploy.sh tier-b-site-down <run>` removes the extension before the stack.
 
 The Tier B SQL VM uses a single-address entry in the logical network IP pool.
 The SQL network interface is created before the AKS cluster, reserving that

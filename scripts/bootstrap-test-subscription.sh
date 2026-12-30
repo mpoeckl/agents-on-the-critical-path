@@ -20,7 +20,7 @@
 # condition preventing assignment or removal of Owner, User Access Administrator
 # and Role Based Access Control Administrator, and Reader on the subscription.
 # It sets five repository variables and, if both webhook options are supplied,
-# the optional supervisor webhook secrets. --skip-github prints the variables.
+# the optional webhook secrets. --skip-github prints the variables.
 # --no-federation only registers providers and prepares the tagged resource group.
 # It creates no deployment identity, federated credential or repository setting.
 # A second setup run changes nothing when the existing setup is correct.

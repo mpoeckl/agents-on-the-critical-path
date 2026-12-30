@@ -547,7 +547,7 @@ cluster:
     # 1.21.0 (November 2026) states Kubernetes 1.30 or later. Validated on 14 December 2026.
     # The extension service refused 1.17.1
     # and 1.21.0 as pins for the Tier B cluster (AKS on Azure Local, Kubernetes 1.33.5). Without a
-    # pin, on the stable release train, /azure tier-b-policy-check installed 1.21.0 there on
+    # pin, on the stable release train, ./deploy.sh tier-b-policy-check <run> installed 1.21.0 there on
     # 11 December 2026 (Succeeded, pods ready), and a temporary approved-registry assignment
     # denied an image outside the allowlist through Gatekeeper; the site stack keeps the
     # extension omitted.

@@ -1,6 +1,6 @@
 # Release build
 
-`/azure build-release` starts the private build machine when it is deallocated,
+`./deploy.sh build-release` starts the private build machine when it is deallocated,
 installs the tools from `tools.sh`, and runs `build-release.sh` through Azure
 Run Command. The machine is deallocated on exit only when the command started
 it. The operation workflow serialises Azure operations, so only one release
@@ -10,7 +10,7 @@ The command builds every entry in `images.txt` once from the requested commit,
 scans it with Trivy, writes an SPDX JSON software bill of materials, and signs
 the image and its attestation with the release key in Key Vault. It also signs
 the mirrored third-party images referenced by the rendered cloud overlays.
-Run `/azure mirror-images` before `/azure build-release` so all third-party
+Run `./deploy.sh mirror-images` before `./deploy.sh build-release` so all third-party
 images are present in the private registry and can be signed.
 The platform source is rendered with the release public key and signed with
 the separate platform key. One signed platform artefact contains the cloud
@@ -36,8 +36,8 @@ release key lets the test exercise admission and the workload Flux identity
 after release signature verification has succeeded. Their tags and digests are
 included in the release summary and compact receipt.
 
-The version is the first seven characters of the Git commit followed by the
-workflow run number, for example `0123abc-42`. The tool summary includes the
+The version combines the first seven characters of the Git commit with the
+workflow run number. The tool summary includes the
 Ubuntu package versions of Docker, Git and jq and the pinned versions of Azure
 CLI, cosign, Flux, ORAS, Kustomize and Trivy. Tool downloads are checked against
 their SHA-256 values before installation. `infra/bom.yaml` records the release
@@ -51,7 +51,7 @@ give an expiry date:
 exceptions:
   - vulnerability: CVE-0000-0000
     reason: Reviewed mitigation while the upstream fix is unavailable.
-    expires: 2099-12-31
+    expires: <expiry-date>
 ```
 
 Expired or malformed exceptions do not suppress a finding. Do not add a sample
@@ -77,7 +77,7 @@ site fields from the full summary on the build machine;
 `cp_release_images` reads the four cloud-zone image references. Both return
 only the fields their deployment commands need.
 
-Run Command returns standard output and standard error together, and the command accepts only the status lines of its scripts. `tools.sh` therefore writes the installation output to `tools.log` in the tool directory on the machine and prints one status line. When a step of `tools.sh` or of `build-release.sh` fails, the script prints the last five lines of that step's output, each shortened to 240 characters and with anything that looks like a token replaced, before the line of the failed step, and `/azure build-release` shows them with the name of the step.
+Run Command returns standard output and standard error together, and the command accepts only the status lines of its scripts. `tools.sh` therefore writes the installation output to `tools.log` in the tool directory on the machine and prints one status line. When a step of `tools.sh` or of `build-release.sh` fails, the script prints the last five lines of that step's output, each shortened to 240 characters and with anything that looks like a token replaced, before the line of the failed step, and `./deploy.sh build-release` shows them with the name of the step.
 
 The operation has an 85-minute deadline. Allow that full budget for the first
 uncached build, which downloads tools and builds all images. Later builds keep
