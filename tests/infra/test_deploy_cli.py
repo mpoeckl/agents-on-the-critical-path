@@ -118,6 +118,15 @@ if [ "$step" = "vault-remove" ] && [ -n "${CP_VAULT_CALLS:-}" ]; then
   printf '%s\\t%s\\n' "${CP_ASSUME_YES:-false}" "${CP_VAULT_SKIP_VERIFY:-false}" \
     >>"$CP_VAULT_CALLS"
 fi
+if [ "$step" = "vault-remove" ] && [ "${CP_VAULT_PRESENT:-false}" = true ]; then
+  printf 'Recovery Services vault: vault1\\n'
+  if [ "${CP_VAULT_MANUAL:-false}" = true ]; then
+    printf '  manual: MAB mars-server\\n'
+    printf 'Manual fallback: section 16.6 of docs/16-getting-started.md.\\n'
+  else
+    printf 'Next: ./deploy.sh --yes vault-remove\\n'
+  fi
+fi
 if [ "$step" = "${CP_STEP_FAILURE:-}" ]; then
   status="${CP_STEP_STATUS:-1}"
   if [ "$status" != 75 ] || [ "$(grep -c "^$step" "$CP_STEP_CALLS")" -eq 1 ]; then
@@ -1036,6 +1045,27 @@ def test_down_all_clears_state(tmp_path: Path, cli_env: dict[str, str]) -> None:
     result = run_deploy(["--config", str(deployment_config(tmp_path)), "down", "--all"], cli_env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads((tmp_path / "up-state.json").read_text())["tags"] == {}
+
+
+@pytest.mark.parametrize(
+    ("manual", "expected"),
+    [
+        (False, "Next: ./deploy.sh --yes vault-remove"),
+        (True, "Next: complete the manual fallback in section 16.6 before vault removal."),
+    ],
+)
+def test_down_all_preview_reports_next_vault_action(
+    tmp_path: Path, cli_env: dict[str, str], manual: bool, expected: str
+) -> None:
+    install_step_fake(tmp_path, cli_env)
+    cli_env.update(
+        CP_VAULT_PRESENT="true",
+        CP_VAULT_MANUAL=str(manual).lower(),
+        CP_STEP_FAILURE="verify-empty",
+    )
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "down", "--all"], cli_env)
+    assert result.returncode == 1
+    assert result.stdout.rfind(expected) > result.stdout.rfind("Step: verify-empty")
 
 
 @pytest.mark.parametrize(

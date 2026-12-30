@@ -34,7 +34,11 @@ with open(os.environ["CALLS"], "a") as log:
 if args[:2] == ["resource", "list"]:
     print(json.dumps(state["vaults"]))
 elif args[:3] == ["backup", "item", "list"]:
-    print(json.dumps(state["items"]))
+    vault = args[args.index("--vault-name") + 1]
+    print(json.dumps([i for i in state["items"] if f"/vaults/{vault.lower()}/" in i["id"].lower()]))
+elif args[:3] == ["backup", "container", "list"]:
+    kind = args[args.index("--backup-management-type") + 1]
+    print(json.dumps([c for c in state["containers"] if c["kind"] == kind]))
 elif args[:4] == ["backup", "vault", "backup-properties", "show"]:
     print(json.dumps([{}, {"properties": {"softDeleteFeatureState": state["soft_state"]}}]))
 elif args[:4] == ["backup", "vault", "backup-properties", "set"]:
@@ -62,6 +66,7 @@ with open(state_file, "w") as file:
                     {"id": VAULT, "name": "vault1", "type": "Microsoft.RecoveryServices/vaults"}
                 ],
                 "items": [],
+                "containers": [],
                 "soft_state": "Enabled",
             }
         ),
@@ -88,6 +93,7 @@ def item(name: str, soft: bool = False) -> dict[str, object]:
         "kind": "AzureIaasVM",
         "properties": {
             "resourceState": "SoftDeleted" if soft else "Registered",
+            "backupManagementType": "DPM" if name.endswith("-dpm") else "AzureIaasVM",
             **({"deferredDeleteTimeInUTC": "2027-02-20T00:00:00Z"} if soft else {}),
         },
     }
@@ -183,13 +189,15 @@ def test_preview_does_not_filter_management_types(azure: tuple[dict[str, str], P
     env, state = azure
     data = json.loads(state.read_text())
     entry = item("other")
-    entry["kind"] = "DPM"
+    entry["properties"]["backupManagementType"] = "DPM"
     data["items"] = [entry]
     state.write_text(json.dumps(data))
     result = run(env)
     assert result.returncode == 0
-    assert 'protected: "other"' in result.stdout
-    assert not any("--backup-management-type" in c for c in calls(env))
+    assert 'manual: DPM "other"' in result.stdout
+    assert not any(
+        c[:3] == ["backup", "item", "list"] and "--backup-management-type" in c for c in calls(env)
+    )
 
 
 def test_unsupported_soft_item_stops_before_mutation(azure: tuple[dict[str, str], Path]) -> None:
@@ -204,6 +212,115 @@ def test_unsupported_soft_item_stops_before_mutation(azure: tuple[dict[str, str]
     assert result.returncode == 1
     assert "manual fallback" in result.stdout
     assert not any(c[:3] == ["backup", "protection", "undelete"] for c in calls(env))
+
+
+@pytest.mark.parametrize("soft", [False, True])
+def test_unsupported_items_are_preflighted_before_mutation(
+    azure: tuple[dict[str, str], Path], soft: bool
+) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    entry = item("protected-dpm", soft)
+    entry["properties"]["backupManagementType"] = "DPM"
+    data["items"] = [entry]
+    state.write_text(json.dumps(data))
+    env["CP_ASSUME_YES"] = "true"
+    result = run(env)
+    assert result.returncode == 1
+    assert "manual cleanup required" in result.stdout.lower()
+    mutations = (
+        ["backup", "vault", "backup-properties", "set"],
+        ["backup", "protection", "undelete"],
+        ["backup", "protection", "disable"],
+        ["backup", "vault", "delete"],
+    )
+    assert not any(c[: len(mutation)] == mutation for c in calls(env) for mutation in mutations)
+
+
+def test_all_vaults_are_preflighted_before_any_mutation(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    second_vault = VAULT.replace("vault1", "vault2")
+    data["vaults"].append(
+        {
+            "id": second_vault,
+            "name": "vault2",
+            "type": "Microsoft.RecoveryServices/vaults",
+        }
+    )
+    supported = item("active")
+    unsupported = item("legacy")
+    unsupported["id"] = unsupported["id"].replace("vault1", "vault2")
+    unsupported["properties"]["backupManagementType"] = "DPM"
+    data["items"] = [supported, unsupported]
+    state.write_text(json.dumps(data))
+    env["CP_ASSUME_YES"] = "true"
+    result = run(env)
+    assert result.returncode == 1
+    calls_made = calls(env)
+    mutations = (
+        ["backup", "vault", "backup-properties", "set"],
+        ["backup", "protection", "undelete"],
+        ["backup", "protection", "disable"],
+        ["backup", "vault", "delete"],
+    )
+    assert not any(c[: len(mutation)] == mutation for c in calls_made for mutation in mutations)
+    assert sum(c[:3] == ["backup", "item", "list"] for c in calls_made) == 2
+
+
+def test_preview_marks_unsupported_items_and_containers_manual(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    entry = item("unsupported")
+    entry["properties"]["backupManagementType"] = "MAB"
+    data["items"] = [entry]
+    data["containers"] = [
+        {
+            "name": "mars-server",
+            "kind": "MAB",
+            "properties": {"backupManagementType": "MAB"},
+        }
+    ]
+    state.write_text(json.dumps(data))
+    before = json.loads(state.read_text())
+    result = run(env)
+    assert result.returncode == 0
+    assert 'manual: MAB "unsupported"' in result.stdout
+    assert 'manual: MAB "mars-server"' in result.stdout
+    assert "Manual fallback: section 16.6" in result.stdout
+    assert json.loads(state.read_text()) == before
+    assert not any(c[:3] == ["backup", "protection", "disable"] for c in calls(env))
+
+
+@pytest.mark.parametrize("container_type", ["MAB", "AzureStorage", "AzureWorkload"])
+def test_registered_container_blocks_before_mutation(
+    azure: tuple[dict[str, str], Path], container_type: str
+) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    data["containers"] = [
+        {
+            "name": "registered-resource",
+            "kind": container_type,
+            "properties": {"backupManagementType": container_type},
+        }
+    ]
+    state.write_text(json.dumps(data))
+    env["CP_ASSUME_YES"] = "true"
+    result = run(env)
+    assert result.returncode == 1
+    assert "registered-resource" in result.stdout
+    mutations = (
+        ["backup", "protection", "undelete"],
+        ["backup", "protection", "disable"],
+        ["backup", "vault", "backup-properties", "set"],
+        ["backup", "vault", "delete"],
+    )
+    assert not any(c[: len(mutation)] == mutation for c in calls(env) for mutation in mutations)
 
 
 def test_retention_uses_original_resume_command(azure: tuple[dict[str, str], Path]) -> None:

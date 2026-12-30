@@ -35,11 +35,35 @@ item_inventory() {
   ITEMS="$result"
 }
 
+container_inventory() {
+  local vault="$1" type result status combined='[]'
+  for type in AzureIaasVM MAB AzureStorage AzureWorkload; do
+    result="$(az backup container list --resource-group "$AZURE_RESOURCE_GROUP" \
+      --subscription "$AZURE_SUBSCRIPTION_ID" --vault-name "$vault" \
+      --backup-management-type "$type" -o json --only-show-errors 2>/dev/null)" || {
+      status=$?; echo "Could not list registered backup containers." >&2; return "$status";
+    }
+    jq -e 'type == "array" and all(.[]; type == "object" and
+      (.name | type == "string"))' <<<"$result" >/dev/null || {
+      echo "Invalid registered container inventory." >&2; return 1;
+    }
+    combined="$(jq -cn --argjson a "$combined" --argjson b "$result" '$a + $b')" || return 1
+  done
+  CONTAINERS="$combined"
+}
+
 check_item() {
   local id="$1" vault="$2" prefix
   prefix="/subscriptions/${AZURE_SUBSCRIPTION_ID,,}/resourcegroups/${AZURE_RESOURCE_GROUP,,}/providers/microsoft.recoveryservices/vaults/${vault,,}/backupfabrics/"
   [[ "${id,,}" == "$prefix"* ]] &&
     [[ "${id,,}" =~ /backupfabrics/[^/]+/protectioncontainers/[^/]+/protecteditems/[^/]+$ ]]
+}
+
+check_container() {
+  local id="$1" vault="$2" prefix
+  prefix="/subscriptions/${AZURE_SUBSCRIPTION_ID,,}/resourcegroups/${AZURE_RESOURCE_GROUP,,}/providers/microsoft.recoveryservices/vaults/${vault,,}/backupfabrics/"
+  [[ "${id,,}" == "$prefix"* ]] &&
+    [[ "${id,,}" =~ /backupfabrics/[^/]+/protectioncontainers/[^/]+$ ]]
 }
 
 soft_item() {
@@ -133,31 +157,96 @@ main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh vault-remove"
   cp_init
   cp_deadline 60
-  local vault id item name state props row expected soft status management
+  local vault id item name state props row expected soft status management plans='[]' \
+    plan manual_count=0 manual_detail=""
   vault_inventory || return $?
   while IFS= read -r row; do
     vault="$(jq -r '.name // ""' <<<"$row")"
     id="$(jq -r '.id // ""' <<<"$row")"
     expected="/subscriptions/${AZURE_SUBSCRIPTION_ID,,}/resourcegroups/${AZURE_RESOURCE_GROUP,,}/providers/microsoft.recoveryservices/vaults/${vault,,}"
     [[ "${id,,}" = "$expected" && "$vault" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,49}$ ]] || continue
-    printf 'Recovery Services vault: %s\n' "$vault"
     item_inventory "$vault" || return $?
+    container_inventory "$vault" || return $?
     while IFS= read -r item; do
       id="$(jq -r '.id' <<<"$item")"
-      name="$(jq -r '.name | @json' <<<"$item")"
       check_item "$id" "$vault" || { echo "Invalid backup item scope." >&2; return 1; }
-      if soft_item "$item"; then soft="soft-deleted"; else soft=protected; fi
-      printf '  %s: %s\n' "$soft" "$name"
-      if [ "$soft" = soft-deleted ] && [ "${CP_ASSUME_YES:-false}" = true ]; then
-        management="$(jq -r '.properties.backupManagementType // "" | ascii_downcase' <<<"$item")"
-        case "$management" in
-          mab|dpm|azurebackupserver|azuresql)
-            echo "Azure CLI cannot restore this backup management type; use the manual fallback." >&2
-            return 1 ;;
-        esac
-      fi
     done < <(jq -c '.[]' <<<"$ITEMS")
-    [ "${CP_ASSUME_YES:-false}" = true ] || continue
+    while IFS= read -r item; do
+      id="$(jq -r '.id // ""' <<<"$item")"
+      [ -z "$id" ] || check_container "$id" "$vault" || {
+        echo "Invalid registered container scope." >&2; return 1;
+      }
+    done < <(jq -c '.[]' <<<"$CONTAINERS")
+    plan="$(jq -cn --argjson items "$ITEMS" --argjson containers "$CONTAINERS" '
+      {
+        items: [$items[] | . as $item |
+          (.properties.backupManagementType // .backupManagementType // "") as $type |
+          {id: $item.id, name: $item.name, type: $type, data: $item,
+           soft: (((.properties.resourceState // .resourceState // "") | ascii_downcase) == "softdeleted"
+             or ((.properties.deleteState // .deleteState // "") | ascii_downcase) == "tobedeleted"
+             or (.properties.isScheduledForDeferredDelete // .isScheduledForDeferredDelete // false)),
+           manual: (["azureiaasvm", "azurestorage", "azureworkload"] | index(($type | ascii_downcase)) == null)}],
+        containers: [$containers[] |
+          (.properties.backupManagementType // .backupManagementType // "") as $type |
+          {name: .name, type: $type,
+           manual: (["azureiaasvm"] | index(($type | ascii_downcase)) == null)}]
+      }')" || return 1
+    plans="$(jq -cn --argjson old "$plans" --argjson plan "$plan" --arg name "$vault" \
+      --arg id "$expected" '$old + [{name:$name,id:$id,items:$plan.items,containers:$plan.containers}]')" ||
+      return 1
+  done < <(jq -c '.[] | select((.type | ascii_downcase) ==
+    "microsoft.recoveryservices/vaults")' <<<"$VAULTS")
+
+  while IFS= read -r row; do
+    vault="$(jq -r '.name' <<<"$row")"
+    printf 'Recovery Services vault: %s\n' "$vault"
+    while IFS= read -r item; do
+      name="$(jq -r '.name | @json' <<<"$item")"
+      management="$(jq -r '.type // "unknown"' <<<"$item")"
+      if [ "$(jq -r '.manual' <<<"$item")" = true ]; then
+        printf '  manual: %s %s\n' "$management" "$name"
+        manual_count=$((manual_count + 1))
+        [ -n "$manual_detail" ] || manual_detail="$vault: $management $name"
+      else
+        if [ "$(jq -r '.soft' <<<"$item")" = true ]; then soft="soft-deleted"
+        else soft=protected; fi
+        printf '  %s: %s (%s)\n' "$soft" "$name" "$management"
+      fi
+    done < <(jq -c '.items[]' <<<"$row")
+    while IFS= read -r item; do
+      name="$(jq -r '.name | @json' <<<"$item")"
+      management="$(jq -r '.type // "unknown"' <<<"$item")"
+      if [ "$(jq -r '.manual' <<<"$item")" = true ]; then
+        printf '  manual: %s %s\n' "$management" "$name"
+        manual_count=$((manual_count + 1))
+        [ -n "$manual_detail" ] || manual_detail="$vault: $management $name"
+      else
+        printf '  registered: %s %s\n' "$management" "$name"
+      fi
+    done < <(jq -c '.containers[]' <<<"$row")
+  done < <(jq -c '.[]' <<<"$plans")
+  if (( manual_count > 0 )); then
+    echo "Manual fallback: section 16.6 of docs/16-getting-started.md."
+    if [ "${CP_ASSUME_YES:-false}" = true ]; then
+      printf 'Manual cleanup required for %s. See the manual fallback in section 16.6.\n' \
+        "$manual_detail" >&2
+      return 1
+    fi
+    echo "Next: complete the manual fallback in section 16.6 before vault removal."
+    return 0
+  fi
+  if [ "${CP_ASSUME_YES:-false}" != true ] && [ "$(jq 'length' <<<"$plans")" -gt 0 ]; then
+    echo "Next: ./deploy.sh --yes vault-remove"
+  fi
+  [ "${CP_ASSUME_YES:-false}" = true ] || return 0
+
+  while IFS= read -r row; do
+    vault="$(jq -r '.name' <<<"$row")"
+    id="$(jq -r '.id' <<<"$row")"
+    ITEMS="$(jq -c '[.items[] | .data + {properties:((.data.properties // {}) +
+      {resourceState:(if .soft then "SoftDeleted" else "Registered" end),
+       backupManagementType:.type})}]' <<<"$row")"
+    printf 'Removing Recovery Services vault: %s\n' "$vault"
     props="$(az backup vault backup-properties show --resource-group "$AZURE_RESOURCE_GROUP" \
       --subscription "$AZURE_SUBSCRIPTION_ID" --name "$vault" -o json --only-show-errors \
       2>/dev/null)" || {
@@ -217,8 +306,7 @@ main() {
     cp_wait_progress "Recovery Services vault removal" "${CP_STALL_SECONDS:-300}" \
       vault_absent "$vault" || status=$?
     (( status == 0 )) || return "$status"
-  done < <(jq -c '.[] | select((.type // "" | ascii_downcase) ==
-    "microsoft.recoveryservices/vaults")' <<<"$VAULTS")
+  done < <(jq -c '.[]' <<<"$plans")
   if [ "${CP_ASSUME_YES:-false}" = true ] && [ "${CP_VAULT_SKIP_VERIFY:-false}" != true ]; then
     bash "$(dirname "${BASH_SOURCE[0]}")/verify-empty.sh"
   fi

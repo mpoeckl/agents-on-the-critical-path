@@ -151,7 +151,7 @@ A passing run shows that the framework, the deployment units and the zone exchan
 
 ## 16.6 Remove the deployment
 
-Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform, preview removal of any Recovery Services vault, sweep leftovers, list soft-deleted resources and check that the resource group is empty. The vault operation previews by default, including when invoked by `down --all`; use `./deploy.sh --yes down --all` to approve its actions. `./deploy.sh down` without `--all` removes runs only. Run `./deploy.sh verify-empty` to repeat the resource and role-assignment check. The individual removal steps are:
+Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform, preview removal of any Recovery Services vault, sweep leftovers, list soft-deleted resources and check that the resource group is empty. The vault operation previews by default, including when invoked by `down --all`; use `./deploy.sh --yes down --all` to approve its actions. If the preview finds a vault, `down --all` prints the next command or manual fallback after verification. `./deploy.sh down` without `--all` removes runs only. Run `./deploy.sh verify-empty` to repeat the resource and role-assignment check. The individual removal steps are:
 
 | Step | Command | Removes |
 | --- | --- | --- |
@@ -166,28 +166,21 @@ Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform
 
 `./deploy.sh down --all --purge` additionally requests purge of supported soft-deleted resources. Review the list first: some resources, including Azure Local vaults, require manual review and are not purged automatically.
 
-Azure Local provisioning started by the Tier B LocalBox deployment can leave a `Microsoft.RecoveryServices/vaults` resource named `RSVault-<suffix>` in the resource group. No repository template declares a Recovery Services vault. It may be created outside the design by a service default or subscription policy. Review the `vault-remove` preview before using `./deploy.sh --yes vault-remove`. The command deletes backup data and exits 75 when retention prevents deletion; rerun the printed command after the retention period. Azure CLI cannot restore soft-deleted items for every backup management type, and registered servers or storage accounts can also prevent vault deletion. For those cases, use the [Azure Backup vault deletion guidance](https://learn.microsoft.com/azure/backup/backup-azure-delete-vault) as a manual fallback. After all deployment stacks are removed, find the vault and its protected items:
+No repository template declares a Recovery Services vault. A vault in the configured resource group is created outside the design, for example by an Azure service default or a backup policy. Review the `vault-remove` preview before using `./deploy.sh --yes vault-remove`. The command deletes supported backup data and exits 75 when retention prevents deletion; rerun the printed command after the retention period. Unsupported backup types and registered containers require the manual fallback below.
+
+### Manual fallback
+
+Use the [Azure Backup vault deletion guidance](https://learn.microsoft.com/azure/backup/backup-azure-delete-vault) when the preview marks an item or container as `manual`. Confirm the configured resource group and vault name before each command. For unsupported item types, use the Azure portal to undelete soft-deleted data where available, stop protection and delete backup data. Wait for any retention period to expire. For registered servers and storage accounts, unregister each container after its backup items are removed. Use the reported management type and container name:
 
 ```bash
 RG='<resource-group>'
-az resource list --resource-group "$RG" \
-  --resource-type Microsoft.RecoveryServices/vaults \
-  --query '[].name' --output tsv
 VAULT='<vault-name>'
 az backup item list --resource-group "$RG" --vault-name "$VAULT" \
   --query '[].{item:name,resourceId:id}' --output table
-```
-
-For each protected item, first confirm that its backup data can be deleted. Then stop protection and request backup-data deletion using its resource ID from the listing:
-
-```bash
-az backup protection disable --ids '<item-resource-id>' \
-  --delete-backup-data true --yes
-```
-
-This deletes recovery points. Azure Backup retains soft-deleted data for its configured retention period, 14 days by default; the vault cannot be deleted while protected or soft-deleted items remain. Wait until that period has elapsed and the vault reports no backup items, then delete the vault:
-
-```bash
+az backup container list --resource-group "$RG" --vault-name "$VAULT" \
+  --backup-management-type MAB --output table
+az backup container unregister --container-name '<container-name>' \
+  --backup-management-type MAB --resource-group "$RG" --vault-name "$VAULT" --yes
 az backup vault delete --resource-group "$RG" --name "$VAULT"
 ./deploy.sh verify-empty
 ```

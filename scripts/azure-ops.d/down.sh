@@ -12,7 +12,7 @@ run_step() {
 }
 
 main() {
-  local all=false purge=false
+  local all=false purge=false vault_preview="" verify_status=0 manual_required=false status
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --all) [ "$all" = false ] || cp_fail "Duplicate --all option."; all=true ;;
@@ -51,7 +51,15 @@ main() {
   [ "$all" = true ] || return 0
   run_step cloud-zone-down
   run_step platform-down
-  CP_VAULT_SKIP_VERIFY=true run_step vault-remove
+  printf '\nStep: vault-remove\n'
+  if vault_preview="$(CP_VAULT_SKIP_VERIFY=true bash "$(dirname "${BASH_SOURCE[0]}")/vault-remove.sh")"; then
+    printf '%s\n' "$vault_preview"
+  else
+    status=$?
+    printf '%s\n' "$vault_preview"
+    return "$status"
+  fi
+  grep -q '^  manual:' <<<"$vault_preview" && manual_required=true
   run_step status
   run_step sweep --all
   if [ "$purge" = true ]; then
@@ -59,7 +67,16 @@ main() {
   else
     run_step soft-deleted
   fi
-  run_step verify-empty
+  run_step verify-empty || verify_status=$?
+  if [ "${CP_ASSUME_YES:-false}" != true ] &&
+    grep -q '^Recovery Services vault:' <<<"$vault_preview"; then
+    if [ "$manual_required" = true ]; then
+      echo "Next: complete the manual fallback in section 16.6 before vault removal."
+    else
+      echo "Next: ./deploy.sh --yes vault-remove"
+    fi
+  fi
+  return "$verify_status"
 }
 
 main "$@"
