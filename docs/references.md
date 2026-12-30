@@ -102,7 +102,6 @@ Microsoft documentation and other sources used by this guidance, checked in Nove
 | --- | --- |
 | [Deploy a virtual Azure Local system](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-virtual?view=azloc-2611) and [nested virtualisation](https://learn.microsoft.com/en-us/azure/azure-local/manage/enable-nested-virtualization?view=azloc-2607) | Support position of virtual deployments |
 | [Jumpstart FAQ](https://jumpstart.azure.com/faq), [LocalBox](https://jumpstart.azure.com/azure_jumpstart_localbox/getting_started) and [ArcBox DevOps](https://jumpstart.azure.com/azure_jumpstart_arcbox/DevOps) | Nested Azure Local and Arc-enabled K3s patterns |
-| [LocalBox image hosting issue](https://github.com/microsoft/azure_arc/issues/3580) | Availability risk of Tier B |
 | [MSLab](https://github.com/microsoft/MSLab) | Alternative virtual lab |
 | [Validated distributions for Arc-enabled Kubernetes](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/validation-program) and [Arc-enabled servers on an Azure VM](https://learn.microsoft.com/en-us/azure/azure-arc/servers/plan-evaluate-on-azure-virtual-machine) | Support boundaries of the cloud site |
 | [Agents and tools with Foundry Local on Arc-connected AKS](https://learn.microsoft.com/en-us/azure/azure-arc/agents-tools-foundry-local/quickstart-edge-rag) | Cloud evaluation path for Foundry Local |

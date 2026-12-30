@@ -1,6 +1,6 @@
 # 16. Getting started
 
-This guide describes one path from an empty Azure subscription to a running deployment of the reference implementation, its verification and its removal. Use `./deploy.sh` and its [command table](../scripts/README.md#azure-operations-command-table).
+This guide describes a path from an empty resource group to a running deployment of the reference implementation, its verification and removal. Use `./deploy.sh` and its [command table](../scripts/README.md#azure-operations-command-table).
 
 The deployment is a test environment. Its cloud zone runs in an Azure region, and its local zone runs as a Tier A site on Azure virtual machines with K3s, connected to Azure Arc ([section 12.5](12-test-environment.md#125-tier-a-design)). An optional Tier B run adds a nested Azure Local instance ([section 12.4](12-test-environment.md#124-recommended-strategy-test-tiers)). Everything lives in one resource group of one subscription. The [known limitations](15-implementation-plan.md#known-limitations) list what the deployment does not test.
 
@@ -11,9 +11,9 @@ The deployment is a test environment. Its cloud zone runs in an Azure region, an
 | Subscription | A dedicated subscription. The person who runs the setup holds Owner, or Contributor together with User Access Administrator or Role Based Access Control Administrator, without conditions |
 | Directory | The same person can read the service principals of the directory. External guest accounts often cannot |
 | Quota | In the region of the test environment (`swedencentral` by default): 20 vCPUs of the Dsv6 family, 32 vCPUs of the Esv6 family for Tier B only, 52 regional vCPUs in total, and 10 capacity units of `gpt-5.4-mini` with the `DataZoneStandard` deployment type. The setup reports the free quota and what to request; it never requests quota. The sizes come from the test parameter files ([section 12.9](12-test-environment.md#requirements)) |
-| Subscription policy | No automation that disables shared key access or public network access of storage accounts. Any external VM stop schedule must exclude Tier B Azure Local resources and may stop Tier A nodes and ordinary test virtual machines ([section 12.8](12-test-environment.md#128-risks-and-limits)) |
-| Tools | Azure CLI, `jq` and Bash 4 or later, in Azure Cloud Shell (Bash), Linux or WSL. Optional federation also needs `curl` and, unless using `--skip-github`, the GitHub CLI signed in with administration rights on the repository |
-| Repository | A fork that the subscription owner controls, cloned locally. Optional federation trusts the explicitly named repository's `main` branch |
+| Subscription policy | No automation that disables shared key access or public network access of storage accounts. Some subscriptions schedule regular virtual machines to stop; redeploy a Tier A site if its node is stopped ([section 12.8](12-test-environment.md#128-risks-and-limits)) |
+| Tools | Azure CLI, Git, `jq`, Python 3 and Bash 4 or later, in Azure Cloud Shell (Bash), Linux or WSL. Optional federation also needs `curl` and, unless using `--skip-github`, the GitHub CLI signed in with administration rights on the repository |
+| Repository | A clean Git checkout whose HTTPS origin is accessible to the operator and the build machine and contains the selected commit. A GitHub account or workflow is not required |
 
 GPU sizes are parameters of the site adapters. The test parameter files use general-purpose sizes, so no GPU quota is needed.
 
@@ -22,38 +22,67 @@ GPU sizes are parameters of the site adapters. The test parameter files use gene
 The subscription owner runs the setup once from the root of the clone:
 
 ```bash
-az login --tenant <tenant ID>    # not needed in Cloud Shell
-az account set --subscription <subscription ID>
-./deploy.sh --subscription <subscription ID> --resource-group <resource group> --location <region> prepare
+az login --tenant <tenant-id>    # not needed in Cloud Shell
+az account set --subscription <subscription-id>
+cp deploy.env.example deploy.env
+# Edit deploy.env for the target subscription, location and resource group.
+./deploy.sh prepare
+./deploy.sh check
 ```
 
-Federation is not enabled by `prepare`. To opt in, sign in with `gh auth login` or use `--skip-github`, then run `./deploy.sh github-federation --repo <owner>/<repository>` with the same subscription, resource group and location options. Review and confirm both displayed subjects. For non-interactive use, review the subjects first and pass `--confirm-subjects`, or use the global `--yes` option.
-
-The preparation and optional federation setup create or check the following items:
+`prepare` creates or checks the following Azure resources:
 
 | Item | Content |
 | --- | --- |
 | Resource providers | Registration of the providers that the deployments use; the setup waits for progress until all are registered |
-| Resource group | `rg-critical-path-test` by default (`--resource-group`), in `swedencentral` by default (`--location`), with tags for the project, the purpose and the object IDs of the Azure Local and Kubernetes runtime service principals |
-| Identity | Optional user-assigned managed identity `id-critical-path-github` by default; `./deploy.sh github-federation --identity-name <name>` selects another name, recorded in the resource group tag `cpPipelineIdentityName` |
-| Federated credentials | Optional federation creates two credentials for the `main` branch, one by names and one by immutable owner and repository IDs |
-| Role assignments | Optional federation grants Contributor and a constrained Role Based Access Control Administrator on the resource group, and Reader on the subscription |
-| Repository variables | Optional federation sets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` and `AZURE_LOCATION` |
+| Resource group | The configured group and location, with tags for the project, the purpose and the object IDs of the Azure Local and Kubernetes runtime service principals when available |
 
 A second run changes nothing when the setup is correct:
 
 | Mode | Effect |
 | --- | --- |
 | `./deploy.sh prepare` | Prepares the resource group without GitHub federation |
-| `./deploy.sh check` | Checks preparation and capabilities without changes. Existing federation credentials are reported as unverified, without contacting GitHub |
-| `./deploy.sh github-federation --repo <owner>/<repository> --check` | Checks the identity, expected credentials and the entire credential inventory against the explicit repository; unexpected credentials are gaps |
-| `./deploy.sh github-federation --repo <owner>/<repository> --skip-github` | Prints the five repository variables instead of setting them |
+| `./deploy.sh check` | Checks preparation and capabilities without changes |
 
-Request any missing quota in the Azure portal before deployment. `--repo` is required for federation and has no default.
+Request any missing quota in the Azure portal before deployment.
+
+### Optional GitHub federation
+
+Federation is not enabled by `prepare` and is not required for deployment. To opt in to unattended GitHub Actions, sign in with `gh auth login` or use `--skip-github`, then run `./deploy.sh github-federation --repo <owner>/<repository>` with the same subscription, resource group and location settings. Review and confirm both displayed subjects. For non-interactive use, review the subjects first and pass `--confirm-subjects`, or use the global `--yes` option. The repository name is required and has no default.
+
+| Item or mode | Optional federation behaviour |
+| --- | --- |
+| Identity | Creates a user-assigned managed identity named `id-critical-path-github` by default; `--identity-name <name>` selects another name |
+| Federated credentials | Creates two credentials for the `main` branch, one by repository names and one by immutable owner and repository IDs |
+| Role assignments | Grants Contributor and a constrained Role Based Access Control Administrator role on the resource group, and Reader on the subscription |
+| Repository variables | Sets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` and `AZURE_LOCATION` |
+| `./deploy.sh github-federation --repo <owner>/<repository> --check` | Checks the identity, expected credentials and full credential inventory; unexpected credentials are gaps |
+| `./deploy.sh github-federation --repo <owner>/<repository> --skip-github` | Prints the five repository variables for manual configuration |
+
+### Configuration
+
+The configuration file contains unquoted `KEY=value` lines. Environment variables override file values; command-line options override both. The file is not executed as a shell script. `--config <path>` selects another file.
+
+| Variable | Required | Default and purpose |
+| --- | --- | --- |
+| `AZURE_SUBSCRIPTION_ID` | Yes | Target subscription ID; must match the signed-in Azure CLI subscription |
+| `AZURE_LOCATION` | Yes | Azure region of the resource group |
+| `AZURE_RESOURCE_GROUP` | Yes | Resource group for every layer |
+| `TIER_B_INSTANCE_REGION` | No | `westeurope`; Azure Local instance registration region |
+| `TIER_B_VM_SIZE` | No | `Standard_E32s_v6`; Tier B host size |
+| `CP_DEPLOYER_OBJECT_ID` | No | Detected signed-in principal; override when principal detection is not possible |
+| `CP_STALL_SECONDS` | No | `1200`; default progress timeout in seconds |
+| `CP_IMAGE_STALL_SECONDS` | No | `1800`; image import progress timeout |
+| `CP_VM_RUN_COMMAND_STALL_SECONDS` | No | `1200`; VM run command progress timeout |
+| `CP_NOTIFICATION_STALL_SECONDS` | No | `300`; notification progress timeout |
+| `CP_PROVISIONING_STALL_SECONDS` | No | `900`; provisioning progress timeout |
+| `CP_RELEASE_VERSION` | No | Derived from the source commit and current time; set a stable value before deployment if the same release must be resumed |
+
+For authenticated Docker Hub imports, set both `CP_DOCKERHUB_USERNAME` and `CP_DOCKERHUB_TOKEN` in the operator shell, not in the file. Leave both unset for anonymous imports.
 
 ## 16.3 Deploy
 
-Run the commands from the repository root in this order, and wait for each result before the next one.
+From the repository root, run `./deploy.sh up` to deploy all Tier A layers. Add `--tier-b` to include the nested Azure Local site. Record the run ID printed by the command for verification. The command performs the following stages in order; durations are indicative measurements, not deadlines.
 
 | Step | Command | Result | Duration in the reference test subscription |
 | --- | --- | --- | --- |
@@ -61,8 +90,8 @@ Run the commands from the repository root in this order, and wait for each resul
 | 2 | `./deploy.sh platform-up` | Shared platform: Service Bus, private registry, build machine, Key Vault, private DNS and resolver | About 9 minutes for a new platform |
 | 3 | `./deploy.sh mirror-images`, then `./deploy.sh registry-check` | Imports the pinned site images and charts into the private registry and checks that only the build machine reaches it | About 20 minutes |
 | 4 | `./deploy.sh build-release` | Builds and publishes a signed release on the build machine; the result names the release version | About 10 minutes |
-| 5 | `./deploy.sh cloud-zone-up <version>`, then `./deploy.sh cloud-smoke` | Cloud zone and a smoke test of its model endpoints | About 52 minutes for a new cloud zone, which creates API Management; about 23 minutes for an update |
-| 6 | `./deploy.sh site-up <run> <version>` | A Tier A site under the run ID `<run>`; an optional third argument selects the profile (`lean`, `gpu` or `fidelity`; the test deploys `lean`) | About 30 minutes for a new site; about 20 minutes for an update |
+| 5 | `./deploy.sh cloud-zone-up <version>`, then `./deploy.sh cloud-smoke` | Cloud zone and a smoke test of its model endpoints | About 23 to 52 minutes, from an update to a new cloud zone |
+| 6 | `./deploy.sh site-up <run> <version>` | A Tier A site under the run ID `<run>`; an optional third argument selects the profile (`lean`, `gpu` or `fidelity`; the test deploys `lean`) | About 20 to 30 minutes, from an update to a new site |
 
 For authenticated Docker Hub imports in step 3, set both `CP_DOCKERHUB_USERNAME` and
 `CP_DOCKERHUB_TOKEN` to non-empty values in the operator shell. Obtain the token securely without
@@ -79,7 +108,7 @@ The release version is optional for `./deploy.sh cloud-zone-up` and `./deploy.sh
 
 ### Optional Tier B
 
-Tier B deploys a nested Azure Local instance and an Azure Local site. It needs the Esv6 quota and a subscription without the automation described in the prerequisites.
+Tier B deploys a nested Azure Local instance and an Azure Local site. It needs the Esv6 quota.
 
 | Step | Command | Result |
 | --- | --- | --- |
@@ -102,15 +131,19 @@ the printed reason allow it.
 
 ## 16.4 Verify
 
+Run `./deploy.sh verify <run>` for the Tier A checks, including the end-to-end run. Add `--tier-b` to run the Tier B checks as well. The command runs isolation, public exchange, release signature and admission, telemetry, link loss, incident and extension checks in addition to the tests below.
+
 | Command | What it verifies |
 | --- | --- |
 | `./deploy.sh tier-a-test <run>` | The signed Tier A test job on the site, with content-free results |
 | `./deploy.sh tier-a-e2e <run>` | The hello-world partner message through approval, commit, read-back and ledger verification on the Tier A site. About 30 to 35 minutes |
 | `./deploy.sh tier-b-e2e <run>` | The hello-world partner message through approval, commit, read-back and ledger verification on the Tier B site. About 30 minutes |
-| `./deploy.sh tier-b-policy-check <run>` | The Azure Policy and Gatekeeper admission check on the Tier B site. It passed installation and enforcement; the test installed 1.21.0 without a version pin on the stable release train. About 15 minutes |
+| `./deploy.sh tier-b-policy-check <run>` | The Azure Policy and Gatekeeper admission check on the Tier B site. About 15 minutes |
 | `./deploy.sh tier-b-audit-diagnostics <run>` | The Tier B Kubernetes audit and collector diagnostic read. It separately checks workspace tables and the diagnostic setting. About 2 minutes |
 
 The infrastructure guide lists further checks of the Tier A site (isolation, public exchange access, release signature and admission, telemetry, link loss and the incident drill); the order is in the [test session](../infra/README.md#test-session). Read-only commands locate the cause of a failure without changes: `./deploy.sh status`, `./deploy.sh site-diagnostics <run>`, `./deploy.sh site-flow-state <run>`, `./deploy.sh flow-diagnostics <minutes>`, `./deploy.sh tier-b-status <run>` and `./deploy.sh tier-b-site-diagnostics <run>`.
+
+Each command ends with `RESULT command=<command> status=<status> exit=<code>`. Exit code 4 means progress stalled; investigate with the read-only diagnostics before retrying. Exit code 75 means the operation is incomplete or interrupted, and the result includes a `resume` field. Resume with `./deploy.sh` and the printed arguments after checking the reported state. Deployment stages reconcile existing Azure state, and safe idempotent operations can be repeated; do not blindly repeat an operation that requests manual continuation. Set `CP_RELEASE_VERSION` before the first `up` and keep it unchanged when resuming: otherwise a later invocation derives a new release version and run ID.
 
 ## 16.5 What the result shows
 
@@ -118,7 +151,7 @@ A passing run shows that the framework, the deployment units and the zone exchan
 
 ## 16.6 Remove the deployment
 
-Every Tier A run ends with its removal. Remove in the reverse order of the deployment, and wait for each command:
+Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform, sweep leftovers, list soft-deleted resources and check that the resource group is empty. `./deploy.sh down` without `--all` removes runs only. Run `./deploy.sh verify-empty` to repeat the resource and role-assignment check. The individual removal steps are:
 
 | Step | Command | Removes |
 | --- | --- | --- |
@@ -128,6 +161,39 @@ Every Tier A run ends with its removal. Remove in the reverse order of the deplo
 | 4 | `./deploy.sh platform-down` | The platform, after the dependent stacks are removed |
 | 5 | `./deploy.sh status`, then `./deploy.sh sweep` | Lists leftovers, then removes stale or abandoned site runs |
 | 6 | `./deploy.sh soft-deleted` | Lists soft-deleted Key Vaults, Azure AI services accounts, API Management services and Log Analytics workspaces. `./deploy.sh soft-deleted purge` requires subscription-level rights; bootstrap can optionally grant the narrowly scoped purge role |
+
+`./deploy.sh down --all --purge` additionally requests purge of supported soft-deleted resources. Review the list first: some resources, including Azure Local vaults, require manual review and are not purged automatically.
+
+Azure Local provisioning started by the Tier B LocalBox deployment can leave a `Microsoft.RecoveryServices/vaults` resource named `RSVault-<suffix>` in the resource group. No `./deploy.sh` command currently removes this vault. After all deployment stacks are removed, find the vault and its protected items:
+
+```bash
+RG='<resource-group>'
+az resource list --resource-group "$RG" \
+  --resource-type Microsoft.RecoveryServices/vaults \
+  --query '[].name' --output tsv
+VAULT='<vault-name>'
+for type in AzureIaasVM MAB AzureStorage AzureWorkload; do
+  az backup item list --resource-group "$RG" --vault-name "$VAULT" \
+    --backup-management-type "$type" \
+    --query '[].{item:name,resourceId:id}' --output table
+done
+```
+
+For each protected item, first confirm that its backup data can be deleted. Then stop protection and request backup-data deletion using its resource ID from the listing:
+
+```bash
+az backup protection disable --ids '<item-resource-id>' \
+  --delete-backup-data true --yes
+```
+
+This deletes recovery points. Azure Backup retains soft-deleted data for its configured retention period, 14 days by default; the vault cannot be deleted while protected or soft-deleted items remain. Wait until that period has elapsed and the vault reports no backup items, then delete the vault:
+
+```bash
+az backup vault delete --resource-group "$RG" --name "$VAULT"
+./deploy.sh verify-empty
+```
+
+`verify-empty` must pass before the resource group is empty. This manual Recovery Services vault cleanup is an operations gap for a follow-up deployment command.
 
 ### Troubleshooting Tier B removal
 
@@ -141,7 +207,7 @@ the resource-specific delete and an ordinary Azure Resource Manager delete. If
 both are refused, remove the resource in the Azure portal and open a support
 request if the provider refuses.
 
-After `./deploy.sh down --all`, run `./deploy.sh retire` to preview retirement. Once all stacks and other resources are removed, `./deploy.sh --yes retire` removes the optional identity's role assignments and deletes the resource group and identity. Review `./deploy.sh soft-deleted` before retirement; soft-deleted resources are not purged by retirement. [Section 12.9](12-test-environment.md#moving-the-test-environment-to-another-subscription) describes the move to another subscription.
+Keep the empty resource group if it will be reused. To remove the group too, run `./deploy.sh retire` to preview retirement. Once all stacks and other resources are removed, `./deploy.sh --yes retire` removes the optional identity's role assignments and deletes the resource group and identity. Review `./deploy.sh soft-deleted` before retirement; soft-deleted resources are not purged by retirement. [Section 12.9](12-test-environment.md#moving-the-test-environment-to-another-subscription) describes the move to another subscription.
 
 ---
 

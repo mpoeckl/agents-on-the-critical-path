@@ -61,7 +61,7 @@ recomputes the gate against the frozen baseline and removes the containers.
 
 ## Tier B test register
 
-The ingress load balancer check in `/azure tier-b-e2e <run>` waits for the
+The ingress load balancer check in `./deploy.sh tier-b-e2e <run>` waits for the
 networking extension, MetalLB speaker and controller, and ready ingress
 endpoints before probing from the SQL Server VM. The operator TLS probe retries
 for up to 300 seconds, at least 20 seconds apart, within the remaining command

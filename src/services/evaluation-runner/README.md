@@ -98,17 +98,12 @@ The rules-only integration test writes
 `samples/hello-world/evaluation/hello-v1.rules-only.report.json` only when explicitly
 run with `FREEZE_BASELINE=1`; the frozen file remains the M3 baseline.
 
-After `scripts/dev-setup.sh`, run `bash scripts/evaluate-agents.sh` for the
+Run `bash scripts/evaluate-agents.sh` for the
 on-demand evaluation with the pinned inner-loop model. It starts and removes the
 inner loop and model, writes `hello-v1.hello-explorer.report.json` under
 `EVALUATION_REPORT_DIRECTORY` (or a temporary directory), and recomputes the gate
 against the frozen rules-only report. The resulting report is evaluation evidence,
-not a baseline. The supervisor commits it as
-`samples/hello-world/evaluation/hello-v1.hello-explorer.report.json` and records
-the result in `evaluationResults` for the model in `config/models/register.yaml`.
-The `/azure evaluate-agents` operations command runs this script on the runner
-without changing Azure resources and posts the gate result, measures, run time and
-report file in a nested collapsed block.
+not a baseline.
 
 ---
 

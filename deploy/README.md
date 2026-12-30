@@ -87,11 +87,9 @@ Flux to replace the completed job when its immutable pod template changes; an
 unchanged job is not guaranteed to run again. The release build must arrange
 for a template change when provisioning needs to run again. The SQL
 configuration forces TLS 1.2 and encryption. SQL Server certificate renewal
-may require a SQL pod restart. The SQL Server container drops every capability
-except `NET_BIND_SERVICE`: the `sqlservr` binary carries that file capability
-and cannot start without it
-([mssql-docker issue 769](https://github.com/microsoft/mssql-docker/issues/769));
-the restricted Pod Security Standard permits exactly this addition.
+may require a SQL pod restart. The SQL Server container drops every capability except `NET_BIND_SERVICE`:
+the `sqlservr` binary carries that file capability and cannot start without
+it. The restricted Pod Security Standard permits exactly this addition.
 The cloud `local-data-external` overlay contains only the provisioning job and
 its configuration, without the SQL Server container. Fidelity selects it for
 the external SQL Server.
@@ -289,7 +287,7 @@ has no rights in other namespaces. The build also publishes a copy of the comple
 `<version>-invalid`, changes only the marker to that value, and signs the copy
 with a temporary key that is discarded on the build machine.
 
-`/azure release-signature-check <run>` temporarily points the namespace's Flux
+`./deploy.sh release-signature-check <run>` temporarily points the namespace's Flux
 source at that copy. The check confirms the OCI source reports that no
 matching signature was found, the workload's applied revision does not change
 and the marker retains the deployed release version. A verification key that
@@ -304,8 +302,8 @@ demonstrates that Flux does not apply a release whose signature is invalid.
 ## Tier A test job
 
 The `tier-a-tests` namespace contains an on-demand Job, not a deployment-time
-release. `/azure site-up <run> <version>` therefore does not run these tests or
-fail because of them. Start a test with `/azure tier-a-test <run>` after the
+release. `./deploy.sh site-up <run> <version>` therefore does not run these tests or
+fail because of them. Start a test with `./deploy.sh tier-a-test <run>` after the
 site stack and release have succeeded. The command creates a unique
 `SITE_TEST_RUN`, applies the signed release configuration, waits for the Job
 and its result logs in the platform workspace, prints a table and removes the

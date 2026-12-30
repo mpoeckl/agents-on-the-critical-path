@@ -41,7 +41,7 @@ default is `westeurope`.
 Only one Tier B run can exist in the resource group at a time because LocalBox
 uses fixed Azure Local resource names.
 
-1. `/azure tier-b-up <run> [<instance region>] [--force]` deploys the host and
+1. `./deploy.sh tier-b-up <run> [<instance region>] [--force]` deploys the host and
    waits for its bootstrap extension to succeed, then removes the extension.
    The command deadline is 110 minutes. Its progress-based bootstrap wait
    considers the operation stalled after 1200 seconds without a change;
@@ -56,13 +56,10 @@ uses fixed Azure Local resource names.
    If the version or safety evidence is unavailable, remove the run with
    `./deploy.sh tier-b-down <run>`.
    The nested build then takes about five to six hours.
-2. `/azure tier-b-status <run>` reports the allowlisted progress and state
+2. `./deploy.sh tier-b-status <run>` reports the allowlisted progress and state
    fields without exposing logs or credentials. Its deadline is 15 minutes.
-   It also lists the power operations of the host VM from the activity log
-   of the last two days, with the kind of caller but never its name, the
-   auto-shutdown schedules in the resource group and the policy assignments
-   whose names refer to shutting down machines. The Tier B host is not covered
-   by the nightly stop; that stop applies to regular VMs, including Tier A nodes.
+   It also lists host VM power operations from the activity log, with the kind
+   of caller but never its name.
    For failed validation and deployment steps it prints a fixed category of
    the step's detail, never the detail itself. It also lists the shared key
    access, public network access, default network rule and minimum TLS
@@ -70,7 +67,7 @@ uses fixed Azure Local resource names.
    the two-node instance, the writes to that account in the last day with
    the kind of caller, and the policy assignments that refer to storage or
    key-based access.
-3. `/azure tier-b-down <run>` removes the LocalBox resources, including the
+3. `./deploy.sh tier-b-down <run>` removes the LocalBox resources, including the
    resources on the `jumpstart` custom location, the `localb<hex>` attestation
    provider and the run's top-level Arc SQL Server instances. Provisioned
    clusters, network interfaces and virtual machines are removed before gallery
@@ -105,7 +102,7 @@ uses fixed Azure Local resource names.
    replaces the secret with a disabled random value. It lists role
    assignments without principal names, so it needs no directory access.
 
-After the host deployment succeeds, `/azure tier-b-site-up <run> <release
+After the host deployment succeeds, `./deploy.sh tier-b-site-up <run> <release
 version>` requires a deployed host, succeeded platform and cloud-zone stacks,
 an existing release, and a platform vault that allows template deployment. It
 checks the release and the pinned Kubernetes and extension versions before
@@ -222,9 +219,9 @@ previous run stopped.
 
 The VM retains the `cpadmin` login, mixed authentication, TCP port 1433, the
 inbound firewall rule limited to the logical network and pod range, and the
-new server certificate with its private key. The temporary PFX, its password
-and the Kubernetes certificate resources are removed from the runner and
-cluster.
+new server certificate with its private key. The temporary PFX and password
+files are removed from the operator's command environment; the Kubernetes
+certificate resources are removed from the cluster.
 
 The Tier B end-to-end ingress check uses Azure Arc Run Command on the SQL
 Server VM to verify TLS reachability from the operator network. It also checks
@@ -243,14 +240,14 @@ cannot be read. Node names pass through `safe_name`.
 `announcing-node-hosts-endpoint=yes|no|unknown` states whether the announcing
 node hosts a ready endpoint; missing node evidence gives `unknown`.
 
-The Tier B gateway uses workload identity because the test pipeline cannot
-register an application; the adapter enables the OIDC issuer and workload
+The Tier B gateway uses workload identity because the reference environment does
+not register an application; the adapter enables the OIDC issuer and workload
 identity when the cluster is created. This AKS enabled by Azure Arc feature is
 in preview, so this test does not exercise the default certificate credential.
 At the maximum run time, the command exits 75 and prints the resume command in
 its `RESULT` line. The operator reruns it.
 
-Run `/azure tier-b-e2e <run>` after the site releases are resumed and every
+Run `./deploy.sh tier-b-e2e <run>` after the site releases are resumed and every
 Flux configuration is compliant. The command temporarily adds the test
 release, runs the test tools through Azure Arc cluster connect, and removes
 the release and temporary resources on exit. Partner submission runs on the
@@ -263,7 +260,7 @@ if it started it.
 The exchange queues are shared by all sites. A cloud site with a release
 configuration would compete for the same flow messages, so the end-to-end
 command refuses to run while such a site exists. Remove it with
-`/azure site-down <run>` first.
+`./deploy.sh site-down <run>` first.
 
 The nested network follows LocalBox's AKS configuration: switch
 `ConvergedSwitch(compute_management)`, VLAN 110, prefix `10.10.0.0/24`,
@@ -284,10 +281,10 @@ assignment: the extension service refused every version tried (1.17.1 and
 1.21.0) for the nested AKS on Azure Local cluster with Kubernetes 1.33.5, and a
 refused extension fails every later update of the site stack. The admission
 policies of the platform source still verify image signatures and the registry
-of every unit image. `/azure tier-b-site-diagnostics <run>` lists the extension
+of every unit image. `./deploy.sh tier-b-site-diagnostics <run>` lists the extension
 versions that Azure offers for the cluster.
 
-`/azure tier-b-policy-check <run>` uses the digest-pinned `tier-a-tests`
+`./deploy.sh tier-b-policy-check <run>` uses the digest-pinned `tier-a-tests`
 release image for its probe in `tier-a-tests`. Before creating the temporary
 assignment, it checks that the same pod is admitted by a server-side dry run.
 The result table reports `probe admitted without constraint` as Yes, No or
@@ -296,27 +293,27 @@ image; the check then requires a denial by its Gatekeeper constraint and removes
 the assignment on exit. Do not run this check while a Tier A test job runs in
 `tier-a-tests`, because the temporary assignment denies that job's image.
 
-`/azure tier-b-k8s-upgrade <run> [<version>]` upgrades the control plane and
+`./deploy.sh tier-b-k8s-upgrade <run> [<version>]` upgrades the control plane and
 node pools to an offered Kubernetes version, then reports their versions, Arc
 connection and Flux compliance. A node pool without its own reported version
 shows the control plane version as inherited. Read failures identify the step
 and, when available, a safe error code. The upgrade wait treats 3600 seconds
 without a change in cluster, pool or available node progress as stalled;
 `CP_UPGRADE_STALL_SECONDS` overrides this limit. Run it as the last test on a site,
-followed by `/azure tier-b-e2e <run>`, before removing the site. The site stack
-retains its pinned version, so a later `/azure tier-b-site-up` over the upgraded
+followed by `./deploy.sh tier-b-e2e <run>`, before removing the site. The site stack
+retains its pinned version, so a later `./deploy.sh tier-b-site-up` over the upgraded
 cluster is not supported.
 
-Use `/azure tier-b-status <run>` to inspect host and site progress, including
+Use `./deploy.sh tier-b-status <run>` to inspect host and site progress, including
 whether workload releases are suspended, the compliance of every Flux
 configuration and the Flux objects that are not compliant, with their `Ready`
 condition.
-When a wait for Flux compliance ends without success, `/azure tier-b-site-up`
+When a wait for Flux compliance ends without success, `./deploy.sh tier-b-site-up`
 prints the same objects and, read through the cluster-connect proxy, the pods
 and Flux objects that are not ready and the latest warning events of the
 cluster. Diagnostic messages mask tokens, identifiers, IPv4 addresses and long
 encoded values; container logs and terminated container messages are not printed.
-`/azure tier-b-site-diagnostics <run>` reports the same at any time without
+`./deploy.sh tier-b-site-diagnostics <run>` reports the same at any time without
 changing the site. For each model server container that restarts or is not
 ready, it reads up to 2000 lines of the previous log, or the current log if
 that read fails. It prints the first 25 failure lines, the first 15 non-failure
@@ -331,28 +328,23 @@ alongside Container insights records. It also reports the workspace's daily inge
 cap, ingestion status and next reset, and the billable volume of the last 24
 hours for the ten largest data types: when the cap is reached, every table
 stops at the same time until the reset.
-On 14 December 2026, the corrected read confirmed that the connected cluster's
-`kubernetes-audit` setting enabled `kube-audit-admin` for the platform workspace.
-The preceding 24 hours had 545 records in the case-sensitive Log Analytics table
-`ArcK8sAuditAdmin`; `ArcK8sAudit` and `ArcK8sControlPlane` were empty and
-`AzureDiagnostics` was absent. This table evidence is consistent with the
-`Dedicated` destination configured by the site template. The extension and
-category response alone do not prove audit delivery; the resource-specific
-table evidence is required.
+The configured `kube-audit-admin` category uses the resource-specific
+`ArcK8sAuditAdmin` table. Extension and category settings alone do not prove
+audit delivery; verify that records arrive in the table.
 For the Container insights agent it reports the Azure Monitor extension's state,
 version, setting names and status codes, each associated data collection rule
 with its streams, whether it names an endpoint and its transformed flows, and,
 through the proxy, the agent's workloads, pods, last terminations, probe
 messages and events with the masked script that a cloud site runs on its node,
 without log lines or configuration values.
-`/azure tier-b-site-down <run>` removes the site stack, the site's Arc SQL
+`./deploy.sh tier-b-site-down <run>` removes the site stack, the site's Arc SQL
 Server instances after its SQL Server VM, waiting for each instance to disappear
 and checking again for late registrations, the SQL image import disk,
 run-specific registry token and temporary SQL administrator secret, while
-retaining the reusable SQL gallery image. `/azure tier-b-down <run>` also
+retaining the reusable SQL gallery image. `./deploy.sh tier-b-down <run>` also
 removes the site first when it is still present.
 
-Every run must end with `/azure tier-b-down <run>`. The indicative cost is
+Every run must end with `./deploy.sh tier-b-down <run>`. The indicative cost is
 about USD 29 to 40 for an eight to ten hour run, for the host VM only.
 
 The host carries no governance exemption tags: with both `CostControl` and
@@ -362,11 +354,10 @@ group.
 
 ## Risks
 
-Jumpstart LocalBox is in maintenance mode. LocalBox downloads its Azure Local
-disk images from hosted storage, which has failed intermittently
-([upstream issue 3580](https://github.com/microsoft/azure_arc/issues/3580)).
-Virtual deployments are for evaluation and education, not production, and
-are not supported for production use.
+Jumpstart LocalBox is in maintenance mode. It downloads its Azure Local disk
+images from hosted storage, so image availability is an upstream dependency.
+Virtual deployments are for evaluation and education, not production, and are
+not supported for production use.
 
 ## Attribution
 

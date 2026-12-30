@@ -19,7 +19,7 @@ defaults to empty for adapters that do not use the platform endpoint.
 The site commands also read `telemetryDataCollectionRuleId`,
 `telemetryLogsEndpoint`, `telemetryTracesEndpoint` and
 `telemetryMetricsEndpoint` from `cp-platform` whenever they are present.
-`/azure site-up` requires all four outputs and reports that `/azure platform-up`
+`./deploy.sh site-up` requires all four outputs and reports that `./deploy.sh platform-up`
 must be run if one is missing; the other site commands pass empty values when
 an output is absent. The data collection rule scopes the collector's role
 assignment, the three endpoints go to the `telemetry-collector` release
@@ -55,11 +55,11 @@ select a non-empty tag for an application namespace. The value is an object
 mapping namespace names to objects containing only `tag`; all other release
 namespaces continue to use the signed release digest or tag. The
 `release-check` override is used only temporarily by
-`/azure release-signature-check <run>`. That command proves that Flux refuses
+`./deploy.sh release-signature-check <run>`. That command proves that Flux refuses
 the release copy with an invalid signature, keeps the marker and applied
 revision unchanged, and restores the configuration afterwards.
 
-`/azure release-admission-check <run>` uses the same temporary override for
+`./deploy.sh release-admission-check <run>` uses the same temporary override for
 the two validly signed admission probe copies. It checks that admission refuses
 the other unit's image and that the `release-check` Flux identity cannot change
 the `restrict-unit-images` policy, then restores the release configuration.
@@ -73,7 +73,12 @@ source, as names, states and reason codes.
 The command deploys the site in phase one and configures the cluster in phase
 two:
 
-`/azure telemetry-canary-check <run>` runs the telemetry canary from the suspended
+Some subscription automation deallocates regular VMs, including Tier A site
+nodes. If automation stops a Tier A node, remove the site with
+`./deploy.sh site-down <run>` and deploy it again rather than trying to resume
+the stopped site.
+
+`./deploy.sh telemetry-canary-check <run>` runs the telemetry canary from the suspended
 `workflow-host` job and the cloud Container Apps job. Each probe sends filtered
 positive controls and raw OTLP controls alongside the canary fields. The check
 requires controls in `OTelSpans`, `OTelLogs` and the Azure Monitor workspace
@@ -253,7 +258,7 @@ platform's container-log collection scope but is deliberately excluded from
 the site's deployment-time Flux configurations, so a failed test cannot fail
 `site-up`.
 
-`/azure tier-a-test <run>` checks the site's successful stack and reads its
+`./deploy.sh tier-a-test <run>` checks the site's successful stack and reads its
 release source and signature verification settings from the existing Flux
 configurations. It then updates the site stack with a unique test run ID and
 `registryDataHost` as extra variables for `tier-a-tests` only. This keeps the
@@ -266,7 +271,7 @@ The job also checks that `decision-service`, `tool-gateway` and
 audience, and with the test job's own service account for an operation outside
 the permission matrix, as required by section 9.10.
 
-`/azure tier-a-e2e <run>` first checks that the cloud-zone apps use the same
+`./deploy.sh tier-a-e2e <run>` first checks that the cloud-zone apps use the same
 image references as the site's pinned release, then runs the Tier A checks
 while retaining their namespace configuration for the end-to-end Job. It grants
 the site identity access to only the three partner test secrets and removes
@@ -276,10 +281,9 @@ read-back and reconciliation, and 15 minutes for ledger verification; these
 limits follow the pipeline in section 12.5 and the verification runner's
 300-second active-job wait and 600-second verification wait. The command
 removes the Job, test identities and namespace configuration on completion,
-failure or signal. It reports only step outcomes, elapsed time and opaque
-identifiers.
+failure or signal. It reports only step outcomes and elapsed time.
 
-`/azure link-loss-check <run>` runs the Tier A checks, prepares the site test
+`./deploy.sh link-loss-check <run>` runs the Tier A checks, prepares the site test
 helpers and signing keys, pauses intake and checks for an idle site before
 submitting a partner test message. After confirming receipt, it narrows the
 kill switch to the Service Bus private endpoint, denies connections and
@@ -292,19 +296,15 @@ checks that delivery resumes without duplicates. Cleanup restores intake,
 resolves any remaining test decision and removes the test resources. The
 command has a 110-minute deadline and reports content-free results.
 
-`/azure incident-drill <run>` records a synthetic near miss with the
-use-case owner and severity, turns off the agent step, and places the case
-under a legal hold. The use-case owner operates the decision switches, the
-records manager sets and releases the hold, and an auditor reads the proposal
-and audit records. At the tabletop, participants assess notification duties
-and discuss root cause and correction. The command runs the evaluation gate
-before restoring the agent step, then rejects the test decision and restores
-the prior switches. The reference implementation has no incident store, so
-the command output is the record of the tabletop; adopters keep real incidents
-in their own incident process. Cleanup releases the hold, restores the
-switches, removes the test jobs and keys, removes temporary role assignments
-and restores the Tier A configuration. The command has a 100-minute deadline
-and reports content-free results.
+`./deploy.sh incident-drill <run>` performs a synthetic near-miss exercise:
+it turns off the agent step, places the test case under a legal hold, runs the
+evaluation gate before restoring the agent step, rejects the test decision and
+restores the prior switches. The reference implementation has no incident
+store, so the command output is the exercise record; adopters keep real
+incidents in their own incident process. Cleanup releases the hold, restores
+the switches, removes the test jobs and keys, removes temporary role
+assignments and restores the Tier A configuration. The command has a
+100-minute deadline and reports content-free results.
 
 Tier A tests assume exclusive use: Azure operations run one at a time, each
 site belongs to one run, and only test commands use the partner path.
@@ -393,7 +393,7 @@ Offline tests substitute child scripts with `CP_COMMAND_DIR` and set
 `CP_WAIT_INTERVAL=0` to avoid polling delays.
 
 `./deploy.sh site-whatif lean`, `./deploy.sh site-whatif gpu` and `./deploy.sh site-whatif fidelity` compile their respective
-site parameters for the placeholder run `r000000` and report counts by resource
+site parameters for the placeholder run `<run>` and report counts by resource
 type and change type. They do not write a join secret or deploy resources. A
 failed preview reports the outer and inner error codes of the what-if, never its
 messages. The persistent platform and cloud-zone stacks must already have
@@ -539,7 +539,7 @@ The node subnet has no default outbound access. The subnet NSG permits traffic
 within the site CIDR, denies inbound traffic from the internet and other
 peered virtual networks. Lean and GPU send outbound traffic through the NAT gateway.
 The outbound `kill-switch` rule has priority 100 and allows traffic to
-`privateEndpointPrefix`. During `/azure link-loss-check <run>`, the command
+`privateEndpointPrefix`. During `./deploy.sh link-loss-check <run>`, the command
 narrows the rule to the Service Bus private endpoint IPv4 address and sets its
 access to `Deny`, blocking new exchange connections without blocking other
 private endpoints. It restores the original allow rule after the fault.
@@ -588,7 +588,7 @@ data out for these machines, so they keep the document they were created with.
 A change to first boot reaches only machines created afterwards, which in
 practice means a new run.
 
-Run `/azure site-isolation-check <run>` after the site stack succeeds. It checks
+Run `./deploy.sh site-isolation-check <run>` after the site stack succeeds. It checks
 that peering with the cloud test network is connected before the probe job checks
 every machine address on ports 22, 443, 6443 and 10250. The SQL private endpoint
 is the reachable control. No site address is printed.

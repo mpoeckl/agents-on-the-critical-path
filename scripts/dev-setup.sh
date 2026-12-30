@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepares a development environment: used by the Copilot setup steps and by developers.
+# Prepares the development environment used by the repository setup workflow.
 set -euo pipefail
 
 if command -v dpkg-query > /dev/null 2>&1; then
@@ -29,9 +29,9 @@ if [ -f deploy/inner-loop/compose.yaml ] && command -v docker > /dev/null 2>&1 &
   MSSQL_SA_PASSWORD=unused docker compose -f deploy/inner-loop/compose.yaml pull
 fi
 
-# The pinned infrastructure tools and the Azure Verified Modules of every template. The Copilot
-# setup steps run before the agent's firewall applies, so the modules restored here are in the
-# Bicep cache when an agent session builds the templates or runs tests/infra. A failure only
+# The pinned infrastructure tools and the Azure Verified Modules of every template. The setup
+# workflow runs before the environment restrictions apply, so the modules restored here are in
+# the Bicep cache when templates are built or infrastructure tests run. A failure only
 # leaves the cache incomplete; the pull request checks restore the modules themselves.
 if [ -f scripts/install-tools.sh ] && [ -d infra ]; then
   if bash scripts/install-tools.sh; then

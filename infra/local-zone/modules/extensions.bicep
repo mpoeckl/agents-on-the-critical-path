@@ -66,7 +66,7 @@ resource monitor 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
     extensionType: 'microsoft.azuremonitor.containers'
     // A pinned version must be published on this release train. The regional listing of
     // published versions is not available everywhere: with an empty pin the extension follows
-    // the train, and /azure extension-versions <run> shows the installed version to pin.
+    // the train, and ./deploy.sh extension-versions --site <run> shows the installed version to pin.
     releaseTrain: 'stable'
     autoUpgradeMinorVersion: empty(monitorExtensionVersion)
     version: empty(monitorExtensionVersion) ? null : monitorExtensionVersion
