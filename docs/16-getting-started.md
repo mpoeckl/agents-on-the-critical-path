@@ -151,7 +151,7 @@ A passing run shows that the framework, the deployment units and the zone exchan
 
 ## 16.6 Remove the deployment
 
-Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform, sweep leftovers, list soft-deleted resources and check that the resource group is empty. `./deploy.sh down` without `--all` removes runs only. Run `./deploy.sh verify-empty` to repeat the resource and role-assignment check. The individual removal steps are:
+Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform, preview removal of any Recovery Services vault, sweep leftovers, list soft-deleted resources and check that the resource group is empty. The vault operation previews by default, including when invoked by `down --all`; use `./deploy.sh --yes down --all` to approve its actions. `./deploy.sh down` without `--all` removes runs only. Run `./deploy.sh verify-empty` to repeat the resource and role-assignment check. The individual removal steps are:
 
 | Step | Command | Removes |
 | --- | --- | --- |
@@ -159,12 +159,14 @@ Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform
 | 2 | `./deploy.sh tier-b-site-down <run>`, then `./deploy.sh tier-b-down <run>` | The Azure Local site, then the host and its resources. `tier-b-down` also removes the site |
 | 3 | `./deploy.sh cloud-zone-down` | The cloud zone, after the site runs are removed |
 | 4 | `./deploy.sh platform-down` | The platform, after the dependent stacks are removed |
-| 5 | `./deploy.sh status`, then `./deploy.sh sweep` | Lists leftovers, then removes stale or abandoned site runs |
-| 6 | `./deploy.sh soft-deleted` | Lists soft-deleted Key Vaults, Azure AI services accounts, API Management services and Log Analytics workspaces. `./deploy.sh soft-deleted purge` requires subscription-level rights; bootstrap can optionally grant the narrowly scoped purge role |
+| 5 | `./deploy.sh vault-remove` | Previews removal of a Recovery Services vault and its backup data. `./deploy.sh --yes vault-remove` acts and reports when retention prevents deletion |
+| 6 | `./deploy.sh status`, then `./deploy.sh sweep` | Lists leftovers, then removes stale or abandoned site runs |
+| 7 | `./deploy.sh soft-deleted` | Lists soft-deleted Key Vaults, Azure AI services accounts, API Management services and Log Analytics workspaces. `./deploy.sh soft-deleted purge` requires subscription-level rights; bootstrap can optionally grant the narrowly scoped purge role |
+| 8 | `./deploy.sh verify-empty` | Final resource and role-assignment check |
 
 `./deploy.sh down --all --purge` additionally requests purge of supported soft-deleted resources. Review the list first: some resources, including Azure Local vaults, require manual review and are not purged automatically.
 
-Azure Local provisioning started by the Tier B LocalBox deployment can leave a `Microsoft.RecoveryServices/vaults` resource named `RSVault-<suffix>` in the resource group. No `./deploy.sh` command currently removes this vault. After all deployment stacks are removed, find the vault and its protected items:
+Azure Local provisioning started by the Tier B LocalBox deployment can leave a `Microsoft.RecoveryServices/vaults` resource named `RSVault-<suffix>` in the resource group. No repository template declares a Recovery Services vault. It may be created outside the design by a service default or subscription policy. `vault-remove` is the supported automated cleanup; review its preview before using `./deploy.sh --yes vault-remove`. The command deletes backup data and exits 75 when retention prevents deletion; rerun the printed command after the retention period. The manual steps below are a fallback if the command cannot complete cleanup. After all deployment stacks are removed, find the vault and its protected items:
 
 ```bash
 RG='<resource-group>'
@@ -193,7 +195,7 @@ az backup vault delete --resource-group "$RG" --name "$VAULT"
 ./deploy.sh verify-empty
 ```
 
-`verify-empty` must pass before the resource group is empty. This manual Recovery Services vault cleanup is an operations gap for a follow-up deployment command.
+Run `./deploy.sh verify-empty` after cleanup. It must pass before the resource group is empty.
 
 ### Troubleshooting Tier B removal
 

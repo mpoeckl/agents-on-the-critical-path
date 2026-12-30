@@ -1,0 +1,192 @@
+# ruff: noqa: S603, S607
+"""Recovery Services vault removal command tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+COMMAND = ROOT / "scripts/azure-ops.d/vault-remove.sh"
+SUB = "11111111-1111-1111-1111-111111111111"
+VAULT = (
+    f"/subscriptions/{SUB}/resourceGroups/rg-test/providers/"
+    "Microsoft.RecoveryServices/vaults/vault1"
+)
+
+
+@pytest.fixture
+def azure(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    fake = tmp_path / "az"
+    fake.write_text(
+        """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+state_file = os.environ["STATE_FILE"]
+with open(state_file) as file:
+    state = json.load(file)
+with open(os.environ["CALLS"], "a") as log:
+    log.write(json.dumps(args) + "\\n")
+if args[:2] == ["resource", "list"]:
+    print(json.dumps(state["vaults"]))
+elif args[:3] == ["backup", "item", "list"]:
+    kind = args[args.index("--backup-management-type") + 1]
+    print(json.dumps([i for i in state["items"] if i["kind"] == kind]))
+elif args[:4] == ["backup", "vault", "backup-properties", "show"]:
+    print(json.dumps([{}, {"properties": {"softDeleteFeatureState": state["soft_state"]}}]))
+elif args[:4] == ["backup", "vault", "backup-properties", "set"]:
+    state["soft_state"] = "Disabled"
+elif args[:3] == ["backup", "protection", "undelete"]:
+    item = next(i for i in state["items"] if i["id"] == args[args.index("--ids") + 1])
+    item["properties"]["resourceState"] = "Registered"
+    item["properties"].pop("deferredDeleteTimeInUTC", None)
+elif args[:3] == ["backup", "protection", "disable"]:
+    target = args[args.index("--ids") + 1]
+    state["items"] = [i for i in state["items"] if i["id"] != target]
+elif args[:3] == ["backup", "vault", "delete"]:
+    state["vaults"] = []
+with open(state_file, "w") as file:
+    json.dump(state, file)
+""",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    state = tmp_path / "state.json"
+    state.write_text(
+        json.dumps(
+            {
+                "vaults": [
+                    {"id": VAULT, "name": "vault1", "type": "Microsoft.RecoveryServices/vaults"}
+                ],
+                "items": [],
+                "soft_state": "Enabled",
+            }
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ | {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "AZURE_SUBSCRIPTION_ID": SUB,
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "eastus",
+        "STATE_FILE": str(state),
+        "CALLS": str(tmp_path / "calls"),
+        "CP_AZ_RETRY_DELAYS": "0 0 0",
+        "CP_WAIT_INTERVAL": "0",
+        "CP_VAULT_SKIP_VERIFY": "true",
+    }
+    return env, state
+
+
+def item(name: str, soft: bool = False) -> dict[str, object]:
+    return {
+        "id": f"{VAULT}/backupFabrics/Azure/protectionContainers/vm/protectedItems/{name}",
+        "name": name,
+        "kind": "AzureIaasVM",
+        "properties": {
+            "resourceState": "SoftDeleted" if soft else "Registered",
+            **({"deferredDeleteTimeInUTC": "2027-02-20T00:00:00Z"} if soft else {}),
+        },
+    }
+
+
+def run(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["/bin/bash", str(COMMAND)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+        check=False,
+    )
+
+
+def calls(env: dict[str, str]) -> list[list[str]]:
+    return [json.loads(line) for line in Path(env["CALLS"]).read_text().splitlines()]
+
+
+def test_preview_is_read_only(azure: tuple[dict[str, str], Path]) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    data["items"] = [item("active"), item("deleted", True)]
+    state.write_text(json.dumps(data))
+    result = run(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'protected: "active"' in result.stdout and 'soft-deleted: "deleted"' in result.stdout
+    assert json.loads(state.read_text()) == data
+    assert not any(command[:3] == ["backup", "protection", "disable"] for command in calls(env))
+
+
+def test_removes_active_and_soft_items_in_order(azure: tuple[dict[str, str], Path]) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    data["items"] = [item("active"), item("deleted", True)]
+    state.write_text(json.dumps(data))
+    env["CP_ASSUME_YES"] = "true"
+    result = run(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    operations = [c[:3] for c in calls(env)]
+    active = operations.index(["backup", "protection", "disable"])
+    undelete = operations.index(["backup", "protection", "undelete"])
+    deleted = operations.index(["backup", "protection", "disable"], active + 1)
+    vault = operations.index(["backup", "vault", "delete"])
+    assert active < undelete < deleted < vault
+
+
+def test_does_not_read_other_group(azure: tuple[dict[str, str], Path]) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    data["vaults"][0]["id"] = VAULT.replace("rg-test", "other-group")
+    state.write_text(json.dumps(data))
+    env["CP_ASSUME_YES"] = "true"
+    result = run(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not any(c[:2] == ["backup", "item"] for c in calls(env))
+
+
+def test_retention_returns_resume_date(azure: tuple[dict[str, str], Path]) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    data["items"] = [item("deleted", True)]
+    data["soft_state"] = "AlwaysOn"
+    state.write_text(json.dumps(data))
+    env["CP_ASSUME_YES"] = "true"
+    result = run(env)
+    assert result.returncode == 75
+    assert "2027-02-20" in result.stdout
+    assert "./deploy.sh --yes vault-remove" in result.stdout
+
+
+def test_expired_deadline_is_resumable(azure: tuple[dict[str, str], Path]) -> None:
+    env, _ = azure
+    env.update(CP_MAX_MINUTES="1", CP_MAX_END_EPOCH="1")
+    result = run(env)
+    assert result.returncode == 75
+
+
+def test_preview_escapes_item_names(azure: tuple[dict[str, str], Path]) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    entry = item("valid")
+    entry["name"] = "sql/database\nnext"
+    data["items"] = [entry]
+    state.write_text(json.dumps(data))
+    result = run(env)
+    assert result.returncode == 0
+    assert r"sql/database\nnext" in result.stdout
+
+
+def test_retention_uses_original_resume_command(azure: tuple[dict[str, str], Path]) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    data["items"] = [item("deleted", True)]
+    data["soft_state"] = "AlwaysOn"
+    state.write_text(json.dumps(data))
+    env.update(CP_ASSUME_YES="true", CP_VAULT_RESUME="./deploy.sh --yes down --all")
+    result = run(env)
+    assert result.returncode == 75
+    assert "Resume with ./deploy.sh --yes down --all" in result.stdout

@@ -51,6 +51,7 @@ main() {
   [ "$all" = true ] || return 0
   run_step cloud-zone-down
   run_step platform-down
+  CP_VAULT_SKIP_VERIFY=true run_step vault-remove
   run_step status
   run_step sweep --all
   if [ "$purge" = true ]; then

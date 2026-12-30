@@ -114,6 +114,10 @@ fi
 if [ "$step" = "verify-empty" ]; then
   printf 'Resource group rg-test is empty.\\n'
 fi
+if [ "$step" = "vault-remove" ] && [ -n "${CP_VAULT_CALLS:-}" ]; then
+  printf '%s\\t%s\\n' "${CP_ASSUME_YES:-false}" "${CP_VAULT_SKIP_VERIFY:-false}" \
+    >>"$CP_VAULT_CALLS"
+fi
 if [ "$step" = "${CP_STEP_FAILURE:-}" ]; then
   status="${CP_STEP_STATUS:-1}"
   if [ "$status" != 75 ] || [ "$(grep -c "^$step" "$CP_STEP_CALLS")" -eq 1 ]; then
@@ -979,6 +983,7 @@ def test_down_removes_runs_and_stacks_in_dependency_order(
         "tier-b-down",
         "cloud-zone-down",
         "platform-down",
+        "vault-remove",
         "status",
         "sweep",
         "soft-deleted",
@@ -1044,6 +1049,7 @@ def test_down_all_clears_state(tmp_path: Path, cli_env: dict[str, str]) -> None:
                 "tier-b-down",
                 "cloud-zone-down",
                 "platform-down",
+                "vault-remove",
                 "status",
                 "sweep",
                 "soft-deleted",
@@ -1057,6 +1063,7 @@ def test_down_all_clears_state(tmp_path: Path, cli_env: dict[str, str]) -> None:
                 "tier-b-down",
                 "cloud-zone-down",
                 "platform-down",
+                "vault-remove",
                 "status",
                 "sweep",
                 "soft-deleted\tpurge",
@@ -1069,6 +1076,8 @@ def test_down_scope_and_explicit_purge(
     tmp_path: Path, cli_env: dict[str, str], options: list[str], expected: list[str]
 ) -> None:
     calls = install_step_fake(tmp_path, cli_env)
+    vault_calls = tmp_path / "vault-calls.txt"
+    cli_env["CP_VAULT_CALLS"] = str(vault_calls)
     cli_env["AZ_STACKS_JSON"] = (
         '[{"name":"cp-site-r123456","tags":{"run":"r123456"}},'
         '{"name":"cp-tierb-r123456","tags":{}}]'
@@ -1082,6 +1091,10 @@ def test_down_scope_and_explicit_purge(
         line.rstrip("\t") if line.startswith("soft-deleted") else line.split("\t", 1)[0]
         for line in actual
     ] == expected
+    if "--all" in options:
+        assert vault_calls.read_text() == "true\ttrue\n"
+    else:
+        assert not vault_calls.exists()
 
 
 def test_down_rejects_purge_without_all(tmp_path: Path, cli_env: dict[str, str]) -> None:

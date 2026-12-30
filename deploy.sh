@@ -6,6 +6,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script_dir="$root/scripts/azure-ops.d"
 source "$script_dir/lib.sh"
 printf -v original_arguments ' %q' "$@"
+export CP_VAULT_RESUME="./deploy.sh$original_arguments"
 
 usage() {
   printf 'Usage: ./deploy.sh [options] <command> [arguments]\n'
@@ -199,7 +200,7 @@ for key in "${!command_config[@]}"; do
   declare -gx "$key"
 done
 case "$command_name" in
-  up)
+  up|vault-remove)
     CP_COMMAND_RESULT_RESUME="./deploy.sh$original_arguments"
     ;;
   build-release)
