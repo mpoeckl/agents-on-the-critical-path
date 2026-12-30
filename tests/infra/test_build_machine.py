@@ -5,20 +5,27 @@ from __future__ import annotations
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from base64 import b64encode, urlsafe_b64encode
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests.infra.test_platform_layer import fake_az as platform_az_fixture  # noqa: F401
-from tests.infra.test_platform_layer import read_az_calls, run_azure
+from tests.infra.test_platform_layer import (
+    hold_build_machine_lease,
+    read_az_calls,
+    release_build_machine_lease,
+    run_azure,
+)
 from tests.infra.tools import require_tool
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -79,6 +86,7 @@ def test_build_machine_module_parameters() -> None:
         }
     ]
     assert params["osDisk"]["diskSizeGB"] == 128
+    assert params["osDisk"]["deleteOption"] == "Delete"
     assert params["osDisk"]["managedDisk"]["storageAccountType"] == "Premium_LRS"
     assert params["bootDiagnostics"] is True
     assert params["securityType"] == "TrustedLaunch"
@@ -113,6 +121,43 @@ def test_platform_up_deallocates_build_machine(
         assert "vm-cp-build" in commands[0]
 
 
+def test_platform_up_continues_when_run_command_inventory_says_machine_is_missing(
+    build_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = build_az
+    env["AZ_RUN_COMMAND_LIST_NOT_FOUND"] = "1"
+
+    result = run_azure("platform-up", env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ResourceNotFound" not in result.stdout + result.stderr
+    assert any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log))
+
+
+@pytest.mark.parametrize("command", ["platform-up", "platform-down"])
+def test_platform_commands_refuse_a_busy_build_machine_lease_before_mutation(
+    build_az: tuple[dict[str, str], Path], command: str
+) -> None:
+    env, log = build_az
+    holder = hold_build_machine_lease(env, "vm-cp-build")
+    try:
+        result = run_azure(command, env)
+    finally:
+        release_build_machine_lease(holder)
+
+    assert result.returncode == 75, result.stdout + result.stderr
+    assert "already leased by another local command" in result.stdout + result.stderr
+    forbidden = {
+        ("stack", "group", "create"),
+        ("stack", "group", "delete"),
+        ("vm", "deallocate"),
+        ("vm", "run-command", "create"),
+    }
+    assert not any(
+        tuple(call[: len(prefix)]) == prefix for call in read_az_calls(log) for prefix in forbidden
+    )
+
+
 @pytest.mark.parametrize("failure", ["missing", "unknown", "deallocate"])
 def test_platform_up_fails_closed_for_machine_errors(
     build_az: tuple[dict[str, str], Path], failure: str
@@ -137,14 +182,83 @@ def test_platform_up_fails_closed_for_machine_errors(
 def mirror_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
     log = tmp_path / "calls"
     az = tmp_path / "az"
+    python = tmp_path / "python3"
+    python.write_text(
+        """#!/usr/bin/python3
+import json, os, sys
+if len(sys.argv) < 2 or not sys.argv[1].endswith("/mirror-arm.py"):
+    os.execv("/usr/bin/python3", ["/usr/bin/python3"] + sys.argv[1:])
+request = json.load(sys.stdin)
+action = request["action"]
+with open(os.environ["MIRROR_LOG"], "a") as log:
+    log.write(json.dumps(["arm", action, request.get("source"), request.get("mirror")]) + "\\n")
+if action == "start":
+    if (os.environ.get("MIRROR_IMPORT_REDACTED_RETRY")
+            and not os.path.exists(os.environ["MIRROR_IMPORT_RETRIED"])):
+        open(os.environ["MIRROR_IMPORT_RETRIED"], "w").close()
+        print("ERROR: (Too<redacted>Requests) retry the import", file=sys.stderr)
+        sys.exit(10)
+    if (os.environ.get("MIRROR_CONFLICT_ONCE")
+            and not os.path.exists(os.environ["MIRROR_THROTTLED"])):
+        open(os.environ["MIRROR_THROTTLED"], "w").close()
+        print(json.dumps({"state": "conflict"}))
+        sys.exit(0)
+    if (os.environ.get("MIRROR_RETRY_START_THROTTLE")
+            and os.path.exists(os.environ["MIRROR_IMPORT_RETRIED"])
+            and not os.path.exists(os.environ["MIRROR_THROTTLED"])):
+        open(os.environ["MIRROR_THROTTLED"], "w").close()
+        print("ERROR: (TooManyRequests) retry the import", file=sys.stderr)
+        sys.exit(1)
+    if (os.environ.get("MIRROR_IMPORT_RETRY_ONCE")
+            and not os.path.exists(os.environ["MIRROR_IMPORT_RETRIED"])):
+        open(os.environ["MIRROR_IMPORT_RETRIED"], "w").close()
+        print("ERROR: (TooManyRequests) retry the import", file=sys.stderr)
+        sys.exit(1)
+    if os.environ.get("MIRROR_IMPORT_FAIL"):
+        error = os.environ.get("MIRROR_IMPORT_ERROR", "ERROR: (ImportFailed) failed")
+        if "operation is in progress" in error.lower():
+            open(os.environ["MIRROR_IMPORTED"], "w").close()
+            print(json.dumps({"state": "conflict"}))
+            sys.exit(0)
+        print(error, file=sys.stderr)
+        sys.exit(1)
+    if not os.environ.get("MIRROR_OUTCOME"):
+        open(os.environ["MIRROR_IMPORTED"], "w").close()
+    print(json.dumps({"state": "running", "url": "https://management.azure.com/operation",
+                      "kind": "async"}))
+else:
+    outcome = os.environ["MIRROR_OUTCOME"]
+    if outcome == "poll-retry" and not os.path.exists(os.environ["MIRROR_IMPORT_RETRIED"]):
+        open(os.environ["MIRROR_IMPORT_RETRIED"], "w").close()
+        print("ERROR: (TooManyRequests) retry the poll", file=sys.stderr)
+        sys.exit(10)
+    if outcome == "transient" and not os.path.exists(os.environ["MIRROR_IMPORT_RETRIED"]):
+        open(os.environ["MIRROR_IMPORT_RETRIED"], "w").close()
+        print(json.dumps({"state": "failed", "code": "ServiceUnavailable"}))
+    elif outcome == "unauthorized":
+        print(json.dumps({"state": "failed", "code": "Unauthorized"}))
+    elif outcome == "running":
+        print(json.dumps({"state": "running"}))
+    else:
+        open(os.environ["MIRROR_IMPORTED"], "w").close()
+        print(json.dumps({"state": "succeeded"}))
+""",
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
     az.write_text(
         """#!/usr/bin/env python3
 import base64, json, os, sys
 args = sys.argv[1:]
 with open(os.environ["MIRROR_LOG"], "a") as log:
     log.write(json.dumps(args[:3] if args[:2] == ["vm", "run-command"] else args) + "\\n")
-if args[:3] == ["stack", "group", "show"]:
+if args[:2] == ["resource", "list"]:
+    print("[]")
+elif args[:3] == ["stack", "group", "show"]:
     print(json.dumps({"registryLoginServer": {"value": "example.azurecr.io"},
+                      "registryId": {"value": "/subscriptions/12345678-9abc-4def-8123-456789abcdef/"
+                                     "resourceGroups/rg-test/providers/Microsoft.ContainerRegistry/"
+                                     "registries/example"},
                       "buildMachineName": {"value": "vm-cp-build"},
                       "buildIdentityClientId": {"value": "12345678-9abc-4def-8123-456789abcdef"}}))
 elif args[:2] == ["vm", "get-instance-view"]:
@@ -155,6 +269,10 @@ elif args[:3] == ["vm", "run-command", "show"]:
         sys.exit(1)
     with open(os.environ["MIRROR_RESULT"]) as result:
         output = result.read()
+    if os.environ.get("MIRROR_RUN_PENDING"):
+        print(json.dumps({"properties": {"provisioningState": "Succeeded",
+            "instanceView": {"executionState": os.environ["MIRROR_RUN_PENDING"]}}}))
+        sys.exit(0)
     print(json.dumps({"properties": {"provisioningState": "Succeeded",
         "instanceView": {"executionState": "Succeeded", "exitCode": 0, "output": output}}}))
 elif args[:3] == ["vm", "run-command", "create"]:
@@ -172,12 +290,16 @@ elif args[:3] == ["vm", "run-command", "create"]:
     if os.environ.get("MIRROR_REQUIRE_PADDING") and not params[2][1].endswith("="):
         sys.exit(1)
     entries = json.loads(base64.b64decode(params[2][1], validate=True))
-    statuses = [os.environ.get("MIRROR_FIRST", "absent")] + ["present"] * (len(entries) - 1)
+    first = os.environ.get("MIRROR_FIRST", "absent")
+    if (os.environ.get("MIRROR_THROTTLE_ONCE")
+            and not os.path.exists(os.environ["MIRROR_THROTTLED"])):
+        first = "throttled"
+        open(os.environ["MIRROR_THROTTLED"], "w").close()
+    elif os.path.exists(os.environ["MIRROR_IMPORTED"]):
+        first = "present"
+    statuses = [first] + ["present"] * (len(entries) - 1)
     with open(os.environ["MIRROR_RESULT"], "w") as result:
         result.write("MIRROR_RESULT=" + json.dumps(statuses))
-elif args[:2] == ["acr", "import"] and os.environ.get("MIRROR_IMPORT_FAIL"):
-    print(os.environ.get("MIRROR_IMPORT_ERROR", ""), file=sys.stderr)
-    sys.exit(1)
 elif args[:2] == ["vm", "deallocate"] and os.environ.get("MIRROR_DEALLOCATE_FAIL"):
     sys.exit(1)
 """,
@@ -190,6 +312,9 @@ elif args[:2] == ["vm", "deallocate"] and os.environ.get("MIRROR_DEALLOCATE_FAIL
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "MIRROR_LOG": str(log),
             "MIRROR_RESULT": str(tmp_path / "mirror-result"),
+            "MIRROR_IMPORTED": str(tmp_path / "mirror-imported"),
+            "MIRROR_IMPORT_RETRIED": str(tmp_path / "mirror-import-retried"),
+            "MIRROR_THROTTLED": str(tmp_path / "mirror-throttled"),
             "AZURE_RESOURCE_GROUP": "rg-test",
             "AZURE_LOCATION": "swedencentral",
         },
@@ -203,6 +328,7 @@ elif args[:2] == ["vm", "deallocate"] and os.environ.get("MIRROR_DEALLOCATE_FAIL
         ("absent", False, "imported", 0),
         ("present", False, "present", 0),
         ("failed", False, "failed", 1),
+        ("unauthorized", False, "unauthorized", 1),
         ("absent", True, "failed", 1),
     ],
 )
@@ -219,18 +345,20 @@ def test_mirror_imports_only_verified_missing_entries(
         env["MIRROR_IMPORT_FAIL"] = "1"
     result = run_azure("mirror-images", env)
     assert result.returncode == exit_code, result.stdout + result.stderr
-    assert f"| thirdparty/mssql-server | {expected} |" in result.stdout
+    if first in ("failed", "unauthorized") or import_failure:
+        assert "probe failed" in result.stderr
+        if first == "unauthorized":
+            assert "(Unauthorized)" in result.stderr
+    else:
+        assert f"| thirdparty/mssql-server | {expected} |" in result.stdout
     calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 1
-    imports = [call for call in calls if call[:2] == ["acr", "import"]]
+    assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == (
+        1 if first in ("failed", "unauthorized") or import_failure else 2
+    )
+    imports = [call for call in calls if call[:2] == ["arm", "start"]]
     assert len(imports) == (1 if first == "absent" else 0)
     if imports:
-        args = imports[0]
-        assert args[args.index("--source") + 1] == (
-            "mcr.microsoft.com/mssql/server@sha256:"
-            "a0940e0af6193bb62879290dc0f0546368e22389f34c4df1ddf9c6698068a228"
-        )
-        assert args[args.index("--repository") + 1] == "thirdparty/mssql-server"
+        assert imports[0][2:] == ["mcr.microsoft.com/mssql/server", "thirdparty/mssql-server"]
     assert any(call[:2] == ["vm", "deallocate"] for call in calls)
     assert "12345678-9abc-4def-8123-456789abcdef" not in result.stdout + result.stderr
 
@@ -249,15 +377,347 @@ def test_mirror_import_reports_masked_error(
     )
     result = run_azure("mirror-images", env)
     assert result.returncode == 1
-    assert result.stderr.splitlines()[0] == (
-        "Image import thirdparty/mssql-server failed (code ImportDenied)."
-    )
     lines = result.stderr.splitlines()
-    assert len(lines) == 2
+    assert lines[0].startswith(
+        "starting image import thirdparty/mssql-server: probe failed (code ImportDenied)."
+    )
     assert lines[1].startswith("ERROR: (ImportDenied) blocked <id> <token>")
     assert len(lines[1]) <= 240
     assert "11111111-2222-4333-8444-555555555555" not in result.stdout + result.stderr
     assert "eyJ" + "x" * 50 not in result.stdout + result.stderr
+
+
+def test_mirror_retries_throttled_manifest_read(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env["MIRROR_THROTTLE_ONCE"] = "1"
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| thirdparty/mssql-server | imported |" in result.stdout
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 3
+
+
+def test_mirror_retries_throttled_import_request(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env["MIRROR_IMPORT_RETRY_ONCE"] = "1"
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| thirdparty/mssql-server | imported |" in result.stdout
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    imports = [call for call in calls if call[:2] == ["arm", "start"]]
+    assert len(imports) == 2
+
+
+def test_mirror_retries_import_when_short_secret_masks_error_code(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env.update(
+        {
+            "CP_DOCKERHUB_USERNAME": "reader",
+            "CP_DOCKERHUB_TOKEN": "Many",
+            "MIRROR_IMPORT_REDACTED_RETRY": "1",
+            "CP_WAIT_INTERVAL": "0",
+        }
+    )
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(call[:2] == ["arm", "start"] for call in calls) == 2
+    assert result.stderr.count("Too<redacted>Requests") == 1
+    assert "Target: thirdparty/mssql-server" in result.stderr
+    assert "Many" not in result.stdout + result.stderr + log.read_text()
+    assert "reader" not in result.stdout + result.stderr + log.read_text()
+
+
+def test_mirror_reports_retryable_poll_error(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env.update({"MIRROR_OUTCOME": "poll-retry", "CP_WAIT_INTERVAL": "0"})
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr.count("ERROR: (TooManyRequests) retry the poll") == 1
+    assert "thirdparty/mssql-server" in result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(call[:2] == ["arm", "poll"] for call in calls) == 2
+
+
+def test_mirror_resumes_import_after_operation_conflict(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env["MIRROR_IMPORT_FAIL"] = "1"
+    env["MIRROR_IMPORT_ERROR"] = "ERROR: (Conflict) Another operation is in progress."
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| thirdparty/mssql-server | imported |" in result.stdout
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    imports = [call for call in calls if call[:2] == ["arm", "start"]]
+    assert len(imports) == 1
+
+
+@pytest.mark.parametrize(("outcome", "expected"), [("transient", 0), ("unauthorized", 1)])
+def test_mirror_observes_import_outcomes(
+    mirror_az: tuple[dict[str, str], Path], outcome: str, expected: int
+) -> None:
+    env, log = mirror_az
+    env.update({"MIRROR_OUTCOME": outcome, "CP_WAIT_INTERVAL": "1"})
+    if outcome == "transient":
+        env["MIRROR_RETRY_START_THROTTLE"] = "1"
+    result = run_azure("mirror-images", env)
+    assert result.returncode == expected, result.stdout + result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(call[:2] == ["arm", "start"] for call in calls) == (3 if not expected else 1)
+    if expected:
+        assert "(Unauthorized)" in result.stderr
+        assert "thirdparty/mssql-server" in result.stderr
+    else:
+        assert "| thirdparty/mssql-server | imported |" in result.stdout
+
+
+def test_mirror_retries_conflict_without_operation_url(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env.update({"MIRROR_CONFLICT_ONCE": "1", "CP_WAIT_INTERVAL": "1"})
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(call[:2] == ["arm", "start"] for call in calls) == 2
+
+
+def test_mirror_operation_without_manifest_progress_stalls(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env.update(
+        {"MIRROR_OUTCOME": "running", "CP_WAIT_INTERVAL": "0", "CP_IMAGE_STALL_SECONDS": "1"}
+    )
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert "stalled" in result.stderr
+    assert not any(call[:2] == ["vm", "deallocate"] for call in read_az_calls(log))
+
+
+@pytest.mark.parametrize(
+    ("username", "password"), [("operator", None), (None, "pw"), ("", "pw"), ("operator", "")]
+)
+def test_mirror_rejects_partial_docker_credentials_before_azure(
+    mirror_az: tuple[dict[str, str], Path], username: str | None, password: str | None
+) -> None:
+    env, log = mirror_az
+    for key, value in (("CP_DOCKERHUB_USERNAME", username), ("CP_DOCKERHUB_TOKEN", password)):
+        env.pop(key, None)
+        if value is not None:
+            env[key] = value
+    result = run_azure("mirror-images", env)
+    assert result.returncode != 0
+    assert "both Docker Hub" in result.stderr
+    assert not log.exists()
+    assert all(
+        value not in result.stdout + result.stderr for value in (username, password) if value
+    )
+    env["AZURE_SUBSCRIPTION_ID"] = "12345678-9abc-4def-8123-456789abcdef"
+    for command in ("mirror-images", "up"):
+        result = subprocess.run(
+            ["bash", str(ROOT / "deploy.sh"), command],
+            capture_output=True,
+            check=False,
+            text=True,
+            env=env,
+        )
+        assert result.returncode != 0
+        assert "both Docker Hub" in result.stderr
+        assert not log.exists()
+        assert all(
+            value not in result.stdout + result.stderr for value in (username, password) if value
+        )
+    result = run_azure("up", env)
+    assert result.returncode != 0
+    assert not log.exists()
+
+
+def test_mirror_service_errors_mask_short_credentials() -> None:
+    env = os.environ | {"CP_DOCKERHUB_USERNAME": "alice", "CP_DOCKERHUB_TOKEN": "xyz"}
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; cp_mask_text',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+        ],
+        input="ERROR: (Denied) alice xyz could not be authenticated\n",
+        capture_output=True,
+        check=True,
+        text=True,
+        env=env,
+    )
+    assert "alice" not in result.stdout
+    assert "xyz" not in result.stdout
+    assert "could not be authenticated" in result.stdout
+
+
+def test_mirror_arm_requests_and_error_sanitisation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = runpy.run_path(str(ROOT / "scripts/azure-ops.d/mirror-arm.py"))
+    registry_id = (
+        "/subscriptions/12345678-9abc-4def-8123-456789abcdef/resourceGroups/rg-test"
+        "/providers/Microsoft.ContainerRegistry/registries/example"
+    )
+    location = "https://management.azure.com/subscriptions/12345678-9abc-4def-8123-456789abcdef/operations/1"
+    monkeypatch.setenv("CP_DOCKERHUB_USERNAME", "alice")
+    monkeypatch.setenv("CP_DOCKERHUB_TOKEN", "xyz")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, "armtoken\n"),
+    )
+    requests: list[Any] = []
+    responses: list[Any] = []
+
+    class Response(BytesIO):
+        def __init__(self, status: int, body: bytes = b"", headers: dict[str, str] | None = None):
+            super().__init__(body)
+            self.status = status
+            self.headers = headers or {}
+
+        def __enter__(self) -> Response:
+            return self
+
+    class Opener:
+        def open(self, request: Any, timeout: int) -> Response:
+            requests.append(request)
+            response = responses.pop(0)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_args: Opener())
+
+    def invoke(data: dict[str, str]) -> dict[str, Any]:
+        monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(data)))
+        module["main"]()
+        return json.loads(capsys.readouterr().out)
+
+    start = {
+        "action": "start",
+        "registry_id": registry_id,
+        "source": "docker.io/library/example",
+        "digest": "sha256:" + "a" * 64,
+        "mirror": "thirdparty/example",
+    }
+    responses.append(Response(202, headers={"Location": location}))
+    operation = invoke(start)
+    assert operation == {"state": "running", "url": location, "kind": "location"}
+    assert json.loads(requests[-1].data)["source"] == {
+        "registryUri": "docker.io",
+        "sourceImage": "library/example@sha256:" + "a" * 64,
+        "credentials": {"username": "alice", "password": "xyz"},
+    }
+    assert all(secret not in requests[-1].full_url for secret in ("alice", "xyz"))
+    assert requests[-1].get_header("Authorization") == "Bearer " + "armtoken"
+    poll = operation | {"action": "poll", "registry_id": registry_id}
+    responses.extend([Response(202), Response(200)])
+    assert invoke(poll)["state"] == "running"
+    assert invoke(poll)["state"] == "succeeded"
+    responses.append(Response(202, headers={"Azure-AsyncOperation": location}))
+    assert invoke(start)["kind"] == "async"
+    responses.append(Response(202, headers={"Location": "https://evil.example/xyz"}))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(start)))
+    with pytest.raises(SystemExit):
+        module["main"]()
+    assert "xyz" not in capsys.readouterr().err
+    for bad in [
+        "http://management.azure.com/subscriptions/12345678-9abc-4def-8123-456789abcdef/x",
+        location.replace("management.azure.com", "management.azure.com.evil.example"),
+        location.replace("management.azure.com", "user@management.azure.com"),
+        location.replace("12345678", "22345678"),
+        location + "/../other",
+        location + "/%2e%2e/other",
+    ]:
+        monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(poll | {"url": bad})))
+        with pytest.raises(SystemExit):
+            module["main"]()
+        assert "InvalidArmResponse" in capsys.readouterr().err
+    body = json.dumps(
+        {
+            "error": {
+                "code": "Conflict",
+                "details": [{"code": "DENIED", "message": "alice xyz armtoken cannot pull"}],
+            }
+        }
+    ).encode()
+    responses.append(urllib.error.HTTPError(location, 409, "", {}, BytesIO(body)))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(start)))
+    with pytest.raises(SystemExit):
+        module["main"]()
+    output = capsys.readouterr()
+    assert "(DENIED)" in output.err and "cannot pull" in output.err
+    assert all(secret not in output.out + output.err for secret in ("alice", "xyz", "armtoken"))
+    monkeypatch.setenv("CP_DOCKERHUB_TOKEN", "Many")
+    throttle = json.dumps(
+        {"error": {"code": "TooManyRequests", "message": "TooManyRequests"}}
+    ).encode()
+    responses.append(urllib.error.HTTPError(location, 429, "", {}, BytesIO(throttle)))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(start)))
+    with pytest.raises(SystemExit) as failure:
+        module["main"]()
+    assert failure.value.code == 10
+    assert "Many" not in capsys.readouterr().err
+    denied = json.dumps(
+        {"error": {"code": "DENIED", "details": [{"code": "TooManyRequests"}]}}
+    ).encode()
+    responses.append(urllib.error.HTTPError(location, 429, "", {}, BytesIO(denied)))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(start)))
+    with pytest.raises(SystemExit) as failure:
+        module["main"]()
+    assert failure.value.code == 1
+    output = capsys.readouterr()
+    assert "DENIED" in output.err and "Many" not in output.err
+    monkeypatch.setenv("CP_DOCKERHUB_TOKEN", "xyz")
+    monkeypatch.setenv("CP_DOCKERHUB_USERNAME", "DENIED")
+    responses.append(urllib.error.HTTPError(location, 403, "", {}, BytesIO(body)))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(start)))
+    with pytest.raises(SystemExit):
+        module["main"]()
+    assert "DENIED" not in capsys.readouterr().err
+    monkeypatch.setenv("CP_DOCKERHUB_USERNAME", "alice")
+    responses.append(
+        Response(
+            200,
+            json.dumps(
+                {
+                    "status": "Failed",
+                    "error": {"code": "MANIFEST_UNKNOWN", "message": "alice xyz unavailable"},
+                }
+            ).encode(),
+        )
+    )
+    failed = invoke(poll | {"kind": "async"})
+    assert failed["code"] == "MANIFEST_UNKNOWN"
+    assert "alice" not in failed["message"] and "xyz" not in failed["message"]
+    nested = {
+        "code": "UNAUTHORIZED",
+        "message": "refused",
+        "details": [{"code": "ServiceUnavailable", "message": "retry"}],
+    }
+    assert module["service_error"](nested, "") == ("Unauthorized", "refused")
+    assert module["NoRedirect"]().redirect_request(None, None, 302, "", {}, location) is None
+    responses.append(Response(200))
+    invoke(start | {"source": "mcr.microsoft.com/example"})
+    assert "credentials" not in json.loads(requests[-1].data)["source"]
+    monkeypatch.delenv("CP_DOCKERHUB_USERNAME")
+    monkeypatch.delenv("CP_DOCKERHUB_TOKEN")
+    responses.append(Response(200))
+    invoke(start)
+    assert "credentials" not in json.loads(requests[-1].data)["source"]
 
 
 @pytest.mark.parametrize("failure", ["run", "deallocate"])
@@ -271,7 +731,7 @@ def test_mirror_cleans_up_after_failure(
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert any(call[:2] == ["vm", "deallocate"] for call in calls)
     if failure == "run":
-        assert not any(call[:2] == ["acr", "import"] for call in calls)
+        assert not any(call[:2] == ["arm", "start"] for call in calls)
 
 
 def test_mirror_leaves_running_machine_running(mirror_az: tuple[dict[str, str], Path]) -> None:
@@ -283,8 +743,58 @@ def test_mirror_leaves_running_machine_running(mirror_az: tuple[dict[str, str], 
     assert not any(call[:2] in (["vm", "start"], ["vm", "deallocate"]) for call in calls)
 
 
+@pytest.mark.parametrize(("exit_code", "state"), [(4, "Unknown"), (75, "Running")])
+def test_mirror_wait_leaves_started_machine_running_for_resume(
+    mirror_az: tuple[dict[str, str], Path], exit_code: int, state: str
+) -> None:
+    env, log = mirror_az
+    env.update(
+        {
+            "MIRROR_RUN_PENDING": state,
+            "CP_WAIT_INTERVAL": "0",
+            "CP_VM_RUN_COMMAND_STALL_SECONDS": "1" if exit_code == 4 else "60",
+        }
+    )
+    if exit_code == 75:
+        env["CP_MAX_MINUTES"] = "1"
+        env["CP_MAX_END_EPOCH"] = str(int(time.time()) + 5)
+    result = run_azure("mirror-images", env)
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert any(call[:2] == ["vm", "start"] for call in calls)
+    assert any(call[:3] == ["vm", "run-command", "create"] for call in calls)
+    assert not any(call[:2] == ["vm", "deallocate"] for call in calls)
+
+
+@pytest.mark.parametrize("maximum", [None, "1"])
+def test_mirror_deadline_uses_only_caller_maximum(maximum: str | None) -> None:
+    env = os.environ.copy()
+    env.pop("CP_MAX_MINUTES", None)
+    env.pop("CP_MAX_END_EPOCH", None)
+    env["CP_LIBRARY"] = str(ROOT / "scripts/azure-ops.d/lib.sh")
+    if maximum is not None:
+        env["CP_MAX_MINUTES"] = maximum
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_deadline 90; echo "$CP_DEADLINE"'],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    deadline = int(result.stdout.strip())
+    assert deadline == 0 if maximum is None else 0 < deadline <= 60
+
+
 @pytest.mark.parametrize(
-    ("http_status", "expected"), [(200, "present"), (404, "absent"), (403, "failed")]
+    ("http_status", "expected"),
+    [
+        (200, "present"),
+        (404, "absent"),
+        (401, "unauthorized"),
+        (403, "forbidden"),
+        (429, "throttled"),
+        (503, "server-error"),
+    ],
 )
 def test_mirror_vm_checks_authenticated_manifest(
     monkeypatch: pytest.MonkeyPatch,
@@ -420,7 +930,9 @@ import json, os, sys
 args = sys.argv[1:]
 with open(os.environ["REGISTRY_LOG"], "a") as log:
     log.write(json.dumps(args) + "\\n")
-if args[:3] == ["stack", "group", "show"]:
+if args[:2] == ["resource", "list"]:
+    print("[]")
+elif args[:3] == ["stack", "group", "show"]:
     print(json.dumps({key: {"value": value} for key, value in {
         "registryLoginServer": "example.azurecr.io",
         "registryDataHost": "example.westeurope.data.azurecr.io",

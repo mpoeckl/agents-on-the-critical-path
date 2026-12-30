@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh platform-down"
   cp_init
-  local group stacks dependent resources rows state cleanup_ids managed_ids
+  local group stacks dependent resources state cleanup_ids managed_ids machine_name status
   local application_id="" rules='{"value":[]}' own_rule=""
   declare -A seen=()
   for group in "$RG_CLOUD" "$RG_SITE"; do
@@ -15,11 +15,13 @@ main() {
     seen["$group"]=1
     stacks="$(az stack group list --resource-group "$group" -o json --only-show-errors)"
     dependent="$(jq -r '
-      .[] | select(.name == "cp-cloud" or (.name | startswith("cp-site-"))) | .name
+      .[] | select(.name == "cp-cloud" or
+        (.name | startswith("cp-site-") or startswith("cp-tierb-"))) | .name
     ' <<<"$stacks")"
     if [ -n "$dependent" ]; then
       printf 'Cannot remove the platform while dependent stacks remain:\n%s\n' "$dependent"
       echo "Run ./deploy.sh sweep --all and ./deploy.sh cloud-zone-down first."
+      echo "For Tier B stacks, run ./deploy.sh tier-b-down <run> first."
       return 1
     fi
   done
@@ -27,6 +29,16 @@ main() {
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return $?
   if [ "$state" != not-found ]; then
     application_id="$(cp_stack_output cp-platform "$RG_PLATFORM" applicationInsightsId | jq -r '. // empty')"
+    machine_name="$(cp_stack_output cp-platform "$RG_PLATFORM" buildMachineName |
+      jq -er 'strings | select(length > 0)')" ||
+      cp_fail "The platform build machine name is unavailable; cannot safely remove the platform."
+    cp_build_machine_lease "$RG_PLATFORM" "$machine_name" || return $?
+    if cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$machine_name" platform-down; then
+      :
+    else
+      status=$?
+      return "$status"
+    fi
   fi
   if [ -n "$application_id" ]; then
     if rules="$(az rest --method get \
@@ -100,11 +112,7 @@ main() {
     done <<<"$cleanup_ids"
   fi
   cp_stack_down cp-platform "$RG_PLATFORM"
-  # The CLI does not combine --tag with --resource-group, so the tag filter runs in jq.
-  resources="$(az resource list --resource-group "$RG_PLATFORM" -o json --only-show-errors)"
-  rows="$(jq -r '.[] | select((.tags // {}).layer == "platform") | [.name, .type] | @tsv' \
-    <<<"$resources")"
-  printf '%s' "$rows" | cp_table "Remaining resource" "Type"
+  bash "$(dirname "${BASH_SOURCE[0]}")/verify-empty.sh"
 }
 
 main "$@" 2>&1 | cp_sanitise

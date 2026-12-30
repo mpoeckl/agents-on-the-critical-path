@@ -58,6 +58,14 @@ main() {
   client="$(jq -er '.buildIdentityClientId.value | strings | select(length > 0)' <<<"$outputs" 2>/dev/null)" &&
   machine="$(jq -er '.buildMachineName.value | strings | select(length > 0)' <<<"$outputs" 2>/dev/null)" ||
     cp_fail "Required platform outputs are missing."
+  cp_build_machine_lease "$RG_PLATFORM" "$machine" || return $?
+  if cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$machine" registry-check; then
+    :
+  else
+    status=$?
+    case "$status" in 4|75) return "$status" ;; esac
+    cp_fail "An existing build machine Run Command did not finish."
+  fi
 
   # Azure CLI reports a refusal by the registry's firewall only as a warning, followed by a
   # generic authentication error, and the registry answers the anonymous challenge of /v2/

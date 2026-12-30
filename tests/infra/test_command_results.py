@@ -136,7 +136,7 @@ def test_dispatcher_rejects_multiple_cloud_zone_arguments(tmp_path: Path) -> Non
         timeout=5,
     )
     assert result.returncode == 2
-    assert "Usage: cloud-zone-up [<release version>]" in result.stderr
+    assert "Usage: ./deploy.sh cloud-zone-up [<release version> | --remove-apps]" in result.stderr
     assert _result_lines(result.stdout) == ["RESULT command=cloud-zone-up status=usage exit=2"]
     assert not called.exists()
 

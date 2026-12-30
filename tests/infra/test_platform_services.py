@@ -313,16 +313,30 @@ printf '%s\\n' '---' >> "$AZ_LOG"
 printf '%s\\n' "$@" >> "$AZ_LOG"
 query=""
 body=""
+method=""
 for ((index = 1; index <= $#; index++)); do
   if [ "${!index}" = "--query" ]; then
     next=$((index + 1))
     query="${!next}"
+  elif [ "${!index}" = "--method" ]; then
+    next=$((index + 1))
+    method="${!next}"
   elif [ "${!index}" = "--body" ]; then
     next=$((index + 1))
     body="${!next}"
   fi
 done
 case "$1 $2 $3" in
+  "version --output json") printf '%s\\n' '{"azure-cli":"2.85.0"}' ;;
+  "provider list --output")
+    printf '%s\\n' '[{"namespace":"Microsoft.KeyVault","registrationState":"Registered"}]'
+    ;;
+  "deployment group what-if")
+    printf '%s\\n' '{"changes":[]}'
+    ;;
+  "resource list --resource-group")
+    printf '%s\\n' '[]'
+    ;;
   "account show -o") printf '%s\\n' '{"user":{"type":"user","name":"operator"}}' ;;
   "ad signed-in-user show") printf '%s\\n' "$AZ_PRINCIPAL_ID" ;;
   "group show "*)
@@ -338,6 +352,7 @@ case "$1 $2 $3" in
     case "$query" in
       tags.generation) printf '%s\\n' "$AZ_STACK_GENERATION" ;;
       outputs.suffix.value) printf '%s\\n' "abc12345" ;;
+      outputs.buildMachineName.value) jq -c '.buildMachineName.value' <<<"$AZ_STACK_OUTPUTS" ;;
       outputs) printf '%s\\n' "$AZ_STACK_OUTPUTS" ;;
       deploymentId) printf '%s\\n' "${AZ_STACK_DEPLOYMENT_ID:-}" ;;
     esac
@@ -381,9 +396,15 @@ case "$1 $2 $3" in
     printf '{"name":"site-pull","credentials":{"passwords":%s}}\\n' "$AZ_TOKEN_PASSWORDS"
     ;;
   "rest "*)
-    path="${body#@}"
-    printf '%s\\n' "$(stat -c '%a' "$path")" > "$AZ_FILE_MODE"
-    jq -c '{value:.properties.value,expiry:.properties.attributes.exp}' "$path" > "$AZ_CAPTURE"
+    case "$method" in
+      get) printf '%s\\n' '{"value":[{"actions":["*"],"notActions":[]}]}' ;;
+      post) printf '%s\\n' '{"nameAvailable":true,"isSubdomainAvailable":true}' ;;
+      put)
+        path="${body#@}"
+        printf '%s\\n' "$(stat -c '%a' "$path")" > "$AZ_FILE_MODE"
+        jq -c '{value:.properties.value,expiry:.properties.attributes.exp}' "$path" > "$AZ_CAPTURE"
+        ;;
+    esac
     ;;
   *) printf '{}\\n' ;;
 esac
@@ -396,6 +417,7 @@ esac
         """#!/usr/bin/env python3
 import json
 import os
+import sys
 
 parameters = {
     "parameters": {
@@ -409,6 +431,12 @@ parameters = {
         }},
     }
 }
+if sys.argv[1] == "build":
+    print(json.dumps({"resources": [{
+        "type": "Microsoft.KeyVault/vaults",
+        "apiVersion": "2024-11-01",
+    }]}))
+    raise SystemExit(0)
 if os.environ.get("FAKE_WITHOUT_NAME_PREFIX"):
     del parameters["parameters"]["namePrefix"]
 print(json.dumps({"parametersJson": json.dumps(parameters)}))
@@ -503,7 +531,8 @@ def test_platform_up_manages_pull_token_password_safely(
     ]
     arguments = [argument for call in calls for argument in call]
     assert ("acr" in arguments and "credential" in arguments) is generate
-    assert ("rest" in arguments) is generate
+    rest_writes = any(call[:3] == ["rest", "--method", "put"] for call in calls)
+    assert rest_writes is generate
     assert not any(call[:2] == ["keyvault", "secret"] for call in calls)
     assert PASSWORD not in arguments
     assert PASSWORD not in az_log.read_text(encoding="utf-8")
@@ -513,6 +542,7 @@ def test_platform_up_manages_pull_token_password_safely(
         assert request["expiry"] > int(time.time()) + 29 * 24 * 60 * 60
         assert (tmp_path / "file-mode.txt").read_text(encoding="utf-8").strip() == "600"
     expected_files = {"az", "bicep", "az-arguments.txt"}
+    expected_files.add("build-machine-leases")
     if generate:
         expected_files |= {"secret-capture.json", "file-mode.txt"}
     assert {path.name for path in tmp_path.iterdir()} == expected_files
@@ -598,6 +628,29 @@ def test_platform_up_leaves_the_disk_to_the_stack_without_a_name_prefix(
     assert not any(call[:2] in (["vm", "show"], ["disk", "update"]) for call in calls)
 
 
+def test_platform_up_without_prefix_or_existing_stack_names_the_parameter_fix(
+    tmp_path: Path,
+) -> None:
+    env, az_log, _ = make_fake_tools(tmp_path)
+    env["FAKE_WITHOUT_NAME_PREFIX"] = "1"
+    outputs = json.loads(env["AZ_STACK_OUTPUTS"])
+    outputs.pop("buildMachineName")
+    env["AZ_STACK_OUTPUTS"] = json.dumps(outputs)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/platform-up.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 1
+    assert "set namePrefix in the platform parameter file" in result.stdout
+    calls = az_log.read_text(encoding="utf-8")
+    assert "stack group create" not in calls
+    assert "vm get-instance-view" not in calls
+
+
 def test_platform_up_fails_closed_when_secret_attributes_cannot_be_read(
     tmp_path: Path,
 ) -> None:
@@ -620,6 +673,7 @@ def test_platform_up_fails_closed_when_secret_attributes_cannot_be_read(
         "az",
         "bicep",
         "az-arguments.txt",
+        "build-machine-leases",
     }
 
 

@@ -17,7 +17,7 @@ GUID = "12345678-9ABC-4def-8123-456789abcdef"
 
 @pytest.mark.parametrize("status", [0, 1, 4, 75])
 def test_sanitising_pipeline_preserves_command_status(status: int) -> None:
-    wrapper = "if main " + COMMAND.read_text(encoding="utf-8").rsplit("\nif main ", 1)[1]
+    wrapper = "set +e\n" + COMMAND.read_text(encoding="utf-8").rsplit("\nset +e\n", 1)[1]
     script = f"set -o pipefail; main() {{ return {status}; }}; cp_sanitise() {{ cat; }}\n{wrapper}"
     result = subprocess.run(
         ["bash", "-c", script],
@@ -28,8 +28,23 @@ def test_sanitising_pipeline_preserves_command_status(status: int) -> None:
     assert result.returncode == status
 
 
+def test_sanitising_pipeline_stops_on_failed_step() -> None:
+    wrapper = "set +e\n" + COMMAND.read_text(encoding="utf-8").rsplit("\nset +e\n", 1)[1]
+    script = (
+        f"set -o pipefail; main() {{ false; echo continued; }}; cp_sanitise() {{ cat; }}\n{wrapper}"
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "continued" not in result.stdout
+
+
 @pytest.fixture
-def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
+def fake_az(tmp_path: Path, compiled_parameters: Path) -> tuple[dict[str, str], Path]:
     log_path = tmp_path / "az-arguments.txt"
     az_path = tmp_path / "az"
     az_path.write_text(
@@ -44,6 +59,9 @@ done
 case "$1 $2 $3" in
   "keyvault list-deleted"*) printf '%s\\n' "${AZ_KEYVAULTS:-[]}" ;;
   "cognitiveservices account list-deleted") printf '%s\\n' "${AZ_AI_ACCOUNTS:-[]}" ;;
+  "monitor log-analytics workspace"*)
+    printf '%s\\n' "${AZ_LOG_WORKSPACES:-[]}"
+    ;;
   "apim deletedservice list")
     for argument in "$@"; do
       if [ "$argument" = "--location" ]; then
@@ -94,9 +112,36 @@ esac
         "AZ_TEST_GUID": GUID,
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
+        "CP_BICEP_BIN": str(compiled_parameters),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
     return env, log_path
+
+
+@pytest.fixture(scope="session")
+def compiled_parameters(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    directory = tmp_path_factory.mktemp("soft-deleted-parameters")
+    for layer in ("platform", "cloud-zone"):
+        result = subprocess.run(
+            ["bicep", "build-params", str(ROOT / f"infra/{layer}/test.bicepparam"), "--stdout"],
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+        (directory / f"{layer}.json").write_text(result.stdout, encoding="utf-8")
+    executable = directory / "bicep"
+    executable.write_text(
+        "#!/usr/bin/env bash\n"
+        '[ "$#" -eq 3 ] && [ "$1" = build-params ] && [ "$3" = --stdout ] || exit 1\n'
+        'case "$2" in\n'
+        f'  "{ROOT}/infra/platform/test.bicepparam") cat "{directory}/platform.json" ;;\n'
+        f'  "{ROOT}/infra/cloud-zone/test.bicepparam") cat "{directory}/cloud-zone.json" ;;\n'
+        "  *) exit 1 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    executable.chmod(0o755)
+    return executable
 
 
 def run_command(env: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -121,6 +166,32 @@ def test_localbox_vault_is_listed_but_not_automatically_purged(
     assert purged.returncode == 0, purged.stdout + purged.stderr
     assert "review manually" in purged.stdout
     assert "keyvault purge" not in log.read_text()
+
+
+def test_deleted_log_analytics_workspace_is_listed(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_LOG_WORKSPACES"] = json.dumps(
+        [
+            {
+                "name": "log-cp-oldgeneration",
+                "location": "swedencentral",
+                "deletionDate": "2026-12-01",
+                "scheduledPurgeDate": "2026-12-31",
+            },
+            {"name": "log-other-region", "location": "westus"},
+        ]
+    )
+
+    result = run_command(env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| log-cp-oldgeneration | Log Analytics workspace | 2026-12-01 | 2026-12-31 |" in (
+        result.stdout
+    )
+    assert "log-other-region" not in result.stdout
+    assert "monitor log-analytics workspace list-deleted-workspaces" in log.read_text()
 
 
 def set_resources(env: dict[str, str]) -> None:
@@ -239,6 +310,46 @@ def test_listing_filters_by_resource_prefix_and_location(
     assert apim_list == "apim deletedservice list -o json --only-show-errors"
 
 
+def test_listing_uses_compiled_custom_prefix(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = fake_az
+    bicep = tmp_path / "bicep"
+    bicep.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json\n"
+        "print(json.dumps({'parametersJson': json.dumps("
+        "{'parameters': {'namePrefix': {'value': 'xy'}}})}))\n",
+        encoding="utf-8",
+    )
+    bicep.chmod(0o755)
+    env["CP_BICEP_BIN"] = str(bicep)
+    env["AZ_KEYVAULTS"] = json.dumps(
+        [
+            {"name": "kv-xy-test", "location": "swedencentral"},
+            {"name": "kv-cp-other", "location": "swedencentral"},
+        ]
+    )
+    env["AZ_LOG_WORKSPACES"] = json.dumps(
+        [
+            {"name": "log-xy-oldgeneration", "location": "swedencentral"},
+            {"name": "log-cp-oldgeneration", "location": "swedencentral"},
+        ]
+    )
+    result = run_command(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "kv-xy-test" in result.stdout
+    assert "kv-cp-other" not in result.stdout
+    assert "log-xy-oldgeneration" in result.stdout
+    assert "log-cp-oldgeneration" not in result.stdout
+    result = run_command(env, "purge")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "keyvault purge --name kv-xy-test" in log.read_text(encoding="utf-8")
+    assert "review manually" in result.stdout
+    assert "log-xy-oldgeneration" in result.stdout
+    assert "log-analytics workspace purge" not in log.read_text(encoding="utf-8")
+
+
 def test_purge_continues_and_reports_each_result(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
@@ -278,4 +389,4 @@ def test_purge_succeeds_when_every_resource_is_purged(
 def test_command_has_thirty_minute_deadline_and_sanitises_output() -> None:
     source = COMMAND.read_text(encoding="utf-8")
     assert re.search(r"cp_deadline 30\b", source)
-    assert 'main "$@" 2>&1 | cp_sanitise' in source
+    assert '( set -e; main "$@" ) 2>&1 | cp_sanitise' in source

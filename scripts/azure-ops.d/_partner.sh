@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Partner-path test credentials and checks for cloud-zone-up.
 
-CP_PARTNER_TOKEN_ISSUER='https://test-issuer.example.org/partners'
+CP_PARTNER_TOKEN_ISSUER="${CP_PARTNER_TOKEN_ISSUER:-https://test-issuer.example.org/partners}"
 CP_PARTNER_TOKEN_AUDIENCE='api://agents-on-the-critical-path/partner'
 
 cp_partner_b64url() {
@@ -29,38 +29,51 @@ cp_partner_directory() {
 }
 
 cp_partner_write_secret() {
-  local name="$1" value_file="$2" content_type="$3" body="$4" response expiry
+  local name="$1" value_file="$2" content_type="$3" body="$4" response expiry error_file status
   jq -cn --rawfile input "$value_file" --arg contentType "$content_type" \
     '{properties:{value:($input|rtrimstr("\n")),contentType:$contentType,attributes:{exp:(now + 2592000 | floor)}}}' \
-    >"$body"
-  chmod 600 "$body"
-  response="$(az rest --method put \
+    >"$body" || return 1
+  chmod 600 "$body" || return 1
+  error_file="$(mktemp)" || return 1
+  if response="$(az rest --method put \
     --url "https://management.azure.com${CP_KEY_VAULT_ID}/secrets/${name}?api-version=2023-07-01" \
-    --body "@$body" --only-show-errors)"
-  if [ "$name" = partner-gateway-tls ]; then
-    CP_PARTNER_GATEWAY_CERTIFICATE="$(jq -er '.properties.secretUriWithVersion' <<<"$response")"
+    --body "@$body" --only-show-errors 2>"$error_file")"; then
+    rm -f "$error_file"
+  else
+    status=$?
+    cp_wait_error_message "$(<"$error_file")" >&2
+    rm -f "$error_file"
+    return "$status"
   fi
-  expiry="$(jq -r '.properties.attributes.exp | strftime("%Y-%m-%d")' <<<"$response")"
+  if [ "$name" = partner-gateway-tls ]; then
+    CP_PARTNER_GATEWAY_CERTIFICATE="$(jq -er '.properties.secretUriWithVersion' <<<"$response")" || return 1
+  fi
+  expiry="$(jq -er '.properties.attributes.exp | strftime("%Y-%m-%d")' <<<"$response")" || return 1
   printf '%s\twritten (%s)\n' "$name" "$expiry"
 }
 
 cp_partner_generate() {
-  local directory="$1" public_file modulus canonical kid encoded_file
+  local directory="$1" public_file modulus canonical kid encoded_file cloud_name_prefix
   local ca_key ca_cert gateway_key gateway_cert gateway_name p12 body
   local index partition application client_key client_csr client_cert client_p12 thumbprint
+  cloud_name_prefix="${CP_CLOUD_NAME_PREFIX:-}"
+  [ -n "$cloud_name_prefix" ] || {
+    echo "The cloud name prefix is unavailable; run ./deploy.sh check before generating partner credentials." >&2
+    return 1
+  }
   umask 077
-  mkdir -p "$directory"
-  chmod 700 "$directory"
-  CP_PARTNER_GATEWAY_DNS_LABEL="cp${CP_GENERATION}partner"
+  mkdir -p "$directory" || return 1
+  chmod 700 "$directory" || return 1
+  CP_PARTNER_GATEWAY_DNS_LABEL="${cloud_name_prefix}${CP_GENERATION}partner"
   gateway_name="${CP_PARTNER_GATEWAY_DNS_LABEL}.${CP_LOCATION}.cloudapp.azure.com"
   CP_PARTNER_KEY_FILE="$directory/issuer.key"
 
   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -pkeyopt rsa_keygen_pubexp:65537 \
-    -out "$CP_PARTNER_KEY_FILE" 2>/dev/null
-  chmod 600 "$CP_PARTNER_KEY_FILE"
+    -out "$CP_PARTNER_KEY_FILE" 2>/dev/null || { echo "Could not generate the partner issuer key." >&2; return 1; }
+  chmod 600 "$CP_PARTNER_KEY_FILE" || return 1
   public_file="$directory/issuer.pub"
-  openssl pkey -in "$CP_PARTNER_KEY_FILE" -pubout -out "$public_file" 2>/dev/null
-  modulus="$(openssl rsa -pubin -in "$public_file" -noout -modulus 2>/dev/null)"
+  openssl pkey -in "$CP_PARTNER_KEY_FILE" -pubout -out "$public_file" 2>/dev/null || return 1
+  modulus="$(openssl rsa -pubin -in "$public_file" -noout -modulus 2>/dev/null)" || return 1
   modulus="${modulus#Modulus=}"
   while [[ "$modulus" == 00* ]]; do modulus="${modulus:2}"; done
   local raw_modulus=""
@@ -68,37 +81,41 @@ cp_partner_generate() {
     raw_modulus+="\\x${modulus:index:2}"
   done
   local n e
-  n="$(printf '%b' "$raw_modulus" | cp_partner_b64url)"
+  n="$(printf '%b' "$raw_modulus" | cp_partner_b64url)" || return 1
   # The public exponent 65537 (0x010001) set above, base64url-encoded.
   e=AQAB
-  canonical="$(jq -cn --arg n "$n" --arg e "$e" '{e:$e,kty:"RSA",n:$n}')"
-  kid="$(printf '%s' "$canonical" | openssl dgst -sha256 -binary | cp_partner_b64url)"
+  canonical="$(jq -cn --arg n "$n" --arg e "$e" '{e:$e,kty:"RSA",n:$n}')" || return 1
+  kid="$(printf '%s' "$canonical" | openssl dgst -sha256 -binary | cp_partner_b64url)" || return 1
   CP_PARTNER_ISSUER_KEY="$(jq -cn --arg kid "$kid" --arg n "$n" --arg e "$e" \
-    '{kid:$kid,n:$n,e:$e}')"
+    '{kid:$kid,n:$n,e:$e}')" || return 1
 
   ca_key="$directory/ca.key"
   ca_cert="$directory/ca.crt"
   openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout "$ca_key" -out "$ca_cert" \
     -subj '/CN=cp test partner CA' \
     -addext 'basicConstraints=critical,CA:TRUE' \
-    -addext 'keyUsage=critical,keyCertSign,cRLSign' 2>/dev/null
-  chmod 600 "$ca_key" "$ca_cert"
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' 2>/dev/null || return 1
+  chmod 600 "$ca_key" "$ca_cert" || return 1
 
   gateway_key="$directory/gateway.key"
   gateway_cert="$directory/gateway.crt"
   openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout "$gateway_key" \
     -out "$gateway_cert" -subj "/CN=$gateway_name" \
-    -addext "subjectAltName=DNS:$gateway_name" 2>/dev/null
-  chmod 600 "$gateway_key" "$gateway_cert"
+    -addext "subjectAltName=DNS:$gateway_name" 2>/dev/null || return 1
+  chmod 600 "$gateway_key" "$gateway_cert" || return 1
   p12="$directory/partner-gateway-tls.p12"
   openssl pkcs12 -export -noenc -out "$p12" -inkey "$gateway_key" -in "$gateway_cert" \
-    -passout pass: 2>/dev/null
-  CP_PARTNER_CLIENT_CA="$(openssl x509 -in "$ca_cert" -outform DER | base64 -w0)"
+    -passout pass: 2>/dev/null || return 1
+  CP_PARTNER_CLIENT_CA="$(openssl x509 -in "$ca_cert" -outform DER | base64 -w0)" || return 1
   body="$directory/secret-body.json"
   encoded_file="$directory/gateway-p12.b64"
-  base64 -w0 "$p12" >"$encoded_file"
+  base64 -w0 "$p12" >"$encoded_file" || return 1
   cp_partner_write_secret partner-gateway-tls "$encoded_file" \
-    application/x-pkcs12 "$body"
+    application/x-pkcs12 "$body" || {
+    local status=$?
+    echo "Could not write secret partner-gateway-tls." >&2
+    return "$status"
+  }
 
   CP_PARTNER_CLIENT_THUMBPRINTS='{}'
   cp_partner_directory || { echo "Partner directory is invalid."; return 1; }
@@ -109,28 +126,36 @@ cp_partner_generate() {
     client_cert="$directory/client-${index}.crt"
     client_csr="$directory/client-${index}.csr"
     openssl req -new -newkey rsa:2048 -nodes -keyout "$client_key" -out "$client_csr" \
-      -subj "/CN=$partition" 2>/dev/null
+      -subj "/CN=$partition" 2>/dev/null || return 1
     openssl x509 -req -in "$client_csr" -CA "$ca_cert" -CAkey "$ca_key" \
       -CAcreateserial -days 30 -out "$client_cert" \
-      -extfile <(printf 'extendedKeyUsage=clientAuth\n') 2>/dev/null
-    chmod 600 "$client_key" "$client_cert"
+      -extfile <(printf 'extendedKeyUsage=clientAuth\n') 2>/dev/null || return 1
+    chmod 600 "$client_key" "$client_cert" || return 1
     client_p12="$directory/client-${index}.p12"
     openssl pkcs12 -export -noenc -out "$client_p12" -inkey "$client_key" -in "$client_cert" \
-      -certfile "$ca_cert" -passout pass: 2>/dev/null
-    thumbprint="$(openssl x509 -in "$client_cert" -noout -fingerprint -sha1)"
+      -certfile "$ca_cert" -passout pass: 2>/dev/null || return 1
+    thumbprint="$(openssl x509 -in "$client_cert" -noout -fingerprint -sha1)" || return 1
     thumbprint="${thumbprint#*=}"
     thumbprint="${thumbprint//:/}"
     CP_PARTNER_CLIENT_THUMBPRINTS="$(jq -c --arg app "$application" --arg thumb "$thumbprint" \
-      '. + {($app):$thumb}' <<<"$CP_PARTNER_CLIENT_THUMBPRINTS")"
+      '. + {($app):$thumb}' <<<"$CP_PARTNER_CLIENT_THUMBPRINTS")" || return 1
     encoded_file="$directory/client-${index}-p12.b64"
-    base64 -w0 "$client_p12" >"$encoded_file"
+    base64 -w0 "$client_p12" >"$encoded_file" || return 1
     cp_partner_write_secret "partner-test-client-$partition" "$encoded_file" \
-      application/x-pkcs12 "$body"
+      application/x-pkcs12 "$body" || {
+      local status=$?
+      echo "Could not write secret partner-test-client-$partition." >&2
+      return "$status"
+    }
   done
-  rm -f "$ca_key" "$directory/ca.srl"
+  rm -f "$ca_key" "$directory/ca.srl" || return 1
   cp_partner_write_secret partner-test-issuer "$CP_PARTNER_KEY_FILE" \
-    application/x-pem-file "$body"
-  rm -f "$public_file" "$body" "$encoded_file"
+    application/x-pem-file "$body" || {
+    local status=$?
+    echo "Could not write secret partner-test-issuer." >&2
+    return "$status"
+  }
+  rm -f "$public_file" "$body" "$encoded_file" || return 1
   export CP_PARTNER_GATEWAY_DNS_LABEL CP_PARTNER_GATEWAY_CERTIFICATE CP_PARTNER_CLIENT_CA
   export CP_PARTNER_CLIENT_THUMBPRINTS CP_PARTNER_ISSUER_KEY
 }
@@ -187,6 +212,65 @@ cp_partner_request() {
     --write-out '%{http_code}' "$@" 2>/dev/null)" || true
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
   printf '%s' "$code"
+}
+
+cp_partner_backend_health() {
+  local gateway_id="$1" response error_file status states
+  error_file="$(mktemp)" || return 2
+  if response="$(az network application-gateway show-backend-health --ids "$gateway_id" \
+    --output json --only-show-errors 2>"$error_file")"; then
+    rm -f "$error_file"
+  else
+    status=$?
+    printf 'ERROR: (BackendHealthReadFailed) %s\n' \
+      "$(cp_wait_error_message "$(<"$error_file")")" >&2
+    rm -f "$error_file"
+    return "$status"
+  fi
+  states="$(jq -er '
+    if (.backendAddressPools | type) != "array" then error("invalid backend health") else . end
+    |
+    [.backendAddressPools[]?
+      | select((.backendAddressPool.id // "" | ascii_downcase) | endswith("/backendaddresspools/api-management"))
+      | .backendHttpSettingsCollection[]?.servers[]?
+      | .health | select(type == "string")]
+    | sort | join(",")
+  ' <<<"$response")" || {
+    echo "ERROR: (InvalidBackendHealth) Could not read Application Gateway backend health." >&2
+    return 2
+  }
+  printf 'API Management backend: %s\n' "${states:-not reported}"
+  [[ "$states" =~ ^Healthy(,Healthy)*$ ]]
+}
+
+cp_partner_gateway_probe() {
+  local work="$1" gateway="$2" code status=0
+  code="$(curl --silent --connect-timeout 5 --max-time 15 \
+    --cacert "$work/gateway.crt" --cert "$work/client-0.crt" --key "$work/client-0.key" \
+    --output "$work/readiness.body" --write-out '%{http_code}' \
+    "https://$gateway/partner/v1/messages/msg-01ARZ3NDEKTSV4RRFFQ69G5FAV" \
+    2>"$work/readiness.error")" || status=$?
+  if [ "$status" -ne 0 ]; then
+    case "$status" in
+      5|6|7|28|52|55|56) code=000 ;;
+      *) printf 'ERROR: (GatewayProbeFailed) %s\n' \
+           "$(cp_wait_error_message "$(<"$work/readiness.error")")" >&2; return 2 ;;
+    esac
+  fi
+  [[ "$code" =~ ^[0-9]{3}$ ]] || {
+    echo "ERROR: (InvalidGatewayResponse) Could not read the gateway HTTP status." >&2
+    return 2
+  }
+  printf 'Partner gateway HTTP %s\n' "$code"
+  if [ "$code" = 401 ] && jq -e '.statusCode == 401' "$work/readiness.body" >/dev/null 2>&1; then
+    return 0
+  fi
+  case "$code" in
+    000|401|429|5??) return 1 ;;
+    *) printf 'ERROR: (UnexpectedGatewayResponse) Partner gateway returned HTTP %s; response body: <redacted> (%s).\n' \
+         "$code" "$(cp_partner_responder "$work/readiness.body")" >&2
+       return 2 ;;
+  esac
 }
 
 # Names the component that answered a partner path request, never its content:
@@ -341,9 +425,14 @@ cp_partner_screening_checks() {
 
 cp_partner_checks() {
   local work="$1" gateway="$2" apim="$3" environment_domain="$4"
+  local cloud_name_prefix="${CP_CLOUD_NAME_PREFIX:-}"
   local token cert key body response status message_id partition application partner_role header
   local other_partition foreign_body
   local wrong_ca wrong_cert wrong_key detail passed
+  [ -n "$cloud_name_prefix" ] || {
+    echo "The cloud name prefix is unavailable; run ./deploy.sh check before partner checks." >&2
+    return 1
+  }
   CP_PARTNER_CHECK_FAILED=false
   partition="${CP_PARTNER_PARTITIONS[0]}"
   application="${CP_PARTNER_APPLICATIONS[0]}"
@@ -427,7 +516,7 @@ cp_partner_checks() {
 
   # The app is reached under its resource name in the default domain of the environment.
   status="$(cp_partner_request "$response" \
-    "https://cp-partner-exchange.$environment_domain/healthz")"
+    "https://${cloud_name_prefix}-partner-exchange.$environment_domain/healthz")"
   passed=false
   [ "$status" = 000 ] && passed=true
   cp_partner_result 'direct partner-exchange' "$passed" "$status"

@@ -23,6 +23,8 @@ def azure(tmp_path: Path) -> tuple[dict[str, str], Path]:
     executable.write_text(
         """#!/usr/bin/env python3
 import json, os, pathlib, sys, time
+with pathlib.Path(os.environ["AZ_CALLS"]).open("a") as calls:
+    calls.write(json.dumps(sys.argv[1:]) + "\\n")
 counter = pathlib.Path(os.environ["AZ_COUNT"])
 count = int(counter.read_text()) + 1 if counter.exists() else 1
 counter.write_text(str(count))
@@ -74,6 +76,7 @@ sys.exit(response.get("status", 0))
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "PYTHONPATH": str(tmp_path),
             "AZ_COUNT": str(counter),
+            "AZ_CALLS": str(tmp_path / "calls"),
             "RG_SITE": "site",
             "AZURE_LOCATION": "westeurope",
             "AZ_COMMAND_STATE": str(tmp_path / "run-command.json"),
@@ -258,15 +261,25 @@ def test_e2e_build_invoke_is_not_replayed(azure: tuple[dict[str, str], Path]) ->
         "RG_PLATFORM=platform; BUILD_MACHINE_NAME=build; CP_DEADLINE=$((SECONDS + 60)); "
         f"run_build_script {script}",
         [
+            {"out": "[]"},
             {
                 "status": 1,
                 "err": "ERROR: (TooManyRequests) private detail "
                 "11111111-2222-4333-8444-555555555555",
-            }
+            },
         ],
     )
     assert result.returncode == 1
-    assert count == 2
+    assert count == 3
+    calls = [
+        json.loads(line)
+        for line in (azure[1].parent / "calls").read_text(encoding="utf-8").splitlines()
+    ]
+    assert [call[:3] for call in calls] == [
+        ["resource", "list", "--resource-group"],
+        ["vm", "run-command", "show"],
+        ["vm", "run-command", "create"],
+    ]
     assert "TooManyRequests" in result.stderr
     assert "private detail" in result.stderr
     assert "11111111-2222-4333-8444-555555555555" not in result.stderr

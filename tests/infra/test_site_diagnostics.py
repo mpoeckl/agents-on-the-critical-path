@@ -95,6 +95,8 @@ elif args[:3] == ["vm", "boot-diagnostics", "get-boot-log"]:
     print("first-boot: joined")
 elif args[:2] == ["vm", "list"]:
     print(os.environ.get("AZ_VMS", "[]"))
+elif args[:2] == ["resource", "list"]:
+    print("[]")
 elif args[:3] == ["vm", "run-command", "show"]:
     state_path = Path(os.environ["AZ_RUN_COMMAND_STATE"])
     if not state_path.exists():

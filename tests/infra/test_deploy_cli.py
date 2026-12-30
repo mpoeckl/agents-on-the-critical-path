@@ -32,6 +32,13 @@ fi
         encoding="utf-8",
     )
     fake_az.chmod(0o755)
+    fake_bicep = tmp_path / "bicep"
+    parameters = json.dumps({"parameters": {"namePrefix": {"value": "cp"}}})
+    fake_bicep.write_text(
+        f"#!/bin/bash\nprintf '%s\\n' '{json.dumps({'parametersJson': parameters})}'\n",
+        encoding="utf-8",
+    )
+    fake_bicep.chmod(0o755)
     env = os.environ.copy()
     env.update(
         {
@@ -42,6 +49,9 @@ fi
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "HOME": str(tmp_path),
             "CP_LOG_DIR": str(tmp_path / "logs"),
+            "CP_BICEP_BIN": str(fake_bicep),
+            "CP_WAIT_INTERVAL": "0",
+            "CP_AZ_RETRY_DELAYS": "0 0 0",
         }
     )
     return env
@@ -80,6 +90,9 @@ printf '\\t%s' "$@" >>"$CP_STEP_CALLS"
 printf '\\n' >>"$CP_STEP_CALLS"
 if [ "$step" = "${CP_STEP_SLEEP:-}" ]; then
   sleep 30
+fi
+if [ "$step" = "verify-empty" ]; then
+  printf 'Resource group rg-test is empty.\\n'
 fi
 if [ "$step" = "${CP_STEP_FAILURE:-}" ]; then
   status="${CP_STEP_STATUS:-1}"
@@ -271,6 +284,13 @@ def test_help_for_one_command_uses_shared_usage_reader() -> None:
     result = run_deploy(["help", "site-isolation-check"], os.environ.copy())
     assert result.returncode == 0
     assert result.stdout.splitlines()[0] == "./deploy.sh site-isolation-check <run>"
+
+
+def test_help_for_platform_up_documents_fidelity_profile_duration() -> None:
+    result = run_deploy(["help", "platform-up"], os.environ.copy())
+    assert result.returncode == 0
+    assert result.stdout.splitlines()[0] == "./deploy.sh platform-up [fidelity] [--force]"
+    assert "30 to 45 minutes" in result.stdout
 
 
 def test_site_up_help_describes_failure_cleanup_budget() -> None:
@@ -844,7 +864,9 @@ def test_down_removes_runs_and_stacks_in_dependency_order(
         "status",
         "sweep",
         "soft-deleted",
+        "verify-empty",
     ]
+    assert "Step: verify-empty" in result.stdout
     assert "Resource group rg-test is empty." in result.stdout
 
 
@@ -882,6 +904,7 @@ def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, s
                 "status",
                 "sweep",
                 "soft-deleted",
+                "verify-empty",
             ],
         ),
         (
@@ -894,6 +917,7 @@ def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, s
                 "status",
                 "sweep",
                 "soft-deleted\tpurge",
+                "verify-empty",
             ],
         ),
     ],

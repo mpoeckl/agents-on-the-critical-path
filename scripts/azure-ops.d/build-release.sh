@@ -76,7 +76,7 @@ main() {
   cp_deadline 85
 
   local commit
-  local outputs registry key_vault release_key platform_key client_id state
+  local outputs registry key_vault release_key platform_key client_id state status
   local repository_url version tools_response build_response guest summary rows line
   local marker_count=0 marker_repository marker_digest digests='{}'
   local commit_marker_count=0 commit_marker
@@ -100,6 +100,14 @@ main() {
     "$client_id" =~ ^[0-9a-fA-F-]{36}$ ]] ||
     cp_fail "Required platform outputs are invalid."
 
+  cp_build_machine_lease "$RG_PLATFORM" "$machine" || return $?
+  if cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$machine" build-release; then
+    :
+  else
+    status=$?
+    case "$status" in 4|75) return "$status" ;; esac
+    cp_fail "An existing build machine Run Command did not finish."
+  fi
   state="$(run_bounded az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
     --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
     --output tsv --only-show-errors 2>/dev/null)" ||

@@ -499,7 +499,12 @@ def test_azure_runner_scopes_partner_access_and_bounds_protocol_waits() -> None:
     assert "awk -v partition=" not in source
     assert "partner-017" not in source
     assert '"$CP_PARTNER_TOKEN_ISSUER" "$CP_PARTNER_TOKEN_AUDIENCE"' in source
-    assert partner.count("CP_PARTNER_TOKEN_ISSUER='https://test-issuer.example.org/partners'") == 1
+    assert (
+        partner.count(
+            'CP_PARTNER_TOKEN_ISSUER="${CP_PARTNER_TOKEN_ISSUER:-https://test-issuer.example.org/partners}"'
+        )
+        == 1
+    )
     assert (
         partner.count("CP_PARTNER_TOKEN_AUDIENCE='api://agents-on-the-critical-path/partner'") == 1
     )

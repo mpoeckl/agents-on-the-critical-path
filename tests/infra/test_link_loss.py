@@ -41,6 +41,10 @@ with Path(os.environ["AZ_LOG"]).open("a", encoding="utf-8") as output:
 def option(name):
     return args[args.index(name) + 1] if name in args else ""
 
+if args[:2] == ["resource", "list"]:
+    print("[]")
+    raise SystemExit(0)
+
 if os.environ.get("AZ_RELEASE_TEST"):
     if args[:3] == ["stack", "group", "show"] and option("--query") == "outputs":
         print(json.dumps({

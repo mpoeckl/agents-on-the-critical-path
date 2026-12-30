@@ -22,6 +22,115 @@ GUID = "12345678-9ABC-4def-8123-456789abcdef"
 
 
 @pytest.mark.parametrize(
+    ("error", "active", "transient"),
+    [
+        ("ERROR: (Conflict) Resource already exists.", False, False),
+        ("ERROR: (Conflict) Another operation is in progress.", False, True),
+        ("ERROR: (Conflict) Resource already exists.", True, True),
+        ("ERROR: (HTTP 409) Resource already exists.", False, False),
+        ("ERROR: (HCRP409) Provider busy.", False, True),
+        ("ERROR: (Forbidden) Operation in progress.", True, False),
+        ("ERROR: (Unauthorized) Operation in progress.", True, False),
+        ("ERROR: (ResourceNotFound) Operation in progress.", True, False),
+    ],
+)
+def test_wait_transient_error_classifies_conflicts(
+    error: str, active: bool, transient: bool
+) -> None:
+    result = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_wait_transient_error "$1"', "test", error],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CP_WAIT_ACTIVE": str(active).lower()},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is transient
+
+
+def test_progress_wait_uses_selected_transient_predicate(tmp_path: Path) -> None:
+    script = """
+source "$CP_LIBRARY"
+probe() {
+  if [ ! -f "$CALLS" ]; then
+    : >"$CALLS"
+    echo "ERROR: (Conflict) Provider-specific temporary condition." >&2
+    return 1
+  fi
+}
+custom_predicate() { [[ "$1" == *"Provider-specific temporary condition"* ]]; }
+CP_WAIT_TRANSIENT_PREDICATE=custom_predicate CP_WAIT_INTERVAL=0 cp_wait_progress test 10 probe
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CALLS": str(tmp_path / "calls")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_progress_wait_retries_conflict_after_observing_running_operation(
+    tmp_path: Path,
+) -> None:
+    script = """
+source "$CP_LIBRARY"
+probe() {
+  local count=0
+  [ ! -f "$CALLS" ] || count="$(<"$CALLS")"
+  count=$((count + 1))
+  echo "$count" >"$CALLS"
+  case "$count" in
+    1)
+      echo running
+      CP_WAIT_ACTIVE=true
+      return 1
+      ;;
+    2)
+      echo "ERROR: (Conflict) temporary response." >&2
+      return 1
+      ;;
+  esac
+}
+CP_WAIT_INTERVAL=0 cp_wait_progress test 10 probe
+"""
+    calls = tmp_path / "calls"
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "CALLS": str(calls)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls.read_text().strip() == "3"
+
+
+def test_progress_wait_stops_on_unobserved_conflict_and_masks_message(
+    tmp_path: Path,
+) -> None:
+    secret = "A" * 48
+    script = """
+source "$CP_LIBRARY"
+probe() {
+  echo "ERROR: (Conflict) temporary credential TOKEN_VALUE" >&2
+  return 1
+}
+CP_WAIT_INTERVAL=0 cp_wait_progress test 10 probe
+"""
+    result = subprocess.run(
+        ["bash", "-c", script.replace("TOKEN_VALUE", secret)],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "<redacted>" in result.stderr
+    assert secret not in result.stderr
+
+
+@pytest.mark.parametrize(
     "value",
     [
         "cor-0123456789ABCDEFGHJKMNPQRS",
@@ -730,6 +839,7 @@ case "$1 $2 $3" in
     fi
     ;;
   "stack group delete") exit 0 ;;
+  group\\ show\\ *) printf '%s\\n' "${AZ_PIPELINE_IDENTITY:-}" ;;
   group\\ list\\ *) printf '%s\\n' "${AZ_GROUPS:-[]}" ;;
   "connectedk8s list") printf '%s\\n' "${AZ_CLUSTERS:-[]}" ;;
   "role assignment list")
@@ -756,6 +866,17 @@ esac
         encoding="utf-8",
     )
     az_path.chmod(0o755)
+    bicep_path = tmp_path / "bicep"
+    bicep_path.write_text(
+        """#!/usr/bin/env python3
+import json
+print(json.dumps({"parametersJson": json.dumps({
+    "parameters": {"namePrefix": {"value": "cp"}}
+})}))
+""",
+        encoding="utf-8",
+    )
+    bicep_path.chmod(0o755)
     env = os.environ | {
         "AZ_LOG": str(log_path),
         "AZURE_SUBSCRIPTION_ID": "active-subscription",
@@ -763,6 +884,7 @@ esac
         "AZURE_LOCATION": "swedencentral",
         "CP_CONFIG": str(tmp_path / "deploy.env"),
         "CP_LOG_DIR": str(tmp_path / "logs"),
+        "CP_BICEP_BIN": str(bicep_path),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
     (tmp_path / "deploy.env").touch()
@@ -931,6 +1053,78 @@ def test_status_lists_a_shared_group_once_and_skips_endpoint_interfaces(
     assert result.stdout.count("| leftover | Example/leftover |") == 1
     assert "networkInterfaces" not in result.stdout
     assert "\n\n## Site runs\n" in result.stdout
+
+
+def test_status_omits_automatic_sql_master_and_vm_owned_os_disk(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    vm_id = (
+        "/subscriptions/sub/resourceGroups/rg-test/providers/"
+        "Microsoft.Compute/virtualMachines/build"
+    )
+    env["AZ_STACKS_rg_test"] = json.dumps([{"name": "cp-platform", "resources": [{"id": vm_id}]}])
+    env["AZ_RESOURCES"] = json.dumps(
+        [
+            {"id": vm_id, "name": "build", "type": "Microsoft.Compute/virtualMachines"},
+            {
+                "id": vm_id + "/providers/Microsoft.Compute/disks/os",
+                "name": "build_disk-os-01",
+                "type": "Microsoft.Compute/disks",
+                "managedBy": vm_id,
+            },
+            {
+                "id": (
+                    "/subscriptions/sub/resourceGroups/rg-test/providers/"
+                    "Microsoft.Sql/servers/sql/databases/master"
+                ),
+                "name": "sql/master",
+                "type": "Microsoft.Sql/servers/databases",
+            },
+        ]
+    )
+    result = run_azure("status", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "build_disk-os-01" not in result.stdout
+    assert "sql/master" not in result.stdout
+
+
+def test_status_recognises_tagged_pipeline_identity(fake_az: tuple[dict[str, str], Path]) -> None:
+    env, _ = fake_az
+    env["AZ_PIPELINE_IDENTITY"] = "custom-pipeline"
+    env["AZ_RESOURCES"] = json.dumps(
+        [
+            {
+                "id": "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/custom-pipeline",
+                "name": "custom-pipeline",
+                "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+            },
+            {
+                "id": "/providers/Example/unrelated/custom-pipeline",
+                "name": "custom-pipeline",
+                "type": "Example/unrelated",
+            },
+        ]
+    )
+    result = run_azure("status", env)
+    assert result.returncode == 0, result.stdout
+    assert "pipeline identity (not managed by a stack)" in result.stdout
+    assert "| custom-pipeline | Example/unrelated |" in result.stdout
+
+
+@pytest.mark.parametrize("command", ["status", "soft-deleted"])
+def test_status_and_soft_deleted_report_missing_bicep(
+    fake_az: tuple[dict[str, str], Path], command: str
+) -> None:
+    env, log = fake_az
+    env["CP_BICEP_BIN"] = "/missing/bicep"
+    result = run_azure(command, env)
+    assert result.returncode == 1
+    assert "Required deployment tool is missing: bicep" in result.stdout + result.stderr
+    assert "./deploy.sh check" in result.stdout + result.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert "stack" not in calls
+    assert "keyvault" not in calls
 
 
 def test_status_reports_unlabelled_unknown_assignments_without_labelled_or_other_groups(
@@ -1455,6 +1649,27 @@ CP_STACK_NO_WAIT=true CP_STALL_SECONDS=1 CP_WAIT_INTERVAL=1 \
     )
     assert result.returncode == 4
     assert "stalled" in result.stderr
+
+
+def test_fidelity_stack_up_continues_when_failure_report_fails(tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    script = f"""
+source '{LIBRARY}'
+cp_generation() {{ echo g123abc; }}
+cp_stack_state() {{
+  if [ "${{CP_STACK_SETTLED_STATE:-}}" = failed ]; then echo failed; else echo running; fi
+}}
+cp_stack_settle() {{ CP_STACK_SETTLED_STATE=failed; return 0; }}
+cp_report_stack_failure() {{ return 1; }}
+az() {{ printf '%s\\n' "$*" >>'{calls}'; }}
+CP_STACK_RESUME_ACTIVE=true cp_stack_up cp-platform rg main.bicep /dev/null DenyDelete
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=5
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Could not report the failed operation for deployment stack cp-platform" in result.stderr
+    assert "stack group create" in calls.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

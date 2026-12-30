@@ -136,7 +136,7 @@ telemetry_node_probe() {
 
 telemetry_cloud_probe() {
   local token="$1" library="$2" raw="$3" name definition execution response
-  name="${CP_NAME_PREFIX:-cp}-telemetry-canary"
+  name="${CP_CLOUD_NAME_PREFIX}-telemetry-canary"
   definition="$(az containerapp job show --name "$name" --resource-group "$RG_CLOUD" \
     --query "{id:id,container:properties.template.containers[0]}" -o json \
     --only-show-errors 2>/dev/null)" || return 1
@@ -844,7 +844,9 @@ main() {
   fi
   trap telemetry_on_exit EXIT
   trap 'exit 1' INT TERM
+  local CP_CLOUD_NAME_PREFIX
   cp_init || return 1
+  CP_CLOUD_NAME_PREFIX="$(cp_name_prefix cloud-zone)" || return 1
   export CP_AZ_RETRY="${CP_AZ_RETRY:-true}"
   cp_enable_az_retries
   cp_deadline 60 || return 1
@@ -888,12 +890,12 @@ main() {
   }
   state="$(cp_stack_state cp-cloud "$RG_CLOUD")" || return 1
   [ "$state" = succeeded ] || { echo "The cloud stack must have succeeded."; return 1; }
-  az containerapp show --name "${CP_NAME_PREFIX}-telemetry-collector" \
+  az containerapp show --name "${CP_CLOUD_NAME_PREFIX}-telemetry-collector" \
     --resource-group "$RG_CLOUD" -o none --only-show-errors >/dev/null 2>&1 || {
     echo "The cloud telemetry collector is unavailable."
     return 1
   }
-  az containerapp job show --name "${CP_NAME_PREFIX}-telemetry-canary" \
+  az containerapp job show --name "${CP_CLOUD_NAME_PREFIX}-telemetry-canary" \
     --resource-group "$RG_CLOUD" -o none --only-show-errors >/dev/null 2>&1 || {
     echo "The cloud telemetry canary job is unavailable."
     return 1

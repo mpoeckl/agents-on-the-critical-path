@@ -620,6 +620,13 @@ import json
 import os
 import sys
 
+if sys.argv[1:] == ["--version"]:
+    print("Bicep CLI version 0.40.2")
+    raise SystemExit(0)
+if sys.argv[1:3] == ["build", "--stdout"]:
+    print(json.dumps({"resources": [{"type": "Microsoft.KeyVault/vaults", "apiVersion": "1"}]}))
+    raise SystemExit(0)
+
 output = os.environ.get("CP_BICEP_OUTPUT")
 if output is None:
     parameter_file = next(
@@ -633,6 +640,7 @@ if output is None:
     parameters = {
         "parameters": {
             "location": {"value": os.environ["AZURE_LOCATION"]},
+            "namePrefix": {"value": "cp"},
             "generation": {"value": os.environ["CP_GENERATION"]},
             "buildMachineSize": {"value": "Standard_D4s_v6"},
             "fidelityEdge": {"value": parameter_file.endswith("fidelity.bicepparam")},
@@ -674,6 +682,65 @@ for ((index = 1; index <= $#; index++)); do
   fi
 done
 case "$1 $2 $3" in
+  "version --output json") printf '%s\\n' '{"azure-cli":"2.70.0"}' ;;
+  "stack group --help") printf '%s\\n' 'Azure deployment stack commands' ;;
+  "rest --method post")
+    url=""
+    for ((index = 1; index <= $#; index++)); do
+      if [ "${!index}" = "--url" ]; then next=$((index + 1)); url="${!next}"; fi
+    done
+    if [[ "$url" == *"/directoryObjects/getByIds" ]]; then
+      if [ "${AZ_DIRECTORY_LOOKUP_DENIED:-}" = 1 ]; then
+        echo "ERROR: (Authorization_RequestDenied) Directory lookup refused." >&2
+        exit 1
+      fi
+      directory_objects="${AZ_DIRECTORY_OBJECTS:-}"
+      [ -n "$directory_objects" ] || directory_objects='{"value":[]}'
+      printf '%s\\n' "$directory_objects"
+      exit 0
+    fi
+    if [ "${AZ_NAME_AVAILABILITY_NOTICE:-}" = 1 ]; then
+      echo "Azure CLI deprecation notice" >&2
+    fi
+    if [ -n "${AZ_NAME_AVAILABILITY:-}" ]; then printf '%s\\n' "$AZ_NAME_AVAILABILITY"
+    else printf '%s\\n' '{"nameAvailable":true,"isSubdomainAvailable":true}'; fi
+    ;;
+  "provider list"*)
+    python3 - <<'PY'
+import json
+import os
+import re
+from pathlib import Path
+
+text = Path("scripts/bootstrap-test-subscription.sh").read_text(encoding="utf-8")
+loop = re.search(r"for ns in (.*?); do", text, re.S)
+assert loop is not None
+names = re.findall(r"Microsoft\\.[A-Za-z]+", loop.group(1))
+print(json.dumps([
+    {"namespace": name, "registrationState": (
+        "NotRegistered" if name == os.environ.get("AZ_UNREGISTERED_PROVIDER") else "Registered"
+    )}
+    for name in names
+]))
+PY
+    ;;
+  "provider show "*)
+    if [[ "$*" == *"--query registrationState"* ]]; then printf '%s\\n' 'Registered'
+    else printf '{}\\n'; fi
+    ;;
+  "keyvault show-deleted "*)
+    if [ "${AZ_VAULT_DELETED:-}" = 1 ]; then printf '{}\\n'; exit 0; fi
+    echo "ERROR: (ResourceNotFound) Key Vault was not found." >&2
+    exit 1
+    ;;
+  "cognitiveservices account show-deleted")
+    echo "ERROR: (ResourceNotFound) Azure AI account was not found." >&2
+    exit 1
+    ;;
+  "apim deletedservice show")
+    echo "ERROR: (ResourceNotFound) API Management service was not found." >&2
+    exit 1
+    ;;
   "account show "*)
     printf '{"user":{"type":"%s","name":"%s"}}\\n' \
       "${AZ_USER_TYPE:-servicePrincipal}" "${AZ_USER_NAME:-pipeline-client-id}"
@@ -685,11 +752,15 @@ case "$1 $2 $3" in
   "group show "*)
     if [ "$query" = "id" ]; then
       printf '%s\\n' "$AZ_GROUP_ID"
+    elif [[ " $* " == *" -o json "* ]]; then
+      printf '{"id":"%s","tags":{}}\\n' "$AZ_GROUP_ID"
     fi
     ;;
   "identity list "*) printf '%s\\n' "${AZ_PRINCIPAL_ID:-12345678-9abc-4def-8123-456789abcdef}" ;;
   "role assignment list")
-    if [[ "$query" == *"Azure Deployment Stack Owner"* ]]; then
+    if [[ " $* " == *" --scope "* && " $* " == *" -o json "* ]]; then
+      printf '%s\\n' "${AZ_GROUP_ASSIGNMENTS:-[]}"
+    elif [[ "$query" == *"Azure Deployment Stack Owner"* ]]; then
       printf '%s\\n' "${AZ_ROLE_OWNER:-None}"
     elif [[ "$query" == *"roleDefinitionName=='Owner'"* ]]; then
       printf '%s\\n' "${AZ_DEPLOYER_OWNER:-None}"
@@ -699,22 +770,122 @@ case "$1 $2 $3" in
       printf '%s\\n' "${AZ_ROLE_POLICY:-None}"
     fi
     ;;
+  "network vnet list") printf '%s\\n' "${AZ_VNETS:-[]}" ;;
   "role assignment create") exit 0 ;;
   "stack group show")
     case "$query" in
-      tags.generation) printf '%s\\n' "${AZ_STACK_GENERATION:-None}" ;;
-      provisioningState) printf '%s\\n' "${AZ_STACK_STATE:-Succeeded}" ;;
+      tags.generation)
+        if [ -f "$AZ_STACK_CREATED.new" ]; then
+          printf '%s\\n' "${AZ_AFTER_CREATE_GENERATION:-${AZ_STACK_GENERATION:-None}}"
+        elif [ -f "$AZ_STACK_CREATED" ] &&
+          [ "$(cat "$AZ_STACK_CREATED.running")" -eq 0 ] &&
+          [ -n "${AZ_SETTLED_GENERATION:-}" ]; then
+          printf '%s\\n' "$AZ_SETTLED_GENERATION"
+        else
+          printf '%s\\n' "${AZ_STACK_GENERATION:-None}"
+        fi
+        ;;
+      tags.platformProfile)
+        if [ -f "$AZ_STACK_CREATED.new" ]; then
+          printf '%s\\n' "${AZ_AFTER_CREATE_PROFILE:-${AZ_STACK_PROFILE:-None}}"
+        elif [ -f "$AZ_STACK_CREATED" ] &&
+          [ "$(cat "$AZ_STACK_CREATED.running")" -eq 0 ] &&
+          [ -n "${AZ_SETTLED_PROFILE:-}" ]; then
+          printf '%s\\n' "$AZ_SETTLED_PROFILE"
+        else
+          printf '%s\\n' "${AZ_STACK_PROFILE:-None}"
+        fi
+        ;;
+      tags)
+        if [ -n "${AZ_SETTLED_TAGS_JSON:-}" ]; then
+          printf '%s\\n' "$AZ_SETTLED_TAGS_JSON"
+          exit 0
+        fi
+        if [ "${AZ_TAGS_DENIED:-0}" = 1 ]; then
+          message="ERROR: (AuthorizationFailed) private-tag-read-details-0123456789-"
+          message="${message}unredacted-content"
+          echo "$message" >&2
+          exit 1
+        fi
+        if [ "${AZ_TAGS_TRANSIENT_ONCE:-0}" = 1 ] &&
+          [ ! -f "$AZ_LOG.tags-failed" ]; then
+          : > "$AZ_LOG.tags-failed"
+          echo "ERROR: (InternalServerError) temporary tag read failure" >&2
+          exit 1
+        fi
+        if [ -f "$AZ_STACK_CREATED.new" ]; then
+          generation="${AZ_AFTER_CREATE_GENERATION:-${AZ_STACK_GENERATION:-None}}"
+          profile="${AZ_AFTER_CREATE_PROFILE:-${AZ_STACK_PROFILE:-None}}"
+        elif [ -f "$AZ_STACK_CREATED" ] &&
+          [ "$(cat "$AZ_STACK_CREATED.running")" -eq 0 ]; then
+          generation="${AZ_SETTLED_GENERATION:-${AZ_STACK_GENERATION:-None}}"
+          profile="${AZ_SETTLED_PROFILE:-${AZ_STACK_PROFILE:-None}}"
+        else
+          generation="${AZ_STACK_GENERATION:-None}"
+          profile="${AZ_STACK_PROFILE:-None}"
+        fi
+        printf '{"generation":"%s","platformProfile":"%s"}\\n' "$generation" "$profile"
+        ;;
+      provisioningState)
+        if [ -f "$AZ_STACK_CREATED" ] &&
+          [ "$(cat "$AZ_STACK_CREATED.running")" -gt 0 ]; then
+          remaining=$(cat "$AZ_STACK_CREATED.running")
+          echo "$((remaining - 1))" > "$AZ_STACK_CREATED.running"
+          printf '%s\\n' Running
+        elif [ -f "$AZ_STACK_CREATED.new" ]; then
+          printf '%s\\n' "${AZ_NEW_STACK_STATE:-Succeeded}"
+        else
+          printf '%s\\n' "${AZ_STACK_STATE:-Succeeded}"
+        fi
+        ;;
+      deploymentId)
+        if [ -n "${AZ_DEPLOYMENT_ID:-}" ]; then printf '%s\\n' "$AZ_DEPLOYMENT_ID"
+        elif [ -f "$AZ_STACK_CREATED.new" ]; then printf '%s\\n' deployment-new
+        else printf '%s\\n' deployment-old; fi
+        ;;
       outputs.suffix.value) printf '%s\\n' "abc12345" ;;
       outputs.applicationInsightsId.value) printf '%s\\n' "${AZ_APP_INSIGHTS_ID:-null}" ;;
+      outputs.buildMachineName.value) printf '%s\\n' '"vm-cp-build"' ;;
       "resources[].id") printf '%s\\n' "${AZ_MANAGED_IDS:-[]}" ;;
       outputs) printf '%s\\n' "$AZ_STACK_OUTPUTS" ;;
+      "")
+        if [ -f "$AZ_STACK_CREATED.new" ]; then deployment=deployment-new
+        else deployment=deployment-old; fi
+        stack_state="${AZ_STACK_STATE:-Succeeded}"
+        if [ -f "$AZ_STACK_CREATED" ] &&
+          [ "$(cat "$AZ_STACK_CREATED.running")" -gt 0 ]; then
+          remaining=$(cat "$AZ_STACK_CREATED.running")
+          echo "$((remaining - 1))" > "$AZ_STACK_CREATED.running"
+          stack_state=Running
+        elif [ -f "$AZ_STACK_CREATED.new" ]; then
+          stack_state="${AZ_NEW_STACK_STATE:-Succeeded}"
+        fi
+        printf '{"properties":{"provisioningState":"%s","resources":[],"deploymentId":"%s"}}\\n' \
+          "$stack_state" "$deployment"
+        ;;
     esac
+    ;;
+  "stack group create")
+    : > "$AZ_STACK_CREATED"
+    : > "$AZ_STACK_CREATED.new"
+    printf '%s\\n' "${AZ_STACK_RUNNING_READS:-0}" > "$AZ_STACK_CREATED.running"
     ;;
   "stack group list")
     variable="AZ_STACKS_${resource_group//-/_}"
     printf '%s\\n' "${!variable:-${AZ_STACKS:-[]}}"
     ;;
   "stack group delete") exit 0 ;;
+  "deployment operation group")
+    if [ -n "${AZ_DEPLOYMENT_OPERATIONS:-}" ]; then
+      printf '%s\\n' "$AZ_DEPLOYMENT_OPERATIONS"
+    elif [ -f "$AZ_STACK_CREATED" ] &&
+      [ "$(cat "$AZ_STACK_CREATED.running")" -gt 0 ]; then
+      printf '%s\\n' '[{"properties":{"provisioningState":"Running",'\
+' "timestamp":"2026-01-01T00:00:00Z"}}]'
+    else
+      printf '%s\\n' '[]'
+    fi
+    ;;
   "stack-whatif group create")
     if [ "${AZ_WHATIF_FAIL:-0}" = 1 ]; then
       echo "ERROR: (DenyAssignmentCheckFailed) blocked resource $AZ_GROUP_ID" >&2
@@ -725,11 +896,45 @@ case "$1 $2 $3" in
   "stack-whatif group delete") exit 0 ;;
   "vm get-instance-view "*) printf '%s\\n' "${AZ_VM_STATE:-PowerState/running}" ;;
   "vm deallocate "*) [ "${AZ_DEALLOCATE_FAIL:-0}" != 1 ] || exit 1 ;;
-  "resource show "*) printf '%s\\n' "ResourceNotFound" >&2; exit 1 ;;
+  "resource show "*)
+    if [ -n "${AZ_CURRENT_SECRET:-}" ]; then printf '%s\\n' "$AZ_CURRENT_SECRET"
+    else printf '%s\\n' "ResourceNotFound" >&2; exit 1; fi
+    ;;
+  "acr token show")
+    if [ -n "${AZ_TOKEN_DETAILS:-}" ]; then printf '%s\\n' "$AZ_TOKEN_DETAILS"
+    else printf '{}\\n'; fi
+    ;;
   "acr token credential")
     printf '%s\\n' '{"passwords":[{"name":"password1","value":"fake-password"}]}'
     ;;
   "rest "*)
+    if [ "$3" = put ] && [ -n "${AZ_SECRET_BODY_CAPTURE:-}" ]; then
+      for ((index = 1; index <= $#; index++)); do
+        if [ "${!index}" = "--body" ]; then
+          next=$((index + 1))
+          parameter_arg="${!next}"
+          cp "${parameter_arg#@}" "$AZ_SECRET_BODY_CAPTURE"
+        fi
+      done
+    fi
+    if [[ "$*" == *"/Microsoft.Authorization/permissions?"* ]]; then
+      if [ "${AZ_PERMISSIONS_FAIL:-0}" = 1 ]; then
+        echo "ERROR: (Forbidden) Permission read refused." >&2
+        exit 1
+      fi
+      if [ -n "${AZ_PERMISSIONS_COUNTER:-}" ] && [ ! -f "$AZ_PERMISSIONS_COUNTER" ]; then
+        : > "$AZ_PERMISSIONS_COUNTER"
+        if [ "${AZ_PERMISSIONS_FIRST_THROTTLE:-0}" = 1 ]; then
+          echo "ERROR: (TooManyRequests) Permission read throttled." >&2
+          exit 1
+        fi
+        printf '%s\\n' '{"value":[{"actions":["Microsoft.Resources/read"],"notActions":[]}]}'
+      else
+        echo "Azure CLI notice" >&2
+        printf '%s\\n' '{"value":[{"actions":["*"],"notActions":[]}]}'
+      fi
+      exit 0
+    fi
     if [ -n "${AZ_REST_FAIL_MATCH:-}" ] && [[ "$*" == *"$AZ_REST_FAIL_MATCH"* ]]; then
       echo "REST listing failed" >&2
       exit 1
@@ -742,14 +947,29 @@ case "$1 $2 $3" in
     exit 0
     ;;
   "deployment group what-if")
-    printf '%s\\n' "$AZ_WHATIF"
+    if [ -n "${AZ_DEPLOYMENT_WHATIF:-}" ]; then
+      printf '%s\\n' "$AZ_DEPLOYMENT_WHATIF"
+    else
+      cat <<'JSON'
+{"changes":[{"changeType":"Create","resourceId":"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.KeyVault/vaults/kv-cp-12345678"}]}
+JSON
+    fi
     ;;
   resource\\ list\\ *)
     if [[ " $* " == *" --tag "* && " $* " == *" --resource-group "* ]]; then
       echo "ERROR: you cannot use '--tag' with '--resource-group'" >&2
       exit 1
     fi
+    if [[ " $* " == *" Microsoft.Compute/virtualMachines/runCommands "* ]] &&
+      [ "${AZ_RUN_COMMAND_LIST_NOT_FOUND:-0}" = 1 ]; then
+      echo "ERROR: (ResourceNotFound) build machine does not exist" >&2
+      exit 1
+    fi
     printf '%s\\n' "${AZ_RESOURCES:-[]}"
+    ;;
+  "vm run-command show")
+    if [ -n "${AZ_RUN_COMMAND_RESOURCE:-}" ]; then printf '%s\\n' "$AZ_RUN_COMMAND_RESOURCE"
+    else echo "ERROR: (ResourceNotFound) run command not found" >&2; exit 1; fi
     ;;
   *) printf '{}\\n' ;;
 esac
@@ -759,6 +979,7 @@ esac
     az_path.chmod(0o755)
     env = os.environ | {
         "AZ_LOG": str(log_path),
+        "AZ_STACK_CREATED": str(log_path) + ".created",
         "AZ_PARAMETERS_LOG": str(parameters_path),
         "BICEP_INPUT_LOG": str(tmp_path / "bicep-input.txt"),
         "AZ_GROUP_ID": f"/subscriptions/{GUID}/resourceGroups/rg-test",
@@ -833,6 +1054,7 @@ esac
         "AZURE_CLIENT_ID": "pipeline-client-id",
         "AZ_USER_TYPE": "servicePrincipal",
         "AZ_USER_NAME": "pipeline-client-id",
+        "CP_BUILD_MACHINE_LEASE_DIR": str(tmp_path / "build-machine-leases"),
         "CP_BICEP_BIN": str(bicep_path),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
@@ -859,6 +1081,36 @@ def read_az_calls(log_path: Path) -> list[list[str]]:
     ]
 
 
+def hold_build_machine_lease(env: dict[str, str], machine: str) -> subprocess.Popen[str]:
+    process = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; cp_build_machine_lease "$AZURE_RESOURCE_GROUP" "$MACHINE"; '
+            "echo lease-held; read -r",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env
+        | {
+            "CP_LIBRARY": str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            "MACHINE": machine,
+        },
+    )
+    assert process.stdout is not None
+    assert process.stdout.readline().strip() == "lease-held"
+    return process
+
+
+def release_build_machine_lease(process: subprocess.Popen[str]) -> None:
+    if process.stdin is not None:
+        process.stdin.write("\n")
+        process.stdin.flush()
+    assert process.wait(timeout=10) == 0
+
+
 def skip_if_avm_registry_blocked(result: subprocess.CompletedProcess[str]) -> None:
     if result.returncode and avm_registry_unavailable(f"{result.stdout}\n{result.stderr}"):
         pytest.skip("Bicep AVM restore is unavailable from this network.")
@@ -871,6 +1123,200 @@ def avm_registry_unavailable(stderr: str) -> bool:
         and bool(errors)
         and all(re.search(r": Error (?:BCP192|BCP062|BCP104):", line) for line in errors)
     )
+
+
+def test_platform_preflight_ignores_child_resource_names(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_DEPLOYMENT_WHATIF"] = json.dumps(
+        {
+            "changes": [
+                {
+                    "changeType": "Create",
+                    "resourceId": (
+                        "/subscriptions/test/resourceGroups/rg-test/providers/"
+                        "Microsoft.KeyVault/vaults/vault/secrets/child"
+                    ),
+                },
+                {
+                    "changeType": "NoChange",
+                    "resourceId": (
+                        "/subscriptions/test/resourceGroups/rg-test/providers/"
+                        "Microsoft.KeyVault/vaults/existing"
+                    ),
+                },
+            ]
+        }
+    )
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not any(call[:2] == ["keyvault", "show-deleted"] for call in read_az_calls(log))
+
+
+def test_platform_preflight_detects_lowercase_soft_deleted_vault(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_VAULT_DELETED"] = "1"
+    env["AZ_DEPLOYMENT_WHATIF"] = json.dumps(
+        {
+            "changes": [
+                {
+                    "changeType": "Create",
+                    "resourceId": (
+                        "/subscriptions/test/resourcegroups/rg-test/providers/"
+                        "microsoft.keyvault/vaults/deleted-vault"
+                    ),
+                }
+            ]
+        }
+    )
+    result = run_azure("platform-up", env)
+    assert result.returncode == 1
+    assert "deleted-vault is soft-deleted" in result.stdout
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log))
+
+
+def test_platform_preflight_refuses_taken_registry(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_NAME_AVAILABILITY"] = '{"nameAvailable":false,"reason":"AlreadyExists"}'
+    env["AZ_DEPLOYMENT_WHATIF"] = json.dumps(
+        {
+            "changes": [
+                {
+                    "changeType": "Create",
+                    "resourceId": (
+                        "/subscriptions/test/resourceGroups/rg-test/providers/"
+                        "Microsoft.ContainerRegistry/registries/takenregistry"
+                    ),
+                }
+            ]
+        }
+    )
+    result = run_azure("platform-up", env)
+    assert result.returncode == 1
+    assert "takenregistry is unavailable: AlreadyExists" in result.stdout
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log))
+
+
+@pytest.mark.parametrize(
+    "managed_by",
+    [
+        "",
+        (
+            "/subscriptions/test/resourceGroups/rg-test/providers/"
+            "Microsoft.Compute/virtualMachines/vm-cp-build"
+        ),
+    ],
+)
+def test_platform_preflight_handles_existing_build_disk(
+    fake_az: tuple[dict[str, str], Path], managed_by: str
+) -> None:
+    env, log = fake_az
+    disk_id = f"{env['AZ_GROUP_ID']}/providers/Microsoft.Compute/disks/"
+    env["AZ_RESOURCES"] = json.dumps(
+        [
+            {
+                "id": disk_id + "vm-cp-build-disk-os-01",
+                "name": "vm-cp-build-disk-os-01",
+                "type": "Microsoft.Compute/disks",
+                "managedBy": managed_by or None,
+            }
+        ]
+    )
+    result = run_azure("platform-up", env)
+    calls = read_az_calls(log)
+    if managed_by:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert any(call[:3] == ["stack", "group", "create"] for call in calls)
+    else:
+        assert result.returncode == 1
+        assert "vm-cp-build-disk-os-01" in result.stdout
+        assert "./deploy.sh platform-up" in result.stdout
+        assert not any(call[:3] == ["stack", "group", "create"] for call in calls)
+
+
+def test_platform_preflight_ignores_azure_cli_stderr_notice(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_NAME_AVAILABILITY_NOTICE"] = "1"
+    env["AZ_DEPLOYMENT_WHATIF"] = json.dumps(
+        {
+            "changes": [
+                {
+                    "changeType": "Create",
+                    "resourceId": (
+                        "/subscriptions/test/resourceGroups/rg-test/providers/"
+                        "Microsoft.ContainerRegistry/registries/available"
+                    ),
+                }
+            ]
+        }
+    )
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log))
+
+
+@pytest.mark.parametrize(
+    ("resource_type", "action", "field"),
+    [
+        ("Microsoft.KeyVault/vaults", "Microsoft.KeyVault/checkNameAvailability", "name"),
+        (
+            "Microsoft.ContainerRegistry/registries",
+            "Microsoft.ContainerRegistry/checkNameAvailability",
+            "name",
+        ),
+        ("Microsoft.Storage/storageAccounts", "Microsoft.Storage/checkNameAvailability", "name"),
+        (
+            "Microsoft.ApiManagement/service",
+            "Microsoft.ApiManagement/checkNameAvailability",
+            "name",
+        ),
+        (
+            "Microsoft.CognitiveServices/accounts",
+            "Microsoft.CognitiveServices/checkDomainAvailability",
+            "subdomainName",
+        ),
+    ],
+)
+def test_platform_preflight_checks_global_name_availability(
+    fake_az: tuple[dict[str, str], Path], resource_type: str, action: str, field: str
+) -> None:
+    env, log = fake_az
+    env["AZ_DEPLOYMENT_WHATIF"] = json.dumps(
+        {
+            "changes": [
+                {
+                    "changeType": "Create",
+                    "resourceId": (
+                        f"/subscriptions/test/resourceGroups/rg-test/providers/{resource_type}/example"
+                    ),
+                }
+            ]
+        }
+    )
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    call = next(call for call in read_az_calls(log) if call[:3] == ["rest", "--method", "post"])
+    assert action in call[call.index("--url") + 1]
+    assert json.loads(call[call.index("--body") + 1])[field] == "example"
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected"), [("Microsoft.KeyVault", 1), ("Microsoft.AzureStackHCI", 0)]
+)
+def test_platform_preflight_checks_only_template_providers(
+    fake_az: tuple[dict[str, str], Path], provider: str, expected: int
+) -> None:
+    env, _ = fake_az
+    env["AZ_UNREGISTERED_PROVIDER"] = provider
+    result = run_azure("platform-up", env)
+    assert result.returncode == expected, result.stdout + result.stderr
 
 
 def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
@@ -967,6 +1413,121 @@ def test_platform_up_generates_a_generation_and_grants_all_missing_roles(
     assert GUID not in result.stdout.lower()
 
 
+def test_platform_up_waits_for_deployment_stack_permission(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log_path = fake_az
+    env["AZ_PERMISSIONS_COUNTER"] = str(tmp_path / "permission-read")
+    env["CP_WAIT_INTERVAL"] = "0"
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = read_az_calls(log_path)
+    permission_reads = [
+        index
+        for index, call in enumerate(calls)
+        if call[:2] == ["rest", "--method"]
+        and any("Microsoft.Authorization/permissions?" in arg for arg in call)
+    ]
+    create = next(
+        index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]
+    )
+    assert len(permission_reads) == 2
+    assert permission_reads[-1] < create
+    assert "Deployment stack permission" in result.stdout
+
+
+def test_platform_up_stops_when_permission_read_fails(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_PERMISSIONS_FAIL"] = "1"
+    result = run_azure("platform-up", env)
+    assert result.returncode == 1
+    assert "Permission read refused" in result.stdout
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
+
+
+def test_platform_up_retries_throttled_permission_read(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log_path = fake_az
+    env["AZ_PERMISSIONS_COUNTER"] = str(tmp_path / "permission-read")
+    env["AZ_PERMISSIONS_FIRST_THROTTLE"] = "1"
+    env["CP_WAIT_INTERVAL"] = "0"
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = read_az_calls(log_path)
+    permission_reads = [
+        index
+        for index, call in enumerate(calls)
+        if call[:2] == ["rest", "--method"]
+        and any("Microsoft.Authorization/permissions?" in arg for arg in call)
+    ]
+    create = next(
+        index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]
+    )
+    assert len(permission_reads) == 2
+    assert permission_reads[-1] < create
+
+
+@pytest.mark.parametrize("name", ["cp-site-r123abc", "cp-tierb-r123abc", "cp-tierb-site-r123abc"])
+def test_platform_up_refuses_to_rotate_site_token_without_force(
+    fake_az: tuple[dict[str, str], Path], name: str
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACKS_rg_test"] = json.dumps([{"name": name}])
+    result = run_azure("platform-up", env)
+    assert result.returncode == 1
+    assert name in result.stdout
+    assert "./deploy.sh platform-up --force" in result.stdout
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
+
+
+def test_platform_up_keeps_current_token_password(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_CURRENT_SECRET"] = json.dumps({"name": "registry-pull-password", "expiry": 4102444800})
+    env["AZ_TOKEN_DETAILS"] = json.dumps({"credentials": {"passwords": [{"name": "password1"}]}})
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not any(
+        call[:4] == ["acr", "token", "credential", "generate"] for call in read_az_calls(log_path)
+    )
+
+
+def test_platform_up_replaces_missing_password_with_current_secret(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log_path = fake_az
+    body = tmp_path / "secret.json"
+    env["AZ_CURRENT_SECRET"] = json.dumps({"name": "registry-pull-password", "expiry": 4102444800})
+    env["AZ_TOKEN_DETAILS"] = json.dumps({"credentials": {"passwords": []}})
+    env["AZ_SECRET_BODY_CAPTURE"] = str(body)
+    result = run_azure("platform-up", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "regenerated" in result.stdout
+    calls = read_az_calls(log_path)
+    assert sum(call[:4] == ["acr", "token", "credential", "generate"] for call in calls) == 1
+    assert any(
+        call[:3] == ["rest", "--method", "put"]
+        and any("/secrets/registry-pull-password?" in arg for arg in call)
+        for call in calls
+    )
+    assert json.loads(body.read_text(encoding="utf-8"))["properties"]["value"] == "fake-password"
+
+
+def test_platform_up_force_warns_about_site_pulls(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACKS_rg_test"] = '[{"name":"cp-tierb-r123abc"}]'
+    result = run_azure("platform-up", env, "--force")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "interrupt image pulls" in result.stdout
+    assert any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
+
+
 def test_platform_up_assigns_deployer_object_without_client_id(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
@@ -1046,6 +1607,8 @@ def test_platform_up_skips_role_assignments_for_owner(
     [
         '[{"name":"cp-cloud"}]',
         '[{"name":"cp-site-r1a2b3c"}]',
+        '[{"name":"cp-tierb-r123abc"}]',
+        '[{"name":"cp-tierb-site-r123abc"}]',
     ],
 )
 def test_platform_down_refuses_while_dependent_stacks_exist(
@@ -1057,28 +1620,98 @@ def test_platform_down_refuses_while_dependent_stacks_exist(
     assert result.returncode == 1
     assert "./deploy.sh sweep --all" in result.stdout
     assert "./deploy.sh cloud-zone-down" in result.stdout
+    assert "./deploy.sh tier-b-down <run>" in result.stdout
     assert not any(call[:3] == ["stack", "group", "delete"] for call in read_az_calls(log_path))
 
 
-def test_platform_down_lists_remaining_platform_resources(
+def test_platform_down_lists_untagged_disk_leftover_and_fails(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log_path = fake_az
     env["AZ_RESOURCES"] = json.dumps(
         [
             {
-                "name": "kv-cp-abc12345",
-                "type": "Microsoft.KeyVault/vaults",
-                "tags": {"layer": "platform"},
-            },
-            {"name": "unrelated", "type": "Example/resource", "tags": None},
+                "id": f"{env['AZ_GROUP_ID']}/providers/Microsoft.Compute/disks/orphan-disk",
+                "name": "orphan-disk",
+                "type": "Microsoft.Compute/disks",
+                "tags": None,
+            }
         ]
     )
     result = run_azure("platform-down", env)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
     assert any(call[:3] == ["stack", "group", "delete"] for call in read_az_calls(log_path))
-    assert "| kv-cp-abc12345 | Microsoft.KeyVault/vaults |" in result.stdout
-    assert "unrelated" not in result.stdout
+    assert "Unmanaged resource: Microsoft.Compute/disks orphan-disk" in result.stdout
+    assert "not empty" not in result.stdout.lower()
+
+
+def test_verify_empty_reports_orphaned_group_role_assignments(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    existing_principal = "87654321-9abc-4def-8123-456789abcdef"
+    env["AZ_DIRECTORY_OBJECTS"] = json.dumps(
+        {"value": [{"id": existing_principal, "type": "ServicePrincipal"}]}
+    )
+    assignments_path = f"{env['AZ_GROUP_ID']}/providers/Microsoft.Authorization/roleAssignments"
+    env["AZ_GROUP_ASSIGNMENTS"] = json.dumps(
+        [
+            {
+                "id": f"{assignments_path}/orphan",
+                "name": "orphan",
+                "scope": env["AZ_GROUP_ID"],
+                "principalType": "ServicePrincipal",
+                "principalId": GUID,
+                "roleDefinitionName": "Reader",
+            },
+            {
+                "id": f"{assignments_path}/live",
+                "name": "live",
+                "scope": env["AZ_GROUP_ID"],
+                "principalType": "ServicePrincipal",
+                "principalId": existing_principal,
+                "roleDefinitionName": "Reader",
+            },
+            {
+                "id": f"{assignments_path}/inherited",
+                "name": "inherited",
+                "scope": "/subscriptions/active-subscription",
+                "principalType": "ServicePrincipal",
+                "principalId": existing_principal,
+                "roleDefinitionName": "Reader",
+            },
+        ]
+    )
+    result = run_azure("verify-empty", env)
+    assert result.returncode == 1
+    assert "Orphaned role assignment: Reader" in result.stdout
+    assert result.stdout.count("Orphaned role assignment:") == 1
+    assert "assignment orphan" in result.stdout
+    assert "inherited" not in result.stdout
+
+
+def test_verify_empty_does_not_fail_when_directory_lookup_is_denied(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_DIRECTORY_LOOKUP_DENIED"] = "1"
+    env["AZ_GROUP_ASSIGNMENTS"] = json.dumps(
+        [
+            {
+                "id": (
+                    f"{env['AZ_GROUP_ID']}/providers/Microsoft.Authorization/roleAssignments/live"
+                ),
+                "name": "live",
+                "scope": env["AZ_GROUP_ID"],
+                "principalType": "ServicePrincipal",
+                "principalId": GUID,
+                "roleDefinitionName": "Reader",
+            }
+        ]
+    )
+    result = run_azure("verify-empty", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("Orphaned role assignments were not verified") == 1
 
 
 @pytest.mark.parametrize("shared_group", [False, True])
@@ -1154,7 +1787,7 @@ def test_platform_down_removes_only_own_automatic_smart_detection(
         ]
     )
     result = run_azure("platform-down", env)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
     calls = read_az_calls(log_path)
     deleted = {
         call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
@@ -1171,6 +1804,7 @@ def test_platform_down_removes_only_own_automatic_smart_detection(
         assert f"Deleted {rule_type} Failure Anomalies - appi-cp-abc12345" in result.stdout
         assert group_id not in result.stdout
         assert own_rule["id"] not in result.stdout
+    assert "Unmanaged resource:" in result.stdout
     stack_delete = next(
         index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
     )
@@ -1222,7 +1856,7 @@ def test_platform_down_keeps_group_when_alert_references_cannot_be_listed(
     else:
         env["AZ_METRIC_ALERTS"] = json.dumps(inventory)
     result = run_azure("platform-down", env)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
     assert (
         "Microsoft.Insights/actionGroups Application Insights Smart Detection kept because "
         "its references could not be verified."
@@ -1232,6 +1866,7 @@ def test_platform_down_keeps_group_when_alert_references_cannot_be_listed(
     assert [call[call.index("--ids") + 1] for call in deletes] == [own_rule["id"]]
     assert any(call[:3] == ["stack", "group", "delete"] for call in calls)
     assert "REST listing failed" not in result.stdout
+    assert "Unmanaged resource: Microsoft.Insights/actionGroups" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -1331,6 +1966,308 @@ def test_platform_whatif_fidelity_uses_fidelity_parameters(
         .read_text(encoding="utf-8")
         .endswith("infra/platform/fidelity.bicepparam")
     )
+
+
+def test_platform_up_fidelity_uses_fidelity_parameters_and_progress_wait(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACK_GENERATION"] = "g123abc"
+    env["AZ_STACK_RUNNING_READS"] = "2"
+    env["CP_STALL_SECONDS"] = "1"
+    env["CP_WAIT_INTERVAL"] = "0"
+    timeout_path = Path(env["PATH"].split(os.pathsep)[0]) / "timeout"
+    timeout_path.write_text(
+        """#!/usr/bin/env bash
+if [ "$2" = bash ] && [ "$3" = -c ]; then
+  echo "Fixed deployment timeout was used." >&2
+  exit 124
+fi
+exec /usr/bin/timeout "$@"
+""",
+        encoding="utf-8",
+    )
+    timeout_path.chmod(0o755)
+
+    result = run_azure("platform-up", env, "fidelity")
+    skip_if_avm_registry_blocked(result)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        Path(env["BICEP_INPUT_LOG"])
+        .read_text(encoding="utf-8")
+        .endswith("infra/platform/fidelity.bicepparam")
+    )
+    calls = read_az_calls(log_path)
+    stack_create = next(call for call in calls if call[:3] == ["stack", "group", "create"])
+    assert "--no-wait" in stack_create
+    assert "platformProfile=fidelity" in stack_create
+    assert any(
+        call[:3] == ["stack", "group", "show"]
+        and "--query" not in call
+        and calls.index(call) > calls.index(stack_create)
+        for call in calls
+    )
+
+
+def test_platform_up_fidelity_resumes_in_flight_stack_without_recreating(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACK_GENERATION"] = "g123abc"
+    env["AZ_STACK_PROFILE"] = "fidelity"
+    env["AZ_STACK_RUNNING_READS"] = "100000"
+    env["CP_MAX_MINUTES"] = "1"
+    env["CP_MAX_END_EPOCH"] = "4102444800"
+    env["CP_STALL_SECONDS"] = "1200"
+    env["CP_WAIT_INTERVAL"] = "0"
+    date_path = Path(env["PATH"].split(os.pathsep)[0]) / "date"
+    date_path.write_text(
+        """#!/usr/bin/env bash
+if [ "$1" = +%s ] && [ -n "${CP_MAX_END_EPOCH:-}" ] &&
+  [ -f "$AZ_STACK_CREATED.new" ]; then
+  printf '%s\\n' "$CP_MAX_END_EPOCH"
+else
+  exec /usr/bin/date "$@"
+fi
+""",
+        encoding="utf-8",
+    )
+    date_path.chmod(0o755)
+
+    first_result = run_azure("platform-up", env, "fidelity")
+
+    assert first_result.returncode == 75, first_result.stdout + first_result.stderr
+    assert Path(env["AZ_STACK_CREATED"] + ".running").read_text().strip() != "0"
+    first_creates = [
+        call for call in read_az_calls(log_path) if call[:3] == ["stack", "group", "create"]
+    ]
+    assert len(first_creates) == 1
+
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("1\n", encoding="utf-8")
+    env.pop("CP_MAX_END_EPOCH")
+    env.pop("CP_MAX_MINUTES")
+
+    resumed_result = run_azure("platform-up", env, "fidelity")
+
+    assert resumed_result.returncode == 0, resumed_result.stdout + resumed_result.stderr
+    calls = read_az_calls(log_path)
+    assert len([call for call in calls if call[:3] == ["stack", "group", "create"]]) == 1
+
+
+def test_platform_up_fidelity_recreates_when_settled_generation_differs(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACK_GENERATION"] = "g123abc"
+    env["AZ_STACK_PROFILE"] = "fidelity"
+    env["AZ_SETTLED_GENERATION"] = "g456def"
+    env["AZ_SETTLED_PROFILE"] = "fidelity"
+    env["AZ_AFTER_CREATE_GENERATION"] = "g123abc"
+    env["AZ_AFTER_CREATE_PROFILE"] = "fidelity"
+    env["AZ_STACK_RUNNING_READS"] = "2"
+    env["CP_WAIT_INTERVAL"] = "0"
+    Path(env["AZ_STACK_CREATED"]).touch()
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("2\n", encoding="utf-8")
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    creates = [call for call in read_az_calls(log_path) if call[:3] == ["stack", "group", "create"]]
+    assert len(creates) == 1
+    assert "generation=g123abc" in creates[0]
+
+
+def test_platform_up_fidelity_recreates_when_settled_tags_are_null(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env.update(
+        {
+            "AZ_STACK_GENERATION": "g123abc",
+            "AZ_STACK_PROFILE": "fidelity",
+            "AZ_STACK_RUNNING_READS": "2",
+            "AZ_SETTLED_TAGS_JSON": "null",
+            "CP_WAIT_INTERVAL": "0",
+        }
+    )
+    Path(env["AZ_STACK_CREATED"]).touch()
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("2\n", encoding="utf-8")
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    creates = [call for call in read_az_calls(log_path) if call[:3] == ["stack", "group", "create"]]
+    assert len(creates) == 1
+
+
+@pytest.mark.parametrize("tags", ["[]", '"invalid"'])
+def test_platform_up_fidelity_rejects_non_object_settled_tags(
+    fake_az: tuple[dict[str, str], Path], tags: str
+) -> None:
+    env, log_path = fake_az
+    env.update(
+        {
+            "AZ_STACK_GENERATION": "g123abc",
+            "AZ_STACK_PROFILE": "fidelity",
+            "AZ_STACK_RUNNING_READS": "2",
+            "AZ_SETTLED_TAGS_JSON": tags,
+            "CP_WAIT_INTERVAL": "0",
+        }
+    )
+    Path(env["AZ_STACK_CREATED"]).touch()
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("2\n", encoding="utf-8")
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    assert result.returncode == 1
+    assert "invalid tag data" in result.stdout + result.stderr
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
+
+
+def test_platform_up_fidelity_retries_transient_settled_tag_read(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env.update(
+        {
+            "AZ_STACK_GENERATION": "g123abc",
+            "AZ_STACK_PROFILE": "fidelity",
+            "AZ_STACK_RUNNING_READS": "2",
+            "AZ_TAGS_TRANSIENT_ONCE": "1",
+            "CP_AZ_RETRY": "true",
+            "CP_AZ_RETRY_DELAYS": "0 0 0",
+            "CP_WAIT_INTERVAL": "0",
+        }
+    )
+    Path(env["AZ_STACK_CREATED"]).touch()
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("2\n", encoding="utf-8")
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = read_az_calls(log_path)
+    tag_reads = [
+        call
+        for call in calls
+        if call[:3] == ["stack", "group", "show"]
+        and "--query" in call
+        and call[call.index("--query") + 1] == "tags"
+    ]
+    assert len(tag_reads) == 2
+    assert len([call for call in calls if call[:3] == ["stack", "group", "create"]]) == 0
+
+
+def test_platform_up_fidelity_reports_permanent_settled_tag_read_failure(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env.update(
+        {
+            "AZ_STACK_GENERATION": "g123abc",
+            "AZ_STACK_PROFILE": "fidelity",
+            "AZ_STACK_RUNNING_READS": "2",
+            "AZ_TAGS_DENIED": "1",
+            "CP_WAIT_INTERVAL": "0",
+        }
+    )
+    Path(env["AZ_STACK_CREATED"]).touch()
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("2\n", encoding="utf-8")
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1
+    assert "Could not read settled tags for deployment stack cp-platform" in output
+    assert "AuthorizationFailed" in output
+    assert "<redacted>" in output
+    assert "private-tag-read-details-0123456789-unredacted-content" not in output
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
+
+
+@pytest.mark.parametrize("failed_state", ["Failed", "Canceled"])
+def test_platform_up_fidelity_reports_and_retries_failed_in_flight_stack(
+    fake_az: tuple[dict[str, str], Path], failed_state: str
+) -> None:
+    env, log_path = fake_az
+    operation_details = "private-operation-message-that-must-not-be-printed-0123456789"
+    env.update(
+        {
+            "AZ_STACK_GENERATION": "g123abc",
+            "AZ_STACK_PROFILE": "fidelity",
+            "AZ_STACK_STATE": failed_state,
+            "AZ_STACK_RUNNING_READS": "1",
+            "CP_WAIT_INTERVAL": "0",
+            "AZ_DEPLOYMENT_ID": (
+                "/subscriptions/test/resourceGroups/rg-test/providers/"
+                "Microsoft.Resources/deployments/platform-deploy"
+            ),
+            "AZ_DEPLOYMENT_OPERATIONS": json.dumps(
+                [
+                    {
+                        "properties": {
+                            "provisioningState": "Failed",
+                            "targetResource": {
+                                "resourceType": "Microsoft.Network/virtualNetworks",
+                                "resourceName": "vnet-test",
+                            },
+                            "statusCode": "BadRequest",
+                            "statusMessage": {
+                                "error": {
+                                    "code": "BadRequest",
+                                    "message": operation_details,
+                                }
+                            },
+                        }
+                    }
+                ]
+            ),
+        }
+    )
+    Path(env["AZ_STACK_CREATED"]).touch()
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("1\n", encoding="utf-8")
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    assert f"ended in state {failed_state.lower()}; retrying the update" in output
+    assert "<redacted>" in output
+    assert operation_details not in output
+    assert (
+        len([call for call in read_az_calls(log_path) if call[:3] == ["stack", "group", "create"]])
+        == 1
+    )
+
+
+def test_platform_up_refuses_profile_change_while_site_stack_exists(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACK_PROFILE"] = "fidelity"
+    env["AZ_STACKS_rg_test"] = '[{"name":"cp-site-r123abc"}]'
+
+    result = run_azure("platform-up", env)
+
+    assert result.returncode == 1
+    assert "platform profile from fidelity" in result.stdout
+    assert "Remove the sites and rerun ./deploy.sh platform-up fidelity" in result.stdout
+    assert not any(call[:3] == ["stack", "group", "create"] for call in read_az_calls(log_path))
+
+
+def test_platform_up_allows_rerunning_current_fidelity_profile(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACK_PROFILE"] = "fidelity"
+
+    result = run_azure("platform-up", env, "fidelity")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    stack_create = next(
+        call for call in read_az_calls(log_path) if call[:3] == ["stack", "group", "create"]
+    )
+    assert "platformProfile=fidelity" in stack_create
 
 
 def test_platform_whatif_uses_the_platform_stack_settings_from_platform_up(
@@ -1479,13 +2416,13 @@ def test_platform_whatif_rejects_unknown_profile(
     assert not log_path.exists()
 
 
-def test_platform_up_refuses_profile_argument(
+def test_platform_up_rejects_unknown_profile(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log_path = fake_az
-    result = run_azure("platform-up", env, "fidelity")
+    result = run_azure("platform-up", env, "unknown")
     assert result.returncode == 1
-    assert "Usage: ./deploy.sh platform-up" in result.stdout
+    assert "Usage: ./deploy.sh platform-up [fidelity] [--force]" in result.stdout
     assert not log_path.exists()
 
 

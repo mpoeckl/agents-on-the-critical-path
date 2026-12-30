@@ -5,10 +5,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -21,6 +23,58 @@ pytest_plugins = ("tests.infra.test_cloud_zone",)
 PARTNER_PATH = ROOT / "infra/cloud-zone/modules/partner-path.bicep"
 PARTNER_POLICY = ROOT / "infra/cloud-zone/policies/partner-api.xml"
 TEST_ISSUER_POLICY = ROOT / "infra/cloud-zone/policies/test-issuer.xml"
+PARTNER_HELPER = ROOT / "scripts/azure-ops.d/_partner.sh"
+
+
+def test_partner_generation_requires_a_cloud_name_prefix(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; CP_GENERATION=g123abc; CP_LOCATION=swedencentral; '
+            'cp_partner_generate "$2"',
+            "_",
+            str(PARTNER_HELPER),
+            str(tmp_path / "partner"),
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "cloud name prefix is unavailable" in result.stderr
+
+
+def test_partner_generation_uses_custom_cloud_prefix(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, _ = fake_az
+    env.update(
+        {
+            "AZURE_RESOURCE_GROUP": "rg-test",
+            "AZURE_LOCATION": "swedencentral",
+            "CP_CLOUD_NAME_PREFIX": "xy",
+            "CP_GENERATION": "g123abc",
+        }
+    )
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; CP_CLOUD_NAME_PREFIX=xy; CP_GENERATION=g123abc; '
+            'CP_LOCATION=swedencentral; cp_partner_generate "$2"; '
+            'printf "%s\\n" "$CP_PARTNER_GATEWAY_DNS_LABEL"',
+            "_",
+            str(PARTNER_HELPER),
+            str(tmp_path / "partner"),
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == "xyg123abcpartner"
 
 
 def _run_without_release(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -39,6 +93,7 @@ def test_generated_test_credentials_are_private_and_public_settings_are_valid(
     tmp_path: Path,
 ) -> None:
     env, log = fake_az
+    env["TEST_NAME_PREFIX"] = "xy"
     partner_directory = yaml.safe_load(
         (ROOT / "config/exchange/partners.yaml").read_text(encoding="utf-8")
     )
@@ -74,7 +129,7 @@ def test_generated_test_credentials_are_private_and_public_settings_are_valid(
     assert set(thumbprints) == set(expected_applications)
     assert all(len(value) == 40 and value.isupper() for value in thumbprints.values())
     assert settings["partnerGatewayDnsLabel"]["value"] == (
-        f"cp{settings['generation']['value']}partner"
+        f"xy{settings['generation']['value']}partner"
     )
     assert settings["partnerClientCa"]["value"]
     assert settings["partnerGatewayCertificate"]["value"].endswith("/version-1")
@@ -183,8 +238,121 @@ def test_api_management_forwards_to_the_partner_exchange_app() -> None:
     ) in partner_path
     assert "serviceUrl: partnerExchangeUrl" in partner_path
     checks = (ROOT / "scripts/azure-ops.d/_partner.sh").read_text(encoding="utf-8")
-    assert '"https://cp-partner-exchange.$environment_domain/healthz"' in checks
+    assert '"https://${cloud_name_prefix}-partner-exchange.$environment_domain/healthz"' in checks
     assert "https://partner-exchange." not in checks
+
+
+def test_partner_gateway_waits_before_functional_checks(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, log = fake_az
+    _release_stub(tmp_path, env)
+    env["CP_WAIT_INTERVAL"] = "0"
+    env["CURL_READINESS_502_COUNT"] = "2"
+    env["AZ_BACKEND_UNHEALTHY_COUNT"] = "2"
+    env["AZ_BACKEND_NOTICE"] = "1"
+    env["CURL_READINESS_NOTICE"] = "1"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Application Gateway API Management backend: waiting" in result.stdout
+    assert "Partner gateway API Management readiness: waiting" in result.stdout
+    assert "partner call\tpassed (submit 202" in result.stdout
+    assert Path(env["CURL_READINESS_COUNT"]).read_text() == "3"
+    assert Path(env["AZ_BACKEND_COUNT"]).read_text().strip() == "3"
+    assert "network application-gateway show-backend-health" in log.read_text()
+
+
+def test_partner_gateway_probe_matches_openapi_operation(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    requests = [
+        json.loads(line) for line in Path(env["CURL_ARGUMENT_CAPTURE"]).read_text().splitlines()
+    ]
+    probe = next(args for args in requests if any(arg.endswith("/readiness.body") for arg in args))
+    method = (
+        probe[probe.index("--request") + 1].lower()
+        if "--request" in probe
+        else "post"
+        if "--data-binary" in probe
+        else "get"
+    )
+    path = urlsplit(probe[-1]).path
+    contract = yaml.safe_load(
+        (ROOT / "contracts/api/partner-api.openapi.yaml").read_text(encoding="utf-8")
+    )
+    template = "/partner/v1/messages/{messageId}"
+    operation = contract["paths"][template][method]
+    message_id = path.removeprefix("/partner/v1/messages/")
+    assert path == template.replace("{messageId}", message_id)
+    assert re.fullmatch(operation["parameters"][0]["schema"]["pattern"], message_id)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/partner/v1/messages"),
+        ("GET", "/partner/v1/missing"),
+        ("DELETE", "/partner/v1/messages/msg-01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+    ],
+)
+def test_fake_readiness_rejects_undefined_operation(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path, method: str, path: str
+) -> None:
+    env, _ = fake_az
+    result = subprocess.run(
+        [
+            str(tmp_path / "curl"),
+            "--cert",
+            "test.crt",
+            "--request",
+            method,
+            "--output",
+            str(tmp_path / "body"),
+            f"https://gateway.example{path}",
+        ],
+        capture_output=True,
+        check=True,
+        text=True,
+        env=env,
+        cwd=ROOT,
+    )
+    assert result.stdout.strip() == "404"
+
+
+@pytest.mark.parametrize(
+    ("variables", "expected", "message"),
+    [
+        ({"AZ_BACKEND_UNHEALTHY_COUNT": "9999"}, 4, "backend: stalled"),
+        ({"AZ_BACKEND_READ_FAIL": "1"}, 1, "Backend health read refused"),
+        ({"CURL_READINESS_STATUS": "403"}, 1, "Partner gateway returned HTTP 403"),
+        (
+            {"CURL_READINESS_STATUS": "404", "CURL_READINESS_404_BODY": "private body"},
+            1,
+            "Partner gateway returned HTTP 404; response body: <redacted>",
+        ),
+    ],
+)
+def test_partner_gateway_stops_before_checks_when_not_ready(
+    tmp_path: Path,
+    fake_az: tuple[dict[str, str], Path],
+    variables: dict[str, str],
+    expected: int,
+    message: str,
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    env.update(variables)
+    env["CP_WAIT_INTERVAL"] = "0"
+    env["CP_STALL_SECONDS"] = "1"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert message in result.stdout + result.stderr
+    assert "private body" not in result.stdout + result.stderr
+    assert "partner call\t" not in result.stdout
 
 
 def test_partner_call_and_all_direct_access_checks_pass(

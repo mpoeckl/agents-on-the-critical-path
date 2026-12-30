@@ -370,7 +370,11 @@ wait_probe() {
 }
 
 check_cloud_images() {
-  local version expected unit revision current
+  local version expected unit revision current cloud_name_prefix
+  cloud_name_prefix="$(cp_name_prefix cloud-zone)" || {
+    echo "Could not read the cloud-zone name prefix."
+    return 1
+  }
   checkpoint "release marker"
   node_script \
     "k3s kubectl -n release-check get configmap release-marker -o 'jsonpath={.data.version}'" >/dev/null ||
@@ -384,12 +388,12 @@ check_cloud_images() {
   expected="$CALL_OUTPUT"
   for unit in workflow-host exchange-relay notification-service partner-exchange; do
     checkpoint "cloud revision"
-    bounded_call 1200 az containerapp show --name "cp-$unit" --resource-group "$RG_CLOUD" \
+    bounded_call 1200 az containerapp show --name "${cloud_name_prefix}-$unit" --resource-group "$RG_CLOUD" \
       --query properties.latestRevisionName -o tsv --only-show-errors 2>/dev/null || return $?
     revision="$CALL_OUTPUT"
     [[ -n "$revision" && "$revision" != None ]] || return 1
     checkpoint "cloud revision images"
-    bounded_call 1200 az containerapp revision show --name "cp-$unit" --resource-group "$RG_CLOUD" \
+    bounded_call 1200 az containerapp revision show --name "${cloud_name_prefix}-$unit" --resource-group "$RG_CLOUD" \
       --revision "$revision" -o json --only-show-errors 2>/dev/null || return $?
     current="$CALL_OUTPUT"
     checkpoint "cloud image comparison"

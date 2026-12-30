@@ -150,6 +150,256 @@ cp_command_interrupted() {
   exit 75
 }
 
+cp_validate_mirror_credentials() {
+  if [[ -v CP_DOCKERHUB_USERNAME || -v CP_DOCKERHUB_TOKEN ]] &&
+    [[ -z "${CP_DOCKERHUB_USERNAME:-}" || -z "${CP_DOCKERHUB_TOKEN:-}" ]]; then
+    echo "Set both Docker Hub environment variables to non-empty values, or unset both." >&2
+    return 1
+  fi
+}
+
+cp_deployment_tool_preflight() {
+  local tool version arguments
+  for tool in "${CP_BICEP_BIN:-bicep}" python3 openssl timeout; do
+    command -v "$tool" >/dev/null 2>&1 || {
+      printf 'Required deployment tool is missing: %s.\n' "$tool" >&2
+      return 1
+    }
+    arguments=--version
+    [ "$tool" != openssl ] || arguments=version
+    version="$("$tool" "$arguments" 2>&1)" || {
+      printf 'Could not read the %s version.\n' "$tool" >&2
+      return 1
+    }
+    [ -n "$version" ] || {
+      printf 'Could not read the %s version.\n' "$tool" >&2
+      return 1
+    }
+  done
+  command -v az >/dev/null 2>&1 || {
+    echo "Required deployment tool is missing: az." >&2
+    return 1
+  }
+  version="$(az version --output json --only-show-errors 2>&1)" || {
+    echo "Could not read the Azure CLI version." >&2
+    return 1
+  }
+  jq -e '."azure-cli" | strings | test("^[0-9]+\\.[0-9]+\\.[0-9]+")' \
+    <<<"$version" >/dev/null || {
+    echo "Could not read the Azure CLI version." >&2
+    return 1
+  }
+  az stack group --help >/dev/null 2>&1 || {
+    echo "The Azure CLI does not provide deployment stack commands." >&2
+    return 1
+  }
+}
+
+cp_deployment_provider_preflight() {
+  local template="$1" providers namespace state missing="" inventory
+  providers="$(python3 - "${CP_BICEP_BIN:-bicep}" "$template" <<'PY'
+import json
+import subprocess
+import sys
+
+result = subprocess.run([sys.argv[1], "build", "--stdout", sys.argv[2]], capture_output=True, check=True)
+template = json.loads(result.stdout)
+names = set()
+
+def visit(value):
+    if isinstance(value, dict):
+        resource_type = value.get("type")
+        if isinstance(resource_type, str) and isinstance(value.get("apiVersion"), str):
+            namespace = resource_type.split("/", 1)[0]
+            if namespace.lower().startswith("microsoft.") and namespace.lower() != "microsoft.resources":
+                names.add(namespace)
+        for item in value.values():
+            visit(item)
+    elif isinstance(value, list):
+        for item in value:
+            visit(item)
+
+visit(template)
+if not names:
+    raise SystemExit(1)
+print("\n".join(sorted(names, key=str.lower)))
+PY
+)" || {
+    echo "Could not read the required resource providers." >&2
+    return 1
+  }
+  inventory="$(az provider list --output json --only-show-errors 2>&1)" || {
+    echo "Could not read resource provider registration states." >&2
+    return 1
+  }
+  jq -e 'type == "array" and all(.[]; (.namespace | type) == "string" and
+    (.registrationState | type) == "string")' <<<"$inventory" >/dev/null || {
+    echo "Could not read resource provider registration states." >&2
+    return 1
+  }
+  while IFS= read -r namespace; do
+    [ -n "$namespace" ] || continue
+    state="$(jq -r --arg namespace "$namespace" \
+      '[.[] | select((.namespace | ascii_downcase) == ($namespace | ascii_downcase))][0].registrationState // ""' \
+      <<<"$inventory")"
+    [ "${state,,}" = registered ] || missing+="$namespace"$'\n'
+  done <<<"$providers"
+  if [ -n "$missing" ]; then
+    printf 'Required resource providers are not registered:\n%s' "$missing" >&2
+    return 1
+  fi
+}
+
+cp_stack_permission_visible() {
+  local group_id="$1" response error_file status
+  error_file="$(mktemp)" || return 2
+  if response="$(az rest --method get \
+    --url "https://management.azure.com${group_id}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01" \
+    --output json --only-show-errors 2>"$error_file")"; then
+    rm -f "$error_file"
+  else
+    status=$?
+    if [ -s "$error_file" ]; then
+      cat "$error_file" >&2
+    else
+      echo "ERROR: (PermissionsReadFailed) Could not read effective deployment permissions." >&2
+    fi
+    rm -f "$error_file"
+    return "$status"
+  fi
+  python3 -c '
+import fnmatch
+import json
+import sys
+
+try:
+    permissions = json.load(sys.stdin)["value"]
+    if not isinstance(permissions, list):
+        raise ValueError()
+    action = "microsoft.resources/deploymentstacks/managedenysetting/action"
+    allowed = False
+    count = 0
+    for permission in permissions:
+        actions, excluded = permission["actions"], permission.get("notActions", [])
+        if not isinstance(actions, list) or not isinstance(excluded, list):
+            raise ValueError()
+        if not all(isinstance(item, str) for item in actions + excluded):
+            raise ValueError()
+        count += len(actions)
+        matches = lambda patterns: any(fnmatch.fnmatchcase(action, item.lower()) for item in patterns)
+        allowed |= matches(actions) and not matches(excluded)
+    print(f"permissions:{count}")
+    sys.exit(0 if allowed else 1)
+except (KeyError, TypeError, ValueError):
+    print("ERROR: (InvalidPermissions) Could not read effective deployment permissions.", file=sys.stderr)
+    sys.exit(2)
+' <<<"$response"
+}
+
+cp_deployment_name_available() {
+  local subscription="$1" type="$2" name="$3" namespace api action body response field error_file
+  case "${type,,}" in
+    microsoft.keyvault/vaults) type=Microsoft.KeyVault/vaults; namespace=Microsoft.KeyVault; api=2024-11-01 ;;
+    microsoft.containerregistry/registries) type=Microsoft.ContainerRegistry/registries; namespace=Microsoft.ContainerRegistry; api=2023-07-01 ;;
+    microsoft.storage/storageaccounts) type=Microsoft.Storage/storageAccounts; namespace=Microsoft.Storage; api=2023-05-01 ;;
+    microsoft.apimanagement/service) type=Microsoft.ApiManagement/service; namespace=Microsoft.ApiManagement; api=2024-05-01 ;;
+    microsoft.cognitiveservices/accounts) type=Microsoft.CognitiveServices/accounts; namespace=Microsoft.CognitiveServices; api=2024-10-01 ;;
+    *) return 1 ;;
+  esac
+  action=checkNameAvailability
+  field=nameAvailable
+  if [ "$namespace" = Microsoft.CognitiveServices ]; then
+    action=checkDomainAvailability
+    field=isSubdomainAvailable
+    body="$(jq -cn --arg name "$name" --arg type "$type" '{subdomainName:$name,type:$type}')"
+  else
+    body="$(jq -cn --arg name "$name" --arg type "$type" '{name:$name,type:$type}')"
+  fi
+  error_file="$(mktemp)" || return 1
+  if response="$(az rest --method post \
+    --url "https://management.azure.com/subscriptions/$subscription/providers/$namespace/$action?api-version=$api" \
+    --body "$body" --output json --only-show-errors 2>"$error_file")"; then
+    rm -f "$error_file"
+  else
+    response="$(cat "$error_file")"
+    rm -f "$error_file"
+    printf 'Could not check availability of %s: %s\n' "$name" \
+      "$(cp_wait_error_message "$response")" >&2
+    return 1
+  fi
+  if jq -e --arg field "$field" '.[$field] == true' <<<"$response" >/dev/null; then
+    return 0
+  fi
+  if jq -e --arg field "$field" '.[$field] == false' <<<"$response" >/dev/null; then
+    printf 'Computed name %s is unavailable: %s\n' "$name" \
+      "$(jq -r '[.reason, .message] | map(select(type == "string" and length > 0)) | join(": ")' <<<"$response" | cp_mask_text)" >&2
+  else
+    printf 'Could not read availability of %s.\n' "$name" >&2
+  fi
+  return 1
+}
+
+cp_deployment_soft_delete_preflight() {
+  local resource_group="$1" template="$2" parameters="$3" location="$4"
+  local changes name type result candidates subscription check_deleted
+  changes="$(az deployment group what-if --resource-group "$resource_group" \
+    --name cp-read-only-preflight --template-file "$template" \
+    --parameters "@$parameters" --result-format ResourceIdOnly \
+    --output json --only-show-errors 2>&1)" || {
+    printf 'Could not calculate deployment resource names for the soft-delete preflight.\n%s\n' \
+      "$(cp_wait_error_message "$changes")" >&2
+    return 1
+  }
+  jq -e '(.changes | type) == "array"' <<<"$changes" >/dev/null || {
+    echo "Could not read computed resource names from the deployment preflight." >&2
+    return 1
+  }
+  candidates="$(jq -r '
+    [.changes[] | select(.changeType == "Create")
+    | (.resourceId // "") as $id
+    | select($id | test("^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.(KeyVault/vaults|CognitiveServices/accounts|ApiManagement/service|ContainerRegistry/registries|Storage/storageAccounts)/[^/]+$"; "i"))
+    | ($id | capture("^/subscriptions/(?<subscription>[^/]+)/resourceGroups/[^/]+/providers/(?<type>Microsoft\\.[^/]+/[^/]+)/(?<name>[^/]+)$"; "i"))
+    | [.subscription, .type, .name] | @tsv] | .[]
+  ' <<<"$changes")" || {
+    echo "Could not read computed resource names from the deployment preflight." >&2
+    return 1
+  }
+  while IFS=$'\t' read -r subscription type name; do
+    [ -n "$name" ] || continue
+    check_deleted=true
+    case "${type,,}" in
+      microsoft.keyvault/vaults)
+        result="$(az keyvault show-deleted --name "$name" --location "$location" \
+          --output json --only-show-errors 2>&1)" && {
+          printf 'Computed Key Vault name %s is soft-deleted and blocks deployment.\n' "$name" >&2
+          return 1
+        }
+        ;;
+      microsoft.cognitiveservices/accounts)
+        result="$(az cognitiveservices account show-deleted --name "$name" --location "$location" \
+          --output json --only-show-errors 2>&1)" && {
+          printf 'Computed Azure AI account name %s is soft-deleted and blocks deployment.\n' "$name" >&2
+          return 1
+        }
+        ;;
+      microsoft.apimanagement/service)
+        result="$(az apim deletedservice show --location "$location" --service-name "$name" \
+          --output json --only-show-errors 2>&1)" && {
+          printf 'Computed API Management name %s is soft-deleted and blocks deployment.\n' "$name" >&2
+          return 1
+        }
+        ;;
+      *) check_deleted=false ;;
+    esac
+    if [ "$check_deleted" = true ] && ! cp_is_not_found "$result"; then
+      printf 'Could not check soft-deleted name %s: %s\n' "$name" \
+        "$(cp_wait_error_message "$result")" >&2
+      return 1
+    fi
+    cp_deployment_name_available "$subscription" "$type" "$name" || return 1
+  done <<<"$candidates"
+}
+
 cp_init() {
   set -euo pipefail
   RG_PLATFORM="${PLATFORM_RESOURCE_GROUP:-${AZURE_RESOURCE_GROUP:-}}"
@@ -162,6 +412,28 @@ cp_init() {
       return 1
     fi
   done
+}
+
+cp_name_prefix() {
+  local layer="$1" root output prefix bicep="${CP_BICEP_BIN:-bicep}" temporary_directory status
+  case "$layer" in platform|cloud-zone) ;; *) return 1 ;; esac
+  command -v "$bicep" >/dev/null 2>&1 || {
+    echo "Required deployment tool is missing: bicep. Run ./deploy.sh check." >&2
+    return 1
+  }
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 1
+  temporary_directory="$(mktemp -d)" || return 1
+  if output="$(TMPDIR="$temporary_directory" "$bicep" build-params \
+    "$root/infra/$layer/test.bicepparam" --stdout)"; then
+    rm -rf -- "$temporary_directory" || return 1
+  else
+    status=$?
+    rm -rf -- "$temporary_directory"
+    return "$status"
+  fi
+  prefix="$(jq -er '.parametersJson | fromjson | .parameters.namePrefix.value |
+    select(type == "string" and test("^[a-z0-9][a-z0-9-]*$"))' <<<"$output")" || return 1
+  printf '%s\n' "$prefix"
 }
 
 # jq definition: cp_epoch converts a time as Azure returns it (ISO 8601 with optional fractional
@@ -640,17 +912,28 @@ cp_sleep() {
 
 cp_wait_transient_error() {
   local error="$1"
-  grep -Eiq 'AuthorizationFailed|Forbidden|Invalid(Input|Template|ResourceType)|BadRequest|QuotaExceeded' <<<"$error" &&
+  grep -Eiq 'AuthorizationFailed|Unauthorized|Forbidden|Invalid(Input|Template|ResourceType|Parameter)|ValidationFailed|BadRequest|QuotaExceeded' <<<"$error" &&
     return 1
-  grep -Eiq 'TooManyRequests|Throttl(ed|ing)|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+429([^0-9]|$)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+5[0-9]{2}([^0-9]|$)|Conflict|OperationInProgress|connection (reset|aborted)|ConnectionResetError|remote end closed connection' <<<"$error"
+  cp_is_not_found "$error" && return 1
+  grep -Eiq 'HCRP409|OperationInProgress|operation.{0,100}in[ _-]*progress|in[ _-]*progress.{0,100}operation|operation.{0,100}running|running.{0,100}operation' <<<"$error" &&
+    return 0
+  if grep -Eiq 'Conflict|(^|[^0-9])409([^0-9]|$)' <<<"$error"; then
+    [ "${CP_WAIT_ACTIVE:-false}" = true ]
+    return $?
+  fi
+  grep -Eiq 'TooManyRequests|Throttl(ed|ing)|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+429([^0-9]|$)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+5[0-9]{2}([^0-9]|$)|connection (reset|aborted)|ConnectionResetError|remote end closed connection' <<<"$error"
 }
 
 cp_mask_text() {
   python3 -c '
+import os
 import re
 import sys
 
 sys.stdin.reconfigure(newline="")
+secrets = [os.environ.get(name, "") for name in ("CP_DOCKERHUB_USERNAME", "CP_DOCKERHUB_TOKEN")]
+secrets = sorted((value for value in secrets if value), key=len, reverse=True)
+secret_pattern = re.compile("|".join(re.escape(value) for value in secrets)) if secrets else None
 long_value = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
 token = re.compile(r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*")
 guid = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -658,6 +941,8 @@ email = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 ip = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}")
 
 for line in sys.stdin:
+    if secret_pattern:
+        line = secret_pattern.sub(lambda _: "<redacted>", line)
     if re.fullmatch(r"PUBLIC_KEY_SPKI (platform|release)=[A-Za-z0-9+/]{40,1400}={0,2}\n?", line):
         sys.stdout.write(line)
         continue
@@ -979,6 +1264,7 @@ cp_wait_progress() {
   local interval="${CP_WAIT_INTERVAL:-15}" progress_interval="${CP_PROGRESS_SECONDS:-60}"
   local directory token previous="" signal="waiting for first observation" error="" last_error=""
   local last_progress="$SECONDS" next_progress="$SECONDS" status now remaining delay
+  local operation_observed=false current_active
   [[ "$stall" =~ ^[1-9][0-9]*$ && "$interval" =~ ^[0-9]+$ &&
      "$progress_interval" =~ ^[1-9][0-9]*$ &&
      ( -z "${CP_MAX_END_EPOCH:-}" || "${CP_MAX_END_EPOCH}" =~ ^[0-9]+$ ) ]] || {
@@ -1030,6 +1316,8 @@ cp_wait_progress() {
     if (( status <= 1 )) && ! grep -Eq '^[[:space:]]*ERROR([[:space:]:]|$)' <<<"$error"; then
       error=""
     fi
+    current_active="$CP_WAIT_ACTIVE"
+    [ "$current_active" = true ] && operation_observed=true
     if (( status == 0 )) && [ -z "$error" ]; then
       rm -rf -- "$directory"
       return 0
@@ -1037,8 +1325,12 @@ cp_wait_progress() {
     if [ -n "$error" ]; then
       last_error="$error"
     fi
+    if [ -n "$error" ]; then
+      [ "$operation_observed" = true ] && CP_WAIT_ACTIVE=true
+    fi
     if { (( status != 1 )) || [ -n "$error" ]; } &&
       ! { [ -n "$error" ] && "${CP_WAIT_TRANSIENT_PREDICATE:-cp_wait_transient_error}" "$error"; }; then
+      CP_WAIT_ACTIVE="$current_active"
       printf '%s: probe failed (code %s).\n' "$description" \
         "$(cp_az_error_code "$error")" >&2
       [ -z "$error" ] || cp_wait_error_message "$error" >&2
@@ -1048,6 +1340,7 @@ cp_wait_progress() {
         *) return 1 ;;
       esac
     fi
+    CP_WAIT_ACTIVE="$current_active"
     if [ -z "$error" ]; then
       token="$(<"$directory/token")"
       if [ "$token" != "$previous" ]; then
@@ -1108,6 +1401,130 @@ cp_vm_run_command_read() {
   az vm run-command show --resource-group "$CP_VM_RUN_COMMAND_RESOURCE_GROUP" \
     --vm-name "$CP_VM_RUN_COMMAND_VM" --run-command-name "$CP_VM_RUN_COMMAND_NAME" \
     --expand instanceView -o json --only-show-errors
+}
+
+cp_build_machine_lease() {
+  local resource_group="$1" vm="$2" lease_dir lease_key
+  [[ "$resource_group" =~ ^[A-Za-z0-9_.()-]{1,90}$ &&
+     "$vm" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,63}$ ]] || {
+    echo "Build machine lease received an invalid resource group or VM name." >&2
+    return 1
+  }
+  command -v flock >/dev/null 2>&1 || {
+    echo "Required build machine lease tool is missing: flock. Run ./deploy.sh check." >&2
+    return 1
+  }
+  lease_dir="${CP_BUILD_MACHINE_LEASE_DIR:-${HOME:-}/.cache/agents-on-critical-path}"
+  [ -n "$lease_dir" ] || {
+    echo "Build machine lease directory is unavailable." >&2
+    return 1
+  }
+  (umask 077 && mkdir -p "$lease_dir") || {
+    echo "Build machine lease directory could not be created." >&2
+    return 1
+  }
+  lease_key="$(printf '%s\0%s' "${resource_group,,}" "${vm,,}" |
+    sha256sum | cut -d ' ' -f 1)" || return 1
+  if [ -n "${CP_BUILD_MACHINE_LEASE_KEY:-}" ]; then
+    [ "$CP_BUILD_MACHINE_LEASE_KEY" = "$lease_key" ] || {
+      echo "This command already holds a lease for another build machine." >&2
+      return 1
+    }
+    return 0
+  fi
+  exec {CP_BUILD_MACHINE_LEASE_FD}>"$lease_dir/build-machine-$lease_key.lock" || {
+    echo "Build machine lease could not be opened." >&2
+    return 1
+  }
+  if ! flock -n "$CP_BUILD_MACHINE_LEASE_FD"; then
+    echo "Build machine is already leased by another local command; retry when it finishes." >&2
+    return 75
+  fi
+  CP_BUILD_MACHINE_LEASE_KEY="$lease_key"
+  export CP_BUILD_MACHINE_LEASE_KEY
+}
+
+cp_build_machine_wait_for_run_commands() {
+  local resource_group="$1" vm="$2" current_name="${3:-inventory}"
+  local quiet_unrecognised="${4:-false}"
+  local resources names name resource status state provisioning
+  local original_group="${CP_VM_RUN_COMMAND_RESOURCE_GROUP:-}"
+  local original_vm="${CP_VM_RUN_COMMAND_VM:-}"
+  local original_name="${CP_VM_RUN_COMMAND_NAME:-}"
+  [[ "$resource_group" == "${RG_PLATFORM:-}" ]] || return 0
+  CP_VM_RUN_COMMAND_RESOURCE_GROUP="$resource_group"
+  CP_VM_RUN_COMMAND_VM="$vm"
+  CP_VM_RUN_COMMAND_NAME="$current_name"
+  if resources="$(az resource list --resource-group "$resource_group" \
+    --resource-type Microsoft.Compute/virtualMachines/runCommands \
+    --output json --only-show-errors 2>&1)"; then
+    :
+  else
+    status=$?
+    if cp_is_not_found "$resources"; then
+      CP_VM_RUN_COMMAND_RESOURCE_GROUP="$original_group"
+      CP_VM_RUN_COMMAND_VM="$original_vm"
+      CP_VM_RUN_COMMAND_NAME="$original_name"
+      return 0
+    fi
+    cp_vm_run_command_failure "$resources"
+    return 1
+  fi
+  jq -e 'type == "array"' <<<"$resources" >/dev/null 2>&1 || {
+    cp_vm_run_command_failure "ERROR: (InvalidRunCommandInventory) malformed resource list"
+    return 1
+  }
+  names="$(jq -r --arg vm "${vm,,}" '
+    [ .[] | select(((.id // "") | ascii_downcase |
+      contains("/virtualmachines/" + $vm + "/runcommands/"))) |
+      ((.name // "") | split("/") | last) ] | unique | .[]
+  ' <<<"$resources")" || return 1
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    [[ "$name" =~ ^[A-Za-z0-9_.-]{1,80}$ ]] || {
+      CP_VM_RUN_COMMAND_NAME="$current_name"
+      cp_vm_run_command_failure "ERROR: (InvalidRunCommandName) invalid resource name"
+      return 1
+    }
+    CP_VM_RUN_COMMAND_NAME="$name"
+    if resource="$(cp_vm_run_command_read 2>&1)"; then
+      :
+    else
+      status=$?
+      if cp_is_not_found "$resource"; then
+        continue
+      fi
+      cp_vm_run_command_failure "$resource"
+      case "$status" in 4|75) return "$status" ;; esac
+      return 1
+    fi
+    if ! jq -e 'type == "object" and (.properties | type == "object")' \
+      <<<"$resource" >/dev/null 2>&1; then
+      cp_vm_run_command_failure "ERROR: (InvalidRunCommandState) status response is malformed"
+      return 1
+    fi
+    state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
+      "" | strings' <<<"$resource")" || return 1
+    provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
+      "" | strings' <<<"$resource")" || return 1
+    case "${provisioning,,}:${state,,}" in
+      creating:*|updating:*|deleting:*|accepted:*|*:running|*:pending)
+        printf 'Waiting for existing VM Run Command %s before starting %s.\n' \
+          "$name" "$current_name" >&2
+        cp_vm_run_command_wait || return $? ;;
+      *:succeeded|*:failed|*:canceled|*:cancelled|*:timedout|*:timed_out|*:completed)
+        ;;
+      *)
+        if [ "$quiet_unrecognised" != true ]; then
+          printf 'VM Run Command %s has unrecognised state; proceeding without waiting.\n' \
+            "$name" >&2
+        fi
+        ;;
+    esac
+  done <<<"$names"
+  CP_VM_RUN_COMMAND_RESOURCE_GROUP="$original_group"
+  CP_VM_RUN_COMMAND_VM="$original_vm"
+  CP_VM_RUN_COMMAND_NAME="$original_name"
 }
 
 cp_vm_run_command_probe() {
@@ -1185,6 +1602,7 @@ cp_vm_run_command_delete() {
 cp_vm_run_command_wait() {
   local CP_WAIT_PRESERVE_STATUS=5
   local CP_AZ_WAIT_DEADLINE="${CP_AZ_WAIT_DEADLINE:-0}"
+  local CP_WAIT_LIMIT_END="${CP_WAIT_LIMIT_END:-0}"
   local status=0
   if (( CP_WAIT_LIMIT_END > 0 )) &&
     (( CP_AZ_WAIT_DEADLINE == 0 || CP_WAIT_LIMIT_END < CP_AZ_WAIT_DEADLINE )); then
@@ -1296,6 +1714,10 @@ cp_vm_run_command() {
   CP_VM_RUN_COMMAND_RESOURCE_GROUP="$resource_group"
   CP_VM_RUN_COMMAND_VM="$vm"
   CP_VM_RUN_COMMAND_NAME="$run_command"
+  if [ "$resource_group" = "${RG_PLATFORM:-}" ]; then
+    cp_build_machine_lease "$resource_group" "$vm" || return $?
+  fi
+  cp_build_machine_wait_for_run_commands "$resource_group" "$vm" "$run_command" true || return $?
   if resource="$(cp_vm_run_command_read 2>&1)"; then
     existing_hash="$(jq -r '.tags["cp-script-hash"] // empty' <<<"$resource")" || return 1
     state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
@@ -1532,7 +1954,9 @@ cp_stack_up() {
   local name="$1" resource_group="$2" template="$3" parameter_file="$4" deny_mode="$5"
   shift 5
   cp_keep_signed_in
-  local generation layer marker status
+  local generation layer marker status existing_state settled_state settled_generation
+  local settled_profile settled_tags settled_tag_error settled_tags_error_file
+  local resume_active=false
   local -a excluded=() overrides=() tags args
   case "$name" in
     cp-platform) layer=platform ;;
@@ -1545,6 +1969,11 @@ cp_stack_up() {
       return 1
       ;;
   esac
+  if [ "${CP_STACK_RESUME_ACTIVE:-false}" = true ]; then
+    generation="$(cp_generation "$name" "$resource_group")" || return $?
+    existing_state="$(cp_stack_state "$name" "$resource_group")" || return $?
+    cp_stack_active_state "$existing_state" && resume_active=true
+  fi
   status=0
   cp_stack_settle "$name" "$resource_group" || status=$?
   if (( status != 0 )); then
@@ -1552,6 +1981,51 @@ cp_stack_up() {
       cp_report_stack_failure "$name" "$resource_group" >&2
     fi
     return "$status"
+  fi
+  if [ "${CP_STACK_RESUME_ACTIVE:-false}" != true ]; then
+    generation="$(cp_generation "$name" "$resource_group")" || return $?
+  fi
+  if [ "$resume_active" = true ]; then
+    settled_state="$(cp_stack_state "$name" "$resource_group")" || return $?
+    case "$settled_state" in
+      succeeded)
+        settled_tags_error_file="$(mktemp)" || return 1
+        if ! settled_tags="$(cp_az_retry stack group show --name "$name" \
+          --resource-group "$resource_group" --query tags -o json --only-show-errors \
+          2>"$settled_tags_error_file")"; then
+          settled_tag_error="$(<"$settled_tags_error_file")"
+          rm -f -- "$settled_tags_error_file"
+          printf 'Could not read settled tags for deployment stack %s: %s\n' "$name" \
+            "$(cp_wait_error_message "$settled_tag_error")" >&2
+          return 1
+        fi
+        rm -f -- "$settled_tags_error_file"
+        if ! settled_tags="$(jq -er '
+          (if type == "null" then {} else . end) |
+          if type == "object" and ((.generation // "") | type == "string") and
+            ((.platformProfile // "") | type == "string")
+          then [(.generation // ""), (.platformProfile // "")] | @tsv
+          else error("invalid tags")
+          end
+        ' <<<"$settled_tags" 2>/dev/null)"; then
+          printf 'Could not read settled tags for deployment stack %s: invalid tag data.\n' \
+            "$name" >&2
+          return 1
+        fi
+        IFS=$'\t' read -r settled_generation settled_profile <<<"$settled_tags"
+        if [ "$settled_generation" = "$generation" ] && [ "$settled_profile" = fidelity ]; then
+          return 0
+        fi
+        ;;
+      failed|canceled)
+        printf 'The in-flight deployment stack %s ended in state %s; retrying the update.\n' \
+          "$name" "$settled_state" >&2
+        if ! cp_report_stack_failure "$name" "$resource_group" >&2; then
+          printf 'Could not report the failed operation for deployment stack %s; continuing the update.\n' \
+            "$name" >&2
+        fi
+        ;;
+    esac
   fi
   while [ "$#" -gt 0 ]; do
     if [ "$1" = "--" ]; then
@@ -1562,8 +2036,15 @@ cp_stack_up() {
     excluded+=("$1")
     shift
   done
-  generation="$(cp_generation "$name" "$resource_group")" || return $?
   tags=(project=agents-on-the-critical-path "layer=$layer" "generation=$generation")
+  if [ "$layer" = platform ]; then
+    local platform_profile="${CP_PLATFORM_PROFILE:-test}"
+    [[ "$platform_profile" == test || "$platform_profile" == fidelity ]] || {
+      echo "Invalid platform profile tag."
+      return 1
+    }
+    tags+=("platformProfile=$platform_profile")
+  fi
   if [ "$layer" = tier-b ]; then
     local host_stack_json host_principals host_secret_version host_tag_key host_tag_value
     host_secret_version="${CP_TIER_B_ADMIN_SECRET_VERSION:-}"
@@ -1740,6 +2221,161 @@ cp_stack_state() {
   fi
 }
 
+# Lists resources not managed by a remaining stack and role assignments with unknown principals.
+cp_verify_empty_group() {
+  local group="$1" group_data identity resources stacks managed assignments rows
+  local name type principal_ids directory_objects directory_ids assignment principal role
+  local vnets vnet_name peerings remote_id peer_state remote_result
+  local group_id status=0
+  if group_data="$(az group show --name "$group" -o json --only-show-errors 2>&1)"; then
+    :
+  elif cp_is_not_found "$group_data"; then
+    printf 'Resource group %s is empty.\n' "$group"
+    return 0
+  else
+    printf 'Could not read resource group %s: %s\n' "$group" \
+      "$(cp_wait_error_message "$group_data")" >&2
+    return 1
+  fi
+  identity="$(jq -er '.tags.cpPipelineIdentityName // "id-critical-path-github" |
+    strings | select(test("^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$"))' <<<"$group_data")" || {
+    echo "The pipeline identity tag is invalid." >&2
+    return 1
+  }
+  group_id="$(jq -er '.id | strings | select(length > 0)' <<<"$group_data")" || {
+    echo "The resource group ID is missing." >&2
+    return 1
+  }
+  resources="$(az resource list --resource-group "$group" -o json --only-show-errors)" || return 1
+  stacks="$(az stack group list --resource-group "$group" -o json --only-show-errors)" || return 1
+  jq -e 'type == "array" and all(.[]; (.id | type) == "string")' <<<"$stacks" >/dev/null || {
+    echo "The deployment stack inventory is malformed." >&2
+    return 1
+  }
+  jq -e 'type == "array" and all(.[]; (.id | type) == "string" and
+    (.name | type) == "string" and (.type | type) == "string")' <<<"$resources" >/dev/null || {
+    echo "The resource inventory is malformed." >&2
+    return 1
+  }
+  managed="$(jq -c '[.[] | .resources[]?.id | strings | ascii_downcase]' <<<"$stacks")" || return 1
+  rows="$(jq -r --argjson managed "$managed" --arg identity "${identity,,}" '
+    ([$managed[] as $id | select($id | contains("/providers/microsoft.insights/components/")) | $id]) as $components |
+    ([ $components[] | split("/") | last ]) as $component_names |
+    .[] as $resource |
+    if (($resource.type | ascii_downcase) == "microsoft.managedidentity/userassignedidentities"
+        and ($resource.name | ascii_downcase) == $identity) then
+      empty
+    elif (($resource.type | ascii_downcase) ==
+        "microsoft.managedidentity/userassignedidentities/federatedidentitycredentials"
+        and ($resource.name | ascii_downcase | startswith($identity + "/"))) then
+      empty
+    elif (($resource.type | ascii_downcase) == "microsoft.sql/servers/databases"
+        and ($resource.name | ascii_downcase | endswith("/master") or . == "master")) then
+      empty
+    elif (($resource.type | ascii_downcase) == "microsoft.insights/actiongroups"
+        and ($resource.name | ascii_downcase) == "application insights smart detection"
+        and ($component_names | length) > 0) then
+      empty
+    elif (($resource.type | ascii_downcase) == "microsoft.alertsmanagement/smartdetectoralertrules"
+        and any($component_names[]; ($resource.name | ascii_downcase) ==
+          ("failure anomalies - " + ascii_downcase))) then
+      empty
+    elif (($resource.type | ascii_downcase) == "microsoft.compute/disks"
+        and (($resource.managedBy // "" | ascii_downcase) as $owner
+          | ($owner != "" and any($managed[]; . == $owner)))) then
+      empty
+    elif (($resource.type | ascii_downcase) == "microsoft.network/networkinterfaces"
+        and ($resource.name | ascii_downcase | test("\\.nic\\.[0-9a-f-]{36}$"))
+        and (($resource.name | ascii_downcase | sub("\\.nic\\.[0-9a-f-]{36}$"; "")) as $endpoint
+          | $managed | any(endswith("/providers/microsoft.network/privateendpoints/" + $endpoint)))) then
+      empty
+    elif (($managed | index($resource.id | ascii_downcase)) == null) then
+      [$resource.name, $resource.type] | @tsv
+    else empty end' <<<"$resources")" || return 1
+  if [ -n "$rows" ]; then
+    status=1
+    while IFS=$'\t' read -r name type; do
+      printf 'Unmanaged resource: %s %s\n' "$type" "$name"
+    done <<<"$rows"
+  fi
+  assignments="$(az role assignment list --scope "$group_id" --fill-principal-name false \
+    -o json --only-show-errors)" || return 1
+  principal_ids="$(jq -c --arg scope "${group_id,,}" '
+    if type != "array" then error("Invalid role assignments") else
+      [.[] | select((.scope // "" | ascii_downcase) == $scope)
+        | .principalId // empty | strings | ascii_downcase
+        | select(test("^[0-9a-f-]{36}$"))] | unique
+    end' <<<"$assignments")" || return 1
+  if [ "$(jq 'length' <<<"$principal_ids")" -gt 0 ]; then
+    if directory_objects="$(az rest --method post \
+      --url "https://graph.microsoft.com/v1.0/directoryObjects/getByIds" \
+      --headers Content-Type=application/json --body "{\"ids\":$principal_ids}" \
+      --only-show-errors 2>/dev/null)" &&
+      jq -e 'type == "object" and (.value | type == "array")' \
+        <<<"$directory_objects" >/dev/null 2>&1; then
+      directory_ids="$(jq -c '[.value[] | .id | strings | ascii_downcase]' \
+        <<<"$directory_objects")" || directory_ids='[]'
+      rows="$(jq -r --arg scope "${group_id,,}" --argjson existing "$directory_ids" '
+        .[] | select((.scope // "" | ascii_downcase) == $scope)
+        | select((.principalId // "" | ascii_downcase) as $id
+          | ($existing | index($id)) == null)
+        | [(.roleDefinitionName // "unknown"), (.principalId // "unknown"),
+           (.name // (.id // "" | split("/") | last) |
+             if test("^[A-Za-z0-9-]{1,100}$") then . else "unknown" end)] | @tsv' \
+        <<<"$assignments")" || return 1
+      if [ -n "$rows" ]; then
+        status=1
+        while IFS=$'\t' read -r role principal assignment; do
+          printf 'Orphaned role assignment: %s principal %s assignment %s\n' \
+            "$role" "$principal" "$assignment"
+        done <<<"$rows"
+      fi
+    else
+      echo "Orphaned role assignments were not verified because directory object lookup was denied or unavailable."
+    fi
+  fi
+  vnets="$(az network vnet list --resource-group "$group" -o json --only-show-errors)" || return 1
+  jq -e 'type == "array" and all(.[]; (.name | type) == "string")' <<<"$vnets" >/dev/null || {
+    echo "Virtual network inventory is malformed." >&2
+    return 1
+  }
+  while IFS= read -r vnet_name; do
+    [ -n "$vnet_name" ] || continue
+    peerings="$(az network vnet peering list --resource-group "$group" --vnet-name "$vnet_name" \
+      -o json --only-show-errors)" || return 1
+    jq -e 'type == "array"' <<<"$peerings" >/dev/null || {
+      printf 'Peering inventory for virtual network %s is malformed.\n' "$vnet_name" >&2
+      return 1
+    }
+    while IFS=$'\t' read -r name remote_id peer_state; do
+      [ -n "$name" ] || continue
+      if [ "${peer_state,,}" = disconnected ]; then
+        printf 'Disconnected virtual network peering: %s/%s remote %s\n' \
+          "$vnet_name" "$name" "${remote_id:-unknown}"
+        status=1
+      elif [ -n "$remote_id" ]; then
+        if remote_result="$(az network vnet show --ids "$remote_id" -o json \
+          --only-show-errors 2>&1)"; then
+          :
+        elif cp_is_not_found "$remote_result"; then
+          printf 'Virtual network peering has a missing remote network: %s/%s remote %s\n' \
+            "$vnet_name" "$name" "$remote_id"
+          status=1
+        else
+          printf 'Could not verify the remote network for peering %s/%s.\n' \
+            "$vnet_name" "$name" >&2
+          status=1
+        fi
+      fi
+    done < <(jq -r '.[] | [(.name // ""), (.remoteVirtualNetwork.id // ""),
+      (.peeringState // "")] | @tsv' <<<"$peerings")
+  done < <(jq -r '.[].name' <<<"$vnets")
+  if [ "$status" -eq 0 ]; then
+    printf 'Resource group %s has no unmanaged resources or orphaned role assignments.\n' "$group"
+  fi
+  return "$status"
+}
+
 # Prints one tab-separated row per failed operation of a deployment and of the module
 # deployments below it, at most four levels deep: resource type, name, status code, error code
 # and the start of the error message.
@@ -1912,6 +2548,9 @@ cp_release_read() (
     echo "Required release platform outputs are invalid." >&2
     return 1
   }
+  cp_build_machine_lease "$RG_PLATFORM" "$machine" || return $?
+  cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$machine" "release-summary-$kind" ||
+    return $?
   platform_repository="oci://$registry/releases/platform"
   release_repository="oci://$registry/releases/local-zone"
   release_machine_state() {

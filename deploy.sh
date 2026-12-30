@@ -119,6 +119,9 @@ done
 [[ "$command_name" =~ ^[a-z][a-z0-9-]*$ ]] || usage_error "Invalid command name."
 CP_COMMAND_RESULT_COMMAND="$command_name"
 export CP_COMMAND_RESULT_COMMAND
+if [[ "$command_name" = mirror-images || "$command_name" = up ]]; then
+  cp_validate_mirror_credentials || exit 1
+fi
 case "$output" in text|markdown) ;; *) usage_error "--output must be text or markdown." ;; esac
 if [ -n "$max_minutes" ]; then
   [[ "$max_minutes" =~ ^[1-9][0-9]{0,5}$ ]] || usage_error "--max-minutes must be a positive integer."

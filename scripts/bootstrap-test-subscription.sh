@@ -3,15 +3,19 @@
 # Azure Cloud Shell (Bash), or a Linux or WSL shell.
 #
 # Prerequisites: subscription Owner, or Contributor together with User Access
-# Administrator or Role Based Access Control Administrator; directory read access
-# to service principals; az and jq. Federation setup also needs curl and the
-# GitHub CLI signed in with repository administration rights, or use --skip-github.
+# Administrator or Role Based Access Control Administrator; az, bicep, python3,
+# openssl, timeout and jq. Tier B setup requires directory read access to its
+# service principals. Federation
+# setup (--github-federation) also needs curl and the GitHub CLI signed in with
+# repository administration rights, or use --skip-github.
 #
 # Setup registers the deployment providers, creates the resource group with project,
-# purpose and Azure Local and Kubernetes runtime service principal object ID tags,
-# and creates a user-assigned managed identity. It trusts two GitHub Actions
-# federated credentials for main only: one subject uses names, the other immutable
-# owner and repository IDs, because GitHub can issue either form. It assigns
+# purpose tags and adds Azure Local and Kubernetes runtime service principal object ID
+# tags when they can be read. Missing Tier B tags do not block Tier A setup. It
+# optionally creates a user-assigned managed identity. When `--github-federation`
+# is supplied, it trusts two GitHub Actions federated credentials for main only:
+# one subject uses names, the other immutable owner and repository IDs, because
+# GitHub can issue either form. It assigns
 # Contributor and Role Based Access Control Administrator on the group, with a
 # condition preventing assignment or removal of Owner, User Access Administrator
 # and Role Based Access Control Administrator, and Reader on the subscription.
@@ -23,12 +27,14 @@
 #
 # --check changes nothing and reports the setup and capabilities. --remove previews
 # removal; --remove --yes removes the identity's role assignments and resource
-# group after deployments have been removed. --force also permits other resources
-# in that group to be deleted. Removal never changes GitHub and lists soft-deleted
-# resources and purge commands without purging them.
-# Every mode reports capabilities; the table never requests quota.
+# group after deployments and protected backup items have been removed. --force also
+# permits other resources in that group to be deleted, but never bypasses deployment
+# stack or protected backup item checks. Removal never changes GitHub and lists
+# soft-deleted resources and available purge commands without purging them.
+# Every mode reports capabilities; compiled regional resource checks run in --check.
+# The table never requests quota.
 #
-#   bash scripts/bootstrap-test-subscription.sh --subscription <id>
+#   bash scripts/bootstrap-test-subscription.sh --subscription <id> --github-federation --repo <owner/repo>
 #   bash scripts/bootstrap-test-subscription.sh --subscription <id> --no-federation
 #   bash scripts/bootstrap-test-subscription.sh --subscription <id> --check
 #   bash scripts/bootstrap-test-subscription.sh --subscription <id> --remove --yes
@@ -46,30 +52,37 @@ SUBSCRIPTION=""
 LOCATION="swedencentral"
 RESOURCE_GROUP="rg-critical-path-test"
 IDENTITY="id-critical-path-github"
-REPO="mpoeckl/agents-on-the-critical-path"
+IDENTITY_EXPLICIT=0
+REPO=""
 WEBHOOK_URL=""
 WEBHOOK_SECRET=""
 MODE=setup
 YES=0
 FORCE=0
 SKIP_GITHUB=0
-NO_FEDERATION=0
+NO_FEDERATION=1
+FEDERATION_REQUESTED=0
+NO_FEDERATION_REQUESTED=0
+CONFIRM_SUBJECTS=0
+SUBSCRIPTION_PURGE_ROLE=0
+PURGE_ROLE_NAME="Critical Path Soft-Deleted Resource Purger"
 AZURE_LOCAL_APP_ID="1412d89f-b8a8-4111-b4fd-e82905cbd85d"
 KUBERNETES_RUNTIME_APP_ID="087fca6e-4606-4d41-b3f6-5ebdf75b8b4c"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-  echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--repo <owner/repo>] [--webhook-url <url> --webhook-secret <secret>] [--skip-github | --no-federation] [--check | --remove [--yes] [--force]]"
+  echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--identity-name <name>] [--github-federation --repo <owner/repo> [--confirm-subjects] [--skip-github] [--subscription-purge-role]] [--no-federation] [--webhook-url <url> --webhook-secret <secret>] [--check | --remove [--yes] [--force]]"
   echo "Default: set up the subscription. --check: inspect without changes. --remove: preview removal; add --yes to remove."
 }
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --subscription|--location|--resource-group|--repo|--webhook-url|--webhook-secret)
+    --subscription|--location|--resource-group|--identity-name|--repo|--webhook-url|--webhook-secret)
       if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]]; then usage >&2; exit 1; fi
       case "$1" in
         --subscription) SUBSCRIPTION="$2" ;;
         --location) LOCATION="$2" ;;
         --resource-group) RESOURCE_GROUP="$2" ;;
+        --identity-name) IDENTITY="$2"; IDENTITY_EXPLICIT=1 ;;
         --repo) REPO="$2" ;;
         --webhook-url) WEBHOOK_URL="$2" ;;
         --webhook-secret) WEBHOOK_SECRET="$2" ;;
@@ -81,15 +94,34 @@ while [ "$#" -gt 0 ]; do
     --yes) YES=1; shift ;;
     --force) FORCE=1; shift ;;
     --skip-github) SKIP_GITHUB=1; shift ;;
-    --no-federation) NO_FEDERATION=1; SKIP_GITHUB=1; shift ;;
+    --github-federation) FEDERATION_REQUESTED=1; NO_FEDERATION=0; shift ;;
+    --no-federation) NO_FEDERATION_REQUESTED=1; NO_FEDERATION=1; shift ;;
+    --confirm-subjects) CONFIRM_SUBJECTS=1; shift ;;
+    --subscription-purge-role) SUBSCRIPTION_PURGE_ROLE=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) usage >&2; exit 1 ;;
   esac
 done
 [ -n "$SUBSCRIPTION" ] || { echo "--subscription is required" >&2; exit 1; }
-if [ "$NO_FEDERATION" -eq 0 ]; then
-  [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Invalid repository." >&2; exit 1; }
+if [ "$SUBSCRIPTION_PURGE_ROLE" -eq 1 ] &&
+  { [ "$NO_FEDERATION" -eq 1 ] || [ "$MODE" = remove ]; }; then
+  echo "--subscription-purge-role requires setup or --check with --github-federation." >&2
+  exit 1
 fi
+[[ "$IDENTITY" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$ ]] || {
+  echo "Invalid managed identity name." >&2; exit 1
+}
+if [ "$FEDERATION_REQUESTED" -eq 1 ] && [ "$NO_FEDERATION_REQUESTED" -eq 1 ]; then
+  echo "--github-federation and --no-federation cannot be combined." >&2; exit 1
+fi
+if [ "$FEDERATION_REQUESTED" -eq 1 ]; then
+  [ "$MODE" != remove ] || { echo "--github-federation cannot be used with --remove." >&2; exit 1; }
+  [ -n "$REPO" ] || { echo "--repo is required with --github-federation." >&2; exit 1; }
+  [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Invalid repository." >&2; exit 1; }
+elif [ "$CONFIRM_SUBJECTS" -eq 1 ] || [ "$SKIP_GITHUB" -eq 1 ] || [ -n "$WEBHOOK_URL$WEBHOOK_SECRET" ]; then
+  echo "GitHub options require --github-federation." >&2; exit 1
+fi
+[ "$CONFIRM_SUBJECTS" -eq 0 ] || [ "$MODE" = setup ] || { echo "--confirm-subjects requires setup." >&2; exit 1; }
 if [ "$MODE" != remove ] && { [ "$YES" -eq 1 ] || [ "$FORCE" -eq 1 ]; }; then
   echo "--yes and --force require --remove." >&2; exit 1
 fi
@@ -101,11 +133,21 @@ if [ "$MODE" = check ]; then
   set -E
   trap 'exit 2' ERR
 fi
-tools=(az jq)
+tools=(az jq bicep python3 openssl timeout)
 [ "$NO_FEDERATION" -eq 1 ] || tools+=(curl)
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || { echo "$tool is required." >&2; [ "$MODE" = check ] && exit 2 || exit 1; }
 done
+az_version=$(az version --output json --only-show-errors) || {
+  echo "Could not read the Azure CLI version." >&2; [ "$MODE" = check ] && exit 2 || exit 1
+}
+jq -e '."azure-cli" | strings | test("^[0-9]+\\.[0-9]+\\.[0-9]+")' <<<"$az_version" >/dev/null || {
+  echo "Could not read the Azure CLI version." >&2; [ "$MODE" = check ] && exit 2 || exit 1
+}
+az stack group --help >/dev/null 2>&1 || {
+  echo "The Azure CLI does not provide deployment stack commands." >&2
+  [ "$MODE" = check ] && exit 2 || exit 1
+}
 
 # Passing the subscription explicitly avoids changing the user's CLI configuration.
 account=$(az account show --subscription "$SUBSCRIPTION" -o json)
@@ -188,8 +230,15 @@ preflight() {
 }
 
 get_repo_subjects() {
-  local repo_json repo_id owner_id
+  local repo_json repo_id owner_id configured_repo=""
+  if [ -n "${GITHUB_REPOSITORY:-}" ] && [ "${GITHUB_REPOSITORY,,}" != "${REPO,,}" ]; then
+    echo "The explicit repository differs from GITHUB_REPOSITORY; refusing federation." >&2; return 1
+  fi
   if github_available; then
+    configured_repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null) || configured_repo=""
+    if [ -n "$configured_repo" ] && [ "${configured_repo,,}" != "${REPO,,}" ]; then
+      echo "The explicit repository differs from the configured GitHub repository; refusing federation." >&2; return 1
+    fi
     repo_json=$(gh api "repos/$REPO") || repo_json=""
   else
     repo_json=$(curl --silent --show-error --fail "https://api.github.com/repos/${REPO}") || repo_json=""
@@ -213,16 +262,66 @@ role_condition() {
 }
 
 object_id() {
-  local app_id="$1" id attempt
-  for attempt in 1 2 3 4 5 6; do
-    id=$(az ad sp list --filter "appId eq '$app_id'" --query '[0].id' -o tsv 2>/dev/null || true)
-    if [[ "$id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
-      printf '%s\n' "$id"; return 0
+  local app_id="$1" id error_file error attempt
+  error_file=$(mktemp) || return 4
+  for attempt in 1 2 3; do
+    if id=$(az ad sp list --filter "appId eq '$app_id'" --query '[0].id' -o tsv \
+      --only-show-errors 2>"$error_file"); then
+      rm -f "$error_file"
+      if [[ "$id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+        printf '%s\n' "$id"
+        return 0
+      fi
+      return 1
     fi
-    [ "$attempt" -eq 6 ] || sleep "${BOOTSTRAP_RETRY_SECONDS:-20}"
+    error=$(<"$error_file")
+    if grep -Eiq 'ServicePrincipalNotFound|ResourceNotFound|NotFound|not found|could not be found' <<<"$error"; then
+      rm -f "$error_file"
+      return 1
+    fi
+    if grep -Eiq 'Authorization_RequestDenied|AuthorizationFailed|Forbidden|Insufficient privileges|does not have permission|access denied' <<<"$error"; then
+      rm -f "$error_file"
+      return 2
+    fi
+    if grep -Eiq 'TooManyRequests|Throttl(ed|ing)|InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|\((429|5[0-9]{2})\)|(^|[^[:alnum:]_])(HTTP|status([[:space:]]+code)?|error|response)[[:space:]:=]+(429|5[0-9]{2})([^0-9]|$)|connection reset|connection aborted|ConnectionResetError|remote end closed connection' <<<"$error"; then
+      if [ "$attempt" -lt 3 ]; then
+        printf 'Retrying service principal lookup after transient Azure error (attempt %s/3).\n' "$attempt" >&2
+        sleep "${BOOTSTRAP_PRINCIPAL_RETRY_SECONDS:-$attempt}"
+        continue
+      fi
+      rm -f "$error_file"
+      return 3
+    fi
+    rm -f "$error_file"
+    return 4
   done
-  echo "Service principal $app_id was not found or cannot be read. Provider registration may not have created it yet; run the script again in a few minutes. The signed-in account may lack directory read access to service principals; external guest accounts often cannot read them, so use an account with directory read access." >&2
-  return 1
+  rm -f "$error_file"
+  return 4
+}
+
+tier_b_missing_tag_notice() {
+  local name="$1" principal_name="$2" status="$3"
+  case "$status" in
+    1) printf 'Tier B tag %s is missing: the %s service principal was not found; provider registration may still be in progress. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+    2) printf 'Tier B tag %s is missing: directory read access to the %s service principal was denied. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+    3) printf 'Tier B tag %s is missing: the %s service principal lookup still failed after transient Azure errors. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+    0) printf 'Tier B tag %s is missing: the %s service principal was read but the tag has not been set. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+    *) printf 'Tier B tag %s is missing: the %s service principal lookup failed with a non-transient Azure CLI error. Run ./deploy.sh prepare again with an account that can read service principals before any Tier B command.\n' "$name" "$principal_name" ;;
+  esac
+}
+
+identity_from_group() {
+  local group="$1" stored
+  stored="$(jq -er '.tags.cpPipelineIdentityName // "" | strings' <<<"$group")" || return 1
+  [ -n "$stored" ] || return 0
+  [[ "$stored" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$ ]] || {
+    echo "The pipeline identity tag is invalid." >&2; return 1
+  }
+  if [ "$IDENTITY_EXPLICIT" -eq 1 ] && [ "${IDENTITY,,}" != "${stored,,}" ]; then
+    echo "The specified identity differs from the resource group identity tag." >&2
+    return 1
+  fi
+  IDENTITY="$stored"
 }
 
 credential_correct() {
@@ -232,6 +331,15 @@ credential_correct() {
     and (.claimsMatchingExpression // null) == null
   ' <<<"$credential" >/dev/null
 }
+credentials_trusted() {
+  jq -e --arg issuer "$ISSUER" --arg main "$SUBJECT_MAIN" --arg ids "$SUBJECT_IDS" --arg audience "$AUDIENCE" '
+    type == "array" and all(.[];
+      ((.name == "github-main" and .subject == $main) or
+       (.name == "github-main-ids" and .subject == $ids)) and
+      .issuer == $issuer and .audiences == [$audience] and
+      (.claimsMatchingExpression // null) == null)
+  ' <<<"$1" >/dev/null
+}
 role_correct() {
   local roles="$1" role="$2" scope="$3" condition="${4:-}"
   jq -e --arg role "$role" --arg scope "${scope,,}" --arg condition "$condition" '
@@ -240,6 +348,73 @@ role_correct() {
       ($matches[0] | ((.condition // "") == $condition)
       and (if $condition == "" then true else .conditionVersion == "2.0" end))
   ' <<<"$roles" >/dev/null
+}
+purge_role_definition() {
+  jq -cn --arg name "$PURGE_ROLE_NAME" --arg scope "$SUB_ID" '{
+    Name:$name,
+    IsCustom:true,
+    Description:"Purges soft-deleted platform resources during final test environment cleanup.",
+    Actions:[
+      "Microsoft.KeyVault/locations/deletedVaults/purge/action",
+      "Microsoft.CognitiveServices/locations/resourceGroups/deletedAccounts/delete",
+      "Microsoft.ApiManagement/locations/deletedservices/delete"
+    ],
+    NotActions:[],
+    AssignableScopes:[$scope]
+  }'
+}
+
+purge_role_definition_correct() {
+  jq -e --arg name "$PURGE_ROLE_NAME" --arg scope "$SUB_ID" '
+    [.[] | select((.roleName // .Name) == $name)] as $matches
+    | ($matches | length) == 1 and
+      ($matches[0] | .isCustom == true or .IsCustom == true or .roleType == "CustomRole") and
+      ($matches[0] | ((.assignableScopes // .AssignableScopes) == [$scope])) and
+      ($matches[0] | (
+        (.permissions[0].actions // .Actions // []) | sort
+      ) == [
+        "Microsoft.ApiManagement/locations/deletedservices/delete",
+        "Microsoft.CognitiveServices/locations/resourceGroups/deletedAccounts/delete",
+        "Microsoft.KeyVault/locations/deletedVaults/purge/action"
+      ])
+  ' <<<"$1" >/dev/null
+}
+
+ensure_subscription_purge_role() {
+  local principal="$1" definition existing roles existing_count
+  definition="$(purge_role_definition)" || return 1
+  existing="$(az role definition list --name "$PURGE_ROLE_NAME" --scope "$SUB_ID" \
+    --subscription "$SUBSCRIPTION" -o json)" || {
+    echo "Could not read the subscription purge role definition." >&2; return 1
+  }
+  jq -e 'type == "array"' <<<"$existing" >/dev/null || {
+    echo "The subscription purge role inventory is malformed." >&2; return 1
+  }
+  if jq -e --arg name "$PURGE_ROLE_NAME" \
+    'any(.[]; (.roleName // .Name) == $name)' <<<"$existing" >/dev/null; then
+    purge_role_definition_correct "$existing" || {
+      echo "The subscription purge role exists with different permissions; correct it before retrying." >&2
+      return 1
+    }
+  else
+    az role definition create --role-definition "$definition" \
+      --subscription "$SUBSCRIPTION" --output none || return 1
+  fi
+  roles="$(az role assignment list --assignee-object-id "$principal" --all \
+    --subscription "$SUBSCRIPTION" -o json)" || return 1
+  jq -e 'type == "array"' <<<"$roles" >/dev/null || return 1
+  if role_correct "$roles" "$PURGE_ROLE_NAME" "$SUB_ID"; then return 0; fi
+  existing_count="$(jq -er --arg name "$PURGE_ROLE_NAME" --arg scope "${SUB_ID,,}" '
+    [.[] | select(.roleDefinitionName == $name and ((.scope // "" | ascii_downcase) == $scope))]
+    | length
+  ' <<<"$roles")" || return 1
+  [ "$existing_count" -eq 0 ] || {
+    echo "The subscription purge role assignment exists in an unexpected form." >&2
+    return 1
+  }
+  az role assignment create --assignee-object-id "$principal" \
+    --assignee-principal-type ServicePrincipal --role "$PURGE_ROLE_NAME" \
+    --scope "$SUB_ID" --subscription "$SUBSCRIPTION" --output none
 }
 
 parameter() {
@@ -254,9 +429,82 @@ capability() {
   [ "$4" = OK ] || GAPS=1
 }
 
+regional_template_resource_types() {
+  python3 - "$ROOT/infra/platform/main.bicep" "$ROOT/infra/cloud-zone/main.bicep" <<'PY'
+import json
+import re
+import subprocess
+import sys
+
+types = set()
+
+def resolve(value, parameters):
+    if isinstance(value, str):
+        match = re.fullmatch(r"\[parameters\('([^']+)'\)\]", value, re.I)
+        if match:
+            return parameters.get(match.group(1).lower(), value)
+    return value
+
+for path in sys.argv[1:]:
+    result = subprocess.run(
+        ["bicep", "build", "--stdout", path],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    if result.returncode:
+        raise SystemExit(1)
+    template = json.loads(result.stdout)
+
+    def visit(value, parameters):
+        if isinstance(value, dict):
+            resource_type = value.get("type")
+            if (
+                isinstance(resource_type, str)
+                and isinstance(value.get("apiVersion"), str)
+                and "location" in value
+                and str(resolve(value["location"], parameters)).lower() != "global"
+                and resource_type.startswith("Microsoft.")
+                and resource_type.lower() != "microsoft.resources/deployments"
+            ):
+                types.add(resource_type)
+            properties = value.get("properties", {})
+            if (isinstance(resource_type, str)
+                    and resource_type.lower() == "microsoft.resources/deployments"
+                    and isinstance(properties, dict)
+                    and isinstance(properties.get("template"), dict)):
+                nested = properties["template"]
+                nested_parameters = {
+                    key.lower(): resolve(item.get("defaultValue"), parameters)
+                    for key, item in nested.get("parameters", {}).items()
+                    if isinstance(item, dict)
+                }
+                nested_parameters.update({
+                    key.lower(): resolve(item["value"], parameters)
+                    for key, item in properties.get("parameters", {}).items()
+                    if isinstance(item, dict) and "value" in item
+                })
+                visit(nested, nested_parameters)
+                return
+            for child in value.values():
+                visit(child, parameters)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child, parameters)
+
+    visit(template, {})
+
+if not types:
+    raise SystemExit(1)
+for resource_type in sorted(types, key=str.lower):
+    print(f"{resource_type.split('/', 1)[0]}|{resource_type.split('/', 1)[1]}")
+PY
+}
+
 capabilities() {
   local build node host local_location model version sku capacity skus usage data size count row family cores restricted zones
   local models model_usage local_provider total=0 families='{}' current need limit free complete=1 advice=""
+  local provider resource_type regional resources
   printf '\n| Capability | Needed | Available | Result |\n| --- | --- | --- | --- |\n'
   if ! build=$(parameter infra/platform/test.bicepparam buildMachineSize) ||
      ! node=$(parameter infra/sites/cloud/test.bicepparam nodeSize) ||
@@ -353,6 +601,33 @@ capabilities() {
       any(.locations[]?; (ascii_downcase | gsub("[^a-z0-9]"; "")) == ($location | ascii_downcase | gsub("[^a-z0-9]"; ""))))
   ' <<<"$local_provider" >/dev/null 2>&1; then capability "Azure Local clusters in $local_location" offered offered OK
   else capability "Azure Local clusters in $local_location" offered unknown unavailable; fi
+  if [ "$MODE" = check ]; then
+    if ! resources="$(regional_template_resource_types)"; then
+      capability "Compiled regional resource types" available unavailable unavailable
+      return
+    fi
+    declare -A regional_metadata=()
+    while IFS='|' read -r provider resource_type; do
+      if [ -z "${regional_metadata[$provider]+set}" ]; then
+        regional_metadata[$provider]="$(az provider show --namespace "$provider" \
+          --expand resourceTypes/locations --subscription "$SUBSCRIPTION" -o json 2>/dev/null)" ||
+          regional_metadata[$provider]='{}'
+      fi
+      regional=${regional_metadata[$provider]}
+      if jq -e --arg type "$resource_type" --arg location "$LOCATION" '
+        any(.resourceTypes[]?;
+          ((.resourceType // "") | ascii_downcase) == ($type | ascii_downcase) and
+          (.locations | type) == "array" and
+          ((.locations | length) == 0 or any(.locations[];
+            (ascii_downcase | gsub("[^a-z0-9]"; "")) ==
+            ($location | ascii_downcase | gsub("[^a-z0-9]"; "")))))
+      ' <<<"$regional" >/dev/null 2>&1; then
+        capability "$provider/$resource_type in $LOCATION" offered offered OK
+      else
+        capability "$provider/$resource_type in $LOCATION" offered unavailable unavailable
+      fi
+    done <<<"$resources"
+  fi
   [ -z "$advice" ] || printf '%s' "$advice"
 }
 
@@ -396,7 +671,7 @@ wait_for_providers() {
 }
 
 inspect() {
-  local provider state group identity principal client tags expected actual roles cred name subject var value variables
+  local provider state group identity principal client tags expected actual roles cred name subject var value variables credentials identities data app_id principal_name status
   GAPS=0
   if [ "$NO_FEDERATION" -eq 1 ]; then
     preflight || exit 2
@@ -407,13 +682,19 @@ inspect() {
     if [ "${state,,}" = registered ]; then report "Provider $provider" OK; else report "Provider $provider" "${state:-unavailable}"; fi
   done
   group=$(az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || group='{}'
+  identity_from_group "$group" || return 1
   if jq -e --arg loc "$LOCATION" '(.id // "") != "" and ((.location // "" | ascii_downcase | gsub("[^a-z0-9]"; "")) == ($loc | ascii_downcase | gsub("[^a-z0-9]"; "")))' <<<"$group" >/dev/null 2>&1; then report "Resource group $RESOURCE_GROUP" OK
   else report "Resource group $RESOURCE_GROUP" missing-or-wrong-location; fi
   tags=$(jq -c '.tags // {}' <<<"$group")
-  for data in "cpAzureLocalProviderObjectId:$AZURE_LOCAL_APP_ID" "cpKubernetesRuntimeObjectId:$KUBERNETES_RUNTIME_APP_ID"; do
-    name=${data%%:*}; expected=$(az ad sp list --filter "appId eq '${data#*:}'" --query '[0].id' -o tsv 2>/dev/null) || expected=""
+  for data in "cpAzureLocalProviderObjectId:$AZURE_LOCAL_APP_ID:Azure Local" \
+    "cpKubernetesRuntimeObjectId:$KUBERNETES_RUNTIME_APP_ID:Kubernetes Runtime"; do
+    IFS=: read -r name app_id principal_name <<<"$data"
+    if expected=$(object_id "$app_id"); then status=0; else status=$?; fi
     actual=$(jq -r --arg name "$name" '.[$name] // ""' <<<"$tags")
-    if [[ ! "$actual" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    if [ -z "$actual" ]; then
+      printf '| Tag %s | missing (Tier B unavailable) |\n' "$name"
+      tier_b_missing_tag_notice "$name" "$principal_name" "$status"
+    elif [[ ! "$actual" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
       report "Tag $name" missing-or-incorrect
     elif [[ ! "$expected" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
       report "Tag $name" "present, not verified"
@@ -422,6 +703,21 @@ inspect() {
   done
   if [ "$NO_FEDERATION" -eq 1 ]; then
     printf '| Federated deployment identity | not required |\n'
+    if jq -e '(.id // "") != ""' <<<"$group" >/dev/null 2>&1; then
+      identities=$(az identity list --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || identities=''
+      if ! jq -e 'type == "array"' <<<"$identities" >/dev/null 2>&1; then
+        report "Existing federation trust" unavailable
+      elif jq -e --arg name "$IDENTITY" 'any(.[]; .name == $name)' <<<"$identities" >/dev/null; then
+        credentials=$(az identity federated-credential list --identity-name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || credentials=''
+        if jq -e 'type == "array" and length == 0' <<<"$credentials" >/dev/null 2>&1; then
+          report "Existing federation trust" OK
+        else
+          report "Existing federation trust" present-or-unavailable
+        fi
+      else
+        report "Existing federation trust" OK
+      fi
+    fi
     capabilities
     if [ "$GAPS" -ne 0 ]; then exit 1; fi
     return
@@ -431,6 +727,9 @@ inspect() {
   client=$(jq -r '.clientId // ""' <<<"$identity")
   if [ -n "$principal" ] && [ -n "$client" ]; then report "Identity $IDENTITY" OK; else report "Identity $IDENTITY" missing; fi
   if get_repo_subjects; then
+    credentials=$(az identity federated-credential list --identity-name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || credentials=''
+    if credentials_trusted "$credentials"; then report "All federated credentials" OK
+    else report "All federated credentials" foreign-or-unavailable; fi
     for data in "github-main:$SUBJECT_MAIN" "github-main-ids:$SUBJECT_IDS"; do
       name=${data%%:*}; subject=${data#*:}
       cred=$(az identity federated-credential show --name "$name" --identity-name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || cred='{}'
@@ -451,6 +750,21 @@ inspect() {
       if role_correct "$roles" "$name" "$scope" "$condition"; then report "Role $name at $scope" OK; else report "Role $name at $scope" missing-or-incorrect; fi
     done
   else report "Role definitions" unavailable; fi
+  if [ "$SUBSCRIPTION_PURGE_ROLE" -eq 1 ]; then
+    local purge_definition
+    purge_definition=$(az role definition list --name "$PURGE_ROLE_NAME" --scope "$SUB_ID" \
+      --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || purge_definition='[]'
+    if purge_role_definition_correct "$purge_definition"; then
+      report "Custom role $PURGE_ROLE_NAME" OK
+    else
+      report "Custom role $PURGE_ROLE_NAME" missing-or-incorrect
+    fi
+    if role_correct "$roles" "$PURGE_ROLE_NAME" "$SUB_ID"; then
+      report "Role $PURGE_ROLE_NAME at $SUB_ID" OK
+    else
+      report "Role $PURGE_ROLE_NAME at $SUB_ID" missing-or-incorrect
+    fi
+  fi
   if github_available; then
     variables=$(gh variable list --repo "$REPO" --json name,value 2>/dev/null) || variables='[]'
     for data in "AZURE_CLIENT_ID|$client" "AZURE_TENANT_ID|$TENANT" "AZURE_SUBSCRIPTION_ID|$SUBSCRIPTION" "AZURE_RESOURCE_GROUP|$RESOURCE_GROUP" "AZURE_LOCATION|$LOCATION"; do
@@ -473,6 +787,13 @@ setup() {
   preflight
   if [ "$NO_FEDERATION" -eq 0 ]; then
     get_repo_subjects
+    printf 'GitHub federation will trust these subjects:\n%s\n%s\n' "$SUBJECT_MAIN" "$SUBJECT_IDS"
+    if [ "$CONFIRM_SUBJECTS" -eq 0 ]; then
+      if [ ! -t 0 ]; then echo "Confirm the trusted subjects with --confirm-subjects." >&2; return 1; fi
+      printf 'Type yes to confirm these trusted subjects: '
+      read -r answer || return 1
+      [ "$answer" = yes ] || { echo "Trusted subjects not confirmed." >&2; return 1; }
+    fi
     role_condition
   fi
   echo "Registering resource providers"
@@ -492,17 +813,45 @@ setup() {
       group=$(az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json) ;;
     *) echo "Could not determine whether the resource group exists." >&2; return 1 ;;
   esac
-  local_id=$(object_id "$AZURE_LOCAL_APP_ID")
-  runtime_id=$(object_id "$KUBERNETES_RUNTIME_APP_ID")
-  if ! jq -e --arg local "$local_id" --arg runtime "$runtime_id" '
+  identity_from_group "$group" || return 1
+  local_id=""
+  runtime_id=""
+  local local_status runtime_status
+  if local_id="$(object_id "$AZURE_LOCAL_APP_ID")"; then local_status=0; else local_status=$?; fi
+  if runtime_id="$(object_id "$KUBERNETES_RUNTIME_APP_ID")"; then runtime_status=0; else runtime_status=$?; fi
+  args=(--set "tags.project=agents-on-the-critical-path" "tags.purpose=test")
+  if [ "$NO_FEDERATION" -eq 0 ] || [ "$IDENTITY_EXPLICIT" -eq 1 ]; then
+    args+=("tags.cpPipelineIdentityName=$IDENTITY")
+  fi
+  [ -z "$local_id" ] || args+=("tags.cpAzureLocalProviderObjectId=$local_id")
+  [ -z "$runtime_id" ] || args+=("tags.cpKubernetesRuntimeObjectId=$runtime_id")
+  if ! jq -e --arg local "$local_id" --arg runtime "$runtime_id" \
+    --arg identity "$IDENTITY" --argjson identityRequired "$((1 - NO_FEDERATION + IDENTITY_EXPLICIT > 0))" '
     .tags.project == "agents-on-the-critical-path" and .tags.purpose == "test" and
-    ((.tags.cpAzureLocalProviderObjectId // "" | ascii_downcase) == ($local | ascii_downcase)) and
-    ((.tags.cpKubernetesRuntimeObjectId // "" | ascii_downcase) == ($runtime | ascii_downcase))
+    ($identityRequired == 0 or (.tags.cpPipelineIdentityName // "") == $identity) and
+    ($local == "" or
+      ((.tags.cpAzureLocalProviderObjectId // "" | ascii_downcase) == ($local | ascii_downcase))) and
+    ($runtime == "" or
+      ((.tags.cpKubernetesRuntimeObjectId // "" | ascii_downcase) == ($runtime | ascii_downcase)))
   ' <<<"$group" >/dev/null; then
     az group update --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" \
-      --set "tags.project=agents-on-the-critical-path" "tags.purpose=test" \
-      "tags.cpAzureLocalProviderObjectId=$local_id" "tags.cpKubernetesRuntimeObjectId=$runtime_id" --output none
+      "${args[@]}" --output none
   fi
+  for data in "cpAzureLocalProviderObjectId:$local_id:$local_status:Azure Local" \
+    "cpKubernetesRuntimeObjectId:$runtime_id:$runtime_status:Kubernetes Runtime"; do
+    IFS=: read -r name value status principal_name <<<"$data"
+    if [ -n "$value" ]; then
+      printf '| Tier B tag %s | present |\n' "$name"
+    elif jq -e --arg name "$name" '
+      (.tags[$name] // "") | type == "string" and
+      test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    ' <<<"$group" >/dev/null; then
+      printf '| Tier B tag %s | present, not verified |\n' "$name"
+    else
+      printf '| Tier B tag %s | missing (Tier B unavailable) |\n' "$name"
+      tier_b_missing_tag_notice "$name" "$principal_name" "$status"
+    fi
+  done
   if [ "$NO_FEDERATION" -eq 1 ]; then
     echo "Federation and deployment identity setup skipped."
     GAPS=0
@@ -519,7 +868,7 @@ setup() {
   client=$(az identity show --name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" --query clientId -o tsv)
   [ -n "$principal" ] && [ -n "$client" ] || return 1
   credentials=$(az identity federated-credential list --identity-name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json)
-  jq -e 'type == "array"' <<<"$credentials" >/dev/null
+  credentials_trusted "$credentials" || { echo "Unexpected or incorrect federated credentials exist; correct them before retrying." >&2; return 1; }
   for data in "github-main:$SUBJECT_MAIN" "github-main-ids:$SUBJECT_IDS"; do
     name=${data%%:*}; subject=${data#*:}
     if jq -e --arg name "$name" 'any(.[]; .name == $name)' <<<"$credentials" >/dev/null; then
@@ -544,6 +893,9 @@ setup() {
       sleep "${BOOTSTRAP_RETRY_SECONDS:-20}"
     done
   done
+  if [ "$SUBSCRIPTION_PURGE_ROLE" -eq 1 ]; then
+    ensure_subscription_purge_role "$principal" || return 1
+  fi
   if github_available; then
     variables=$(gh variable list --repo "$REPO" --json name,value)
     jq -e 'type == "array"' <<<"$variables" >/dev/null
@@ -579,11 +931,12 @@ setup() {
 soft_deleted() {
   local kind data name location group
   echo "Soft-deleted resources in $LOCATION (review before running any purge command):"
-  for kind in keyvault ai apim; do
+  for kind in keyvault ai apim loganalytics; do
     case "$kind" in
       keyvault) data=$(az keyvault list-deleted --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || { echo "Could not list deleted Key Vaults."; continue; } ;;
       ai) data=$(az cognitiveservices account list-deleted --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || { echo "Could not list deleted AI accounts."; continue; } ;;
       apim) data=$(az apim deletedservice list --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || { echo "Could not list deleted API Management services."; continue; } ;;
+      loganalytics) data=$(az monitor log-analytics workspace list-deleted-workspaces --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || { echo "Could not list deleted Log Analytics workspaces."; continue; } ;;
     esac
     while IFS=$'\t' read -r name location group; do
       [ -n "$name" ] || continue
@@ -592,6 +945,7 @@ soft_deleted() {
         keyvault) printf '  az keyvault purge --subscription %q --name %q --location %q\n' "$SUBSCRIPTION" "$name" "$location" ;;
         ai) if [ -n "$group" ]; then printf '  az cognitiveservices account purge --subscription %q --name %q --resource-group %q --location %q\n' "$SUBSCRIPTION" "$name" "$group" "$location"; else echo "  Resource group unavailable; inspect before purging."; fi ;;
         apim) printf '  az apim deletedservice purge --subscription %q --service-name %q --location %q\n' "$SUBSCRIPTION" "$name" "$location" ;;
+        loganalytics) echo "  Workspace recovery or purge is not available in this command." ;;
       esac
     done < <(jq -r --arg loc "$LOCATION" '
       def from_id($key):
@@ -605,17 +959,33 @@ soft_deleted() {
 }
 
 remove() {
-  local group_exists resources identities identity principal roles id
+  local group_exists group resources identities identity principal roles id stacks stack_names
+  local vault_names vault backup_items backup_count backup_type backup_soft_deleted
   group_exists=$(az group exists --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o tsv) || return 1
   resources='[]'
   identity='{}'
+  stacks='[]'
+  stack_names=''
+  vault_names=''
   case "$group_exists" in
     true)
-      az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json >/dev/null || return 1
+      group=$(az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json) || return 1
+      identity_from_group "$group" || return 1
       resources=$(az resource list --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json) || return 1
       jq -e 'type == "array" and all(.[]; (.type | type) == "string" and (.type | length) > 0 and (.name | type) == "string" and (.name | length) > 0)' <<<"$resources" >/dev/null || {
         echo "Resource inventory is malformed; refusing removal." >&2; return 1
       }
+      stacks=$(az stack group list --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" \
+        --only-show-errors -o json) || {
+        echo "Could not inspect deployment stacks; refusing removal." >&2; return 1
+      }
+      jq -e 'type == "array" and all(.[]; (.name | type) == "string" and (.name | length) > 0)' \
+        <<<"$stacks" >/dev/null || {
+        echo "Deployment stack inventory is malformed; refusing removal." >&2; return 1
+      }
+      stack_names=$(jq -r '.[].name' <<<"$stacks") || return 1
+      vault_names=$(jq -r '.[] | select((.type | ascii_downcase) ==
+        "microsoft.recoveryservices/vaults") | .name' <<<"$resources") || return 1
       identities=$(az identity list --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json) || return 1
       jq -e 'type == "array" and all(.[]; (.name | type) == "string" and (.name | length) > 0)' <<<"$identities" >/dev/null || {
         echo "Identity inventory is malformed; refusing removal." >&2; return 1
@@ -630,6 +1000,48 @@ remove() {
   principal=$(jq -r '.principalId // ""' <<<"$identity")
   echo "Removal preview: resource group $RESOURCE_GROUP and its resources, plus the identity's role assignments in the subscription."
   jq -r '.[] | "  \(.type) \(.name)"' <<<"$resources"
+  if [ -n "$stack_names" ]; then
+    printf 'Deployment stacks block resource group removal:\n'
+    printf '  %s\n' "$stack_names"
+    echo "Run ./deploy.sh down --all, then retry bootstrap --remove; --force does not bypass this check." >&2
+    return 1
+  else
+    echo "Deployment stacks: none"
+  fi
+  while IFS= read -r vault; do
+    [ -n "$vault" ] || continue
+    for backup_type in AzureIaasVM MAB AzureStorage AzureWorkload; do
+      backup_items=$(az backup item list --resource-group "$RESOURCE_GROUP" --vault-name "$vault" \
+        --backup-management-type "$backup_type" --subscription "$SUBSCRIPTION" \
+        --only-show-errors -o json) || {
+        printf 'Could not inspect %s backup items in Recovery Services vault %s; refusing removal.\n' \
+          "$backup_type" "$vault" >&2
+        return 1
+      }
+      jq -e 'type == "array"' <<<"$backup_items" >/dev/null || {
+        printf '%s backup item inventory for Recovery Services vault %s is malformed; refusing removal.\n' \
+          "$backup_type" "$vault" >&2
+        return 1
+      }
+      backup_count=$(jq -er 'length' <<<"$backup_items") || return 1
+      if [ "$backup_count" -gt 0 ]; then
+        backup_soft_deleted="$(jq -er 'any(.[]; (
+          (.properties.resourceState // .resourceState // "") | ascii_downcase) == "softdeleted"
+          or ((.properties.deleteState // .deleteState // "") | ascii_downcase) == "tobedeleted"
+          or (.properties.isScheduledForDeferredDelete // .isScheduledForDeferredDelete // false))
+          ' <<<"$backup_items")" || return 1
+        if [ "$backup_soft_deleted" = true ]; then
+          printf 'Recovery Services vault %s has %s %s backup item(s), including soft-deleted items.\n' \
+            "$vault" "$backup_count" "$backup_type" >&2
+        else
+          printf 'Recovery Services vault %s has %s %s backup item(s).\n' \
+            "$vault" "$backup_count" "$backup_type" >&2
+        fi
+        echo "Stop protection with delete backup data for the listed items, remove the vault, then retry bootstrap --remove." >&2
+        return 1
+      fi
+    done
+  done <<<"$vault_names"
   if [ -n "$principal" ]; then
     roles=$(az role assignment list --assignee-object-id "$principal" --all --subscription "$SUBSCRIPTION" -o json) || return 1
     jq -e 'type == "array" and all(.[]; (.id | type) == "string" and (.id | length) > 0 and

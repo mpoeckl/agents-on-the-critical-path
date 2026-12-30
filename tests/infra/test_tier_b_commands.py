@@ -653,7 +653,7 @@ def test_flux_formatter_masks_match_site_node_flux() -> None:
     [
         ("tier-b-up R1a2b3c", {}, "Invalid run ID"),
         ("tier-b-up r1a2b3c badregion", {}, "not supported by LocalBox"),
-        ("tier-b-up r1a2b3c", {"tags": {}}, "bootstrap-test-subscription.sh"),
+        ("tier-b-up r1a2b3c", {"tags": {}}, "./deploy.sh prepare"),
         (
             "tier-b-up r1a2b3c",
             {"platform_state": "Failed"},
@@ -708,7 +708,15 @@ def test_tier_b_up_refuses_preconditions_before_any_change(
     result = _run(command, env)
     assert result.returncode != 0
     assert message in result.stdout
-    assert not _has_mutation(_calls(env))
+    calls = _calls(env)
+    assert not _has_mutation(calls)
+    if options.get("tags") == {}:
+        assert not any(
+            call[:3] == ["stack", "group", "create"]
+            or call[:2] == ["group", "update"]
+            or call[:1] == ["deployment"]
+            for call in calls
+        )
 
 
 def test_tier_b_up_stops_on_restricted_vm_skus_before_any_write(tmp_path: Path) -> None:

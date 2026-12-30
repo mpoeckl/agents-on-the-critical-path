@@ -633,6 +633,9 @@ main() {
     return 1
   BUILD_MACHINE_NAME="$(cp_stack_output cp-platform "$RG_PLATFORM" buildMachineName |
     jq -er 'strings')" || return 1
+  cp_build_machine_lease "$RG_PLATFORM" "$BUILD_MACHINE_NAME" || return $?
+  cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$BUILD_MACHINE_NAME" tier-b-e2e ||
+    return $?
   BUILD_IDENTITY="$(cp_stack_output cp-platform "$RG_PLATFORM" buildIdentityPrincipalId |
     jq -er 'strings')" || return 1
   [[ "$BUILD_IDENTITY" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1

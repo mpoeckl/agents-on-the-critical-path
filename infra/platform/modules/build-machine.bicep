@@ -56,6 +56,7 @@ module vm 'br/public:avm/res/compute/virtual-machine:0.23.0' = {
     osDisk: {
       caching: 'ReadWrite'
       diskSizeGB: 128
+      deleteOption: 'Delete'
       managedDisk: {
         storageAccountType: 'Premium_LRS'
       }

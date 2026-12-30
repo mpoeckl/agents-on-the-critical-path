@@ -514,6 +514,8 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                 print(json.dumps([{"name": "vm-cp-site-r1a2b3c-0"}]))
             elif args[:2] == ["vm", "get-instance-view"]:
                 print(os.environ.get("AZ_NODE_POWER_STATE", "PowerState/running"))
+            elif args[:2] == ["resource", "list"]:
+                print("[]")
             elif args[:3] == ["vm", "run-command", "show"]:
                 state_path = Path(os.environ["AZ_RUN_COMMAND_STATE"])
                 if not state_path.exists():

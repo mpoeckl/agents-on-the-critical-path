@@ -635,13 +635,14 @@ def test_release_read_bounded_reads_retry(azure: tuple[dict[str, str], Path]) ->
         [
             {"status": 1, "err": "ERROR: 429 secret"},
             {"out": outputs},
+            {"out": "[]"},
             {"status": 1, "err": "ERROR: 429 secret"},
             {"out": "PowerState/unknown"},
         ],
         "AZURE_RESOURCE_GROUP=rg AZURE_LOCATION=region cp_release_read abcdef0-1 site",
     )
     assert result.returncode == 1
-    assert count == 4
+    assert count == 5
     assert result.stderr == (
         "ERROR: (429) attempt 1\nERROR: (429) attempt 1\nBuild machine state is unavailable.\n"
     )
@@ -665,8 +666,10 @@ def test_release_read_does_not_replay_unsafe_bounded_calls(
         azure,
         [
             {"out": outputs},
+            {"out": "[]"},
             {"out": "PowerState/deallocated"},
             {},
+            {"out": "[]"},
             {"status": 1, "err": "ERROR: (ResourceNotFound) run command absent"},
             {"status": 1, "err": error},
             {"status": 1, "err": error},
@@ -675,7 +678,7 @@ def test_release_read_does_not_replay_unsafe_bounded_calls(
         "cp_release_read abcdef0-1 site",
     )
     assert result.returncode == 1
-    assert count == 6
+    assert count == 8
     assert value not in result.stdout + result.stderr
     assert identifier not in result.stdout + result.stderr
     calls = [

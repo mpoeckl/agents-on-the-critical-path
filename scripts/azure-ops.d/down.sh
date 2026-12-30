@@ -23,7 +23,7 @@ main() {
   done
   [ "$purge" = false ] || [ "$all" = true ] || cp_fail "--purge requires --all."
   cp_init
-  local stacks run site_runs tier_b_runs resources count
+  local stacks run site_runs tier_b_runs
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" ||
     cp_fail "Could not list deployment stacks before removal."
   jq -e 'type == "array"' <<<"$stacks" >/dev/null ||
@@ -57,17 +57,7 @@ main() {
   else
     run_step soft-deleted
   fi
-
-  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" ||
-    cp_fail "Could not verify that the resource group is empty."
-  count="$(jq -er 'select(type == "array") | length' <<<"$resources")" ||
-    cp_fail "Resource inventory is malformed."
-  if [ "$count" -ne 0 ]; then
-    jq -r '.[] | "Remaining resource: \(.type // "unknown") \(.name // "unknown")"' \
-      <<<"$resources"
-    cp_fail "The resource group is not empty."
-  fi
-  printf 'Resource group %s is empty.\n' "$RG_SITE"
+  run_step verify-empty
 }
 
 main "$@"

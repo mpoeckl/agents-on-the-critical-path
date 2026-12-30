@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Usage: ./deploy.sh platform-up
-# Creates or updates the platform layer stack cp-platform
+# Usage: ./deploy.sh platform-up [fidelity] [--force]
+# Creates or updates cp-platform; fidelity deployments can take 30 to 45 minutes.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/_platform.sh"
@@ -12,9 +12,9 @@ export PATH
 BUILD_DISK_TYPE=Premium_LRS
 
 build_parameters() {
-  local generation="$1" destination="$2" bicep_bin="${CP_BICEP_BIN:-bicep}"
+  local generation="$1" destination="$2" profile="$3" bicep_bin="${CP_BICEP_BIN:-bicep}"
   if ! AZURE_LOCATION="$CP_LOCATION" CP_GENERATION="$generation" \
-    "$bicep_bin" build-params "$root/infra/platform/test.bicepparam" --stdout 2>/dev/null |
+    "$bicep_bin" build-params "$root/infra/platform/$profile.bicepparam" --stdout 2>/dev/null |
     jq -er '.parametersJson | select(type == "string" and length > 0)' \
       >"$destination" 2>/dev/null; then
     cp_fail "Could not compile platform parameters."
@@ -87,10 +87,23 @@ deployer_is_owner() {
 }
 
 update_stack() {
-  local parameters_file="$1" generation="$2" remaining status
+  local parameters_file="$1" generation="$2" profile="$3" remaining status
+  local stack_no_wait="${CP_STACK_NO_WAIT:-false}"
+  [ "$profile" != fidelity ] || stack_no_wait=true
+  if [ "$profile" = fidelity ]; then
+    CP_NEW_GENERATION="${generation#g}" CP_STACK_NO_WAIT=true \
+      CP_STACK_RESUME_ACTIVE=true CP_PLATFORM_PROFILE="$profile" \
+      cp_stack_up cp-platform "$RG_PLATFORM" "$root/infra/platform/main.bicep" \
+      "$parameters_file" "$PLATFORM_DENY_SETTINGS_MODE" \
+      "${PLATFORM_DENY_SETTINGS_EXCLUDED_ACTIONS[@]}" -- \
+      --action-on-unmanage "$PLATFORM_ACTION_ON_UNMANAGE"
+    return $?
+  fi
   remaining="$(cp_remaining)"
-  (( remaining > 0 )) || cp_fail "The platform stack update exceeded its deadline."
-  if CP_NEW_GENERATION="${generation#g}" timeout "$remaining" bash -c '
+  (( remaining > 0 )) || return 75
+  if CP_NEW_GENERATION="${generation#g}" CP_STACK_NO_WAIT="$stack_no_wait" \
+    CP_PLATFORM_PROFILE="$profile" \
+    timeout "$remaining" bash -c '
     source "$1"
     shift
     cp_stack_up "$@"
@@ -101,8 +114,26 @@ update_stack() {
     return 0
   else
     status=$?
-    [ "$status" -ne 124 ] || cp_fail "The platform stack update exceeded its deadline."
+    [ "$status" -ne 124 ] || return 75
     return "$status"
+  fi
+}
+
+deployed_platform_profile() {
+  local result
+  if result="$(az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
+    --query tags.platformProfile -o tsv --only-show-errors 2>&1)"; then
+    case "$result" in
+      fidelity|test) printf '%s\n' "$result" ;;
+      None|"") printf '%s\n' test ;;
+      *) echo "The deployed platform profile is invalid." >&2; return 1 ;;
+    esac
+  elif cp_is_not_found "$result"; then
+    printf '%s\n' test
+  else
+    printf 'Could not read the deployed platform profile (code %s).\n' \
+      "$(cp_az_error_code "$result")" >&2
+    return 1
   fi
 }
 
@@ -217,6 +248,36 @@ restore_build_disk() {
   build_disk_status_row="$(printf 'build machine disk\trestored from %s' "$sku")"
 }
 
+preflight_build_disk_name() {
+  local parameters_file="$1" name_prefix disk_name resources owner
+  name_prefix="$(jq -er '.parameters.namePrefix.value | strings |
+    select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,30}$"))' "$parameters_file" 2>/dev/null)" || {
+    build_disk_status_row="$(printf 'build machine disk\t%s' 'not checked')"
+    return 0
+  }
+  disk_name="vm-${name_prefix}-build-disk-os-01"
+  resources="$(az resource list --resource-group "$RG_PLATFORM" -o json --only-show-errors)" ||
+    cp_fail "Could not check for an orphaned build machine disk."
+  jq -e 'type == "array" and all(.[]; (.id | type) == "string" and
+    (.name | type) == "string" and (.type | type) == "string")' <<<"$resources" >/dev/null ||
+    cp_fail "The platform resource inventory is malformed."
+  owner="$(jq -r --arg name "$disk_name" '
+    [.[] | select((.type | ascii_downcase) == "microsoft.compute/disks" and
+      (.name | ascii_downcase) == ($name | ascii_downcase))
+      | (.managedBy // "")] | first // ""' <<<"$resources")" ||
+    cp_fail "Could not inspect the build machine disk owner."
+  if [ -z "$owner" ]; then
+    if jq -e --arg name "$disk_name" '
+      any(.[]; (.type | ascii_downcase) == "microsoft.compute/disks" and
+        (.name | ascii_downcase) == ($name | ascii_downcase))
+    ' <<<"$resources" >/dev/null; then
+      printf 'Unowned build machine disk %s blocks platform deployment.\n' "$disk_name" >&2
+      echo "Confirm the disk is unused, remove it, then retry ./deploy.sh platform-up." >&2
+      return 1
+    fi
+  fi
+}
+
 deallocate_build_machine() {
   local outputs="$1" machine_name power_state remaining
   machine_name="$(jq -er '.buildMachineName.value | strings | select(length > 0)' <<<"$outputs")" ||
@@ -241,14 +302,78 @@ deallocate_build_machine() {
 }
 
 main() {
-  [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh platform-up"
+  [ "$#" -le 2 ] || cp_fail "Usage: ./deploy.sh platform-up [fidelity] [--force]"
+  local profile=test force=false argument
+  for argument in "$@"; do
+    case "$argument" in
+      fidelity)
+        [ "$profile" = test ] || cp_fail "Usage: ./deploy.sh platform-up [fidelity] [--force]"
+        profile=fidelity
+        ;;
+      --force)
+        [ "$force" = false ] || cp_fail "Usage: ./deploy.sh platform-up [fidelity] [--force]"
+        force=true
+        ;;
+      *) cp_fail "Usage: ./deploy.sh platform-up [fidelity] [--force]" ;;
+    esac
+  done
   cp_init
-  cp_deadline 75
-  local started="$SECONDS" group_id principal_id principal_type principal_info
-  local generation outputs output_names rows
+  if [ "$profile" = fidelity ]; then cp_max_init; else cp_deadline 75; fi
+  cp_deployment_tool_preflight || cp_fail "Deployment tool preflight failed."
+  cp_deployment_provider_preflight "$root/infra/platform/main.bicep" ||
+    cp_fail "Resource provider preflight failed."
+  local started="$SECONDS" group_id principal_id principal_type principal_info stacks dependent
+  local current_profile
+  local generation outputs output_names rows stack_status=0 parameters_file name_prefix machine_name
+  stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" ||
+    cp_fail "Could not check site deployment stacks."
+  dependent="$(jq -er '[.[] | select(.name |
+    startswith("cp-site-") or startswith("cp-tierb-")) | .name] | join("\n")' \
+    <<<"$stacks")" || cp_fail "Could not read site deployment stacks."
+  current_profile="$(deployed_platform_profile)" ||
+    cp_fail "Could not determine the deployed platform profile."
+  if [ "$current_profile" != "$profile" ] && [ -n "$dependent" ] &&
+    [ "$force" != true ]; then
+    printf 'Cannot change the platform profile from %s while dependent site stacks exist:\n%s\n' \
+      "$current_profile" "$dependent"
+    printf 'Remove the sites and rerun ./deploy.sh platform-up %s, or use --force to override.\n' \
+      "$current_profile"
+    return 1
+  fi
+  if [ -n "$dependent" ]; then
+    if [ "$force" != true ]; then
+      printf 'Cannot update the platform while site stacks use its registry token:\n%s\n' "$dependent"
+      echo "Remove the sites first, or use ./deploy.sh platform-up --force to accept an interruption to image pulls."
+      return 1
+    fi
+    echo "Warning: updating the platform can interrupt image pulls for existing sites."
+  fi
   group_id="$(az group show --name "$RG_PLATFORM" --query id -o tsv --only-show-errors)"
   [ -n "$group_id" ] && [ "$group_id" != "None" ] ||
     cp_fail "The platform resource group could not be read."
+  generation="$(cp_generation cp-platform "$RG_PLATFORM")"
+  [[ "$generation" =~ ^g[0-9a-f]{6}$ ]] || cp_fail "The platform generation is invalid."
+  trap cleanup_platform_files EXIT
+  new_temporary_file
+  parameters_file="$new_temporary_file_path"
+  build_parameters "$generation" "$parameters_file" "$profile"
+  name_prefix="$(jq -er '.parameters.namePrefix.value | strings' "$parameters_file")" ||
+    name_prefix=""
+  if [ -n "$name_prefix" ]; then
+    [[ "$name_prefix" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,30}$ ]] ||
+      cp_fail "The platform name prefix is invalid."
+    machine_name="vm-${name_prefix}-build"
+  else
+    machine_name="$(cp_stack_output cp-platform "$RG_PLATFORM" buildMachineName |
+      jq -er 'strings | select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,63}$"))')" ||
+      cp_fail "The platform build machine name is missing from compiled parameters and stack outputs; set namePrefix in the platform parameter file."
+  fi
+  cp_build_machine_lease "$RG_PLATFORM" "$machine_name" || return $?
+  cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$machine_name" platform-up || return $?
+  cp_deployment_soft_delete_preflight "$RG_PLATFORM" "$root/infra/platform/main.bicep" \
+    "$parameters_file" "$CP_LOCATION" || cp_fail "Platform soft-delete preflight failed."
+  preflight_build_disk_name "$parameters_file" ||
+    cp_fail "Platform build disk preflight failed."
   principal_info="$(deployer_principal_id)" || return $?
   IFS=$'\t' read -r principal_id principal_type <<<"$principal_info"
   if deployer_is_owner "$principal_id" "$group_id"; then
@@ -258,17 +383,17 @@ main() {
     ensure_role "$principal_id" "$principal_type" "$group_id" "Resource Policy Contributor"
     ensure_role "$principal_id" "$principal_type" "$group_id" "Monitoring Data Reader"
   fi
+  cp_wait_progress "Deployment stack permission" "${CP_STALL_SECONDS:-1200}" \
+    cp_stack_permission_visible "$group_id" || return $?
 
-  generation="$(cp_generation cp-platform "$RG_PLATFORM")"
-  [[ "$generation" =~ ^g[0-9a-f]{6}$ ]] || cp_fail "The platform generation is invalid."
-  trap cleanup_platform_files EXIT
-  new_temporary_file
-  parameters_file="$new_temporary_file_path"
-  build_parameters "$generation" "$parameters_file"
   restore_build_disk "$parameters_file"
-  if ! update_stack "$parameters_file" "$generation" >/dev/null; then
-    cp_report_stack_failure cp-platform "$RG_PLATFORM"
-    cp_fail "The platform stack update failed."
+  update_stack "$parameters_file" "$generation" "$profile" >/dev/null || stack_status=$?
+  if [ "$stack_status" -ne 0 ]; then
+    [ "$stack_status" -eq 75 ] || cp_report_stack_failure cp-platform "$RG_PLATFORM"
+    case "$stack_status" in
+      4|75) return "$stack_status" ;;
+      *) cp_fail "The platform stack update failed." ;;
+    esac
   fi
 
   outputs="$(az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \

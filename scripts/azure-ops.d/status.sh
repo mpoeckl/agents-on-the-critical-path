@@ -10,6 +10,9 @@ age_filter="$CP_JQ_TIME"' def age: (.systemData.createdAt // .properties.created
 main() {
   cp_init
   local group stacks rows clusters machines apim gateways_json resources managed_file site_stacks='[]'
+  local platform_prefix cloud_prefix identity_name
+  platform_prefix="$(cp_name_prefix platform)" || cp_fail "Could not read the platform name prefix."
+  cloud_prefix="$(cp_name_prefix cloud-zone)" || cp_fail "Could not read the cloud-zone name prefix."
   local pipeline_found=false
   local -a groups=("$RG_PLATFORM" "$RG_CLOUD" "$RG_SITE")
   declare -A seen=()
@@ -104,6 +107,10 @@ main() {
     # The three layers may share one resource group; list each group once.
     [ -z "${unmanaged_seen[$group]:-}" ] || continue
     unmanaged_seen["$group"]=1
+    identity_name="$(az group show --name "$group" --query tags.cpPipelineIdentityName \
+      -o tsv --only-show-errors)" || cp_fail "Could not read the pipeline identity tag."
+    [ "$identity_name" != None ] || identity_name=""
+    identity_name="${identity_name:-id-critical-path-github}"
     stacks="$(az stack group list --resource-group "$group" -o json --only-show-errors)"
     resources="$(az resource list --resource-group "$group" -o json --only-show-errors)"
     # The stack list exceeds the size limit of a single command-line argument, so the
@@ -111,14 +118,21 @@ main() {
     managed_file="$(mktemp)"
     jq -c '[.[] | .resources[]?.id | ascii_downcase]' <<<"$stacks" >"$managed_file"
     # The network interface of a private endpoint that a stack manages goes with its endpoint.
-    rows="$(jq -r --slurpfile managed_list "$managed_file" '
+    rows="$(jq -r --slurpfile managed_list "$managed_file" --arg identity "${identity_name,,}" '
       $managed_list[0] as $managed |
       .[] as $resource |
-      if (($resource.name | ascii_downcase) == "id-critical-path-github"
-          or ($resource.name | ascii_downcase | startswith("id-critical-path-github/"))) then
+      if (($resource.type | ascii_downcase) == "microsoft.managedidentity/userassignedidentities"
+          and ($resource.name | ascii_downcase) == $identity) then
         "pipeline identity (not managed by a stack)"
       elif (($resource.type | ascii_downcase) == "microsoft.managedidentity/userassignedidentities/federatedidentitycredentials"
-          and ($resource.name | ascii_downcase | startswith("id-critical-path-github/"))) then
+          and ($resource.name | ascii_downcase | startswith($identity + "/"))) then
+        empty
+      elif (($resource.type | ascii_downcase) == "microsoft.sql/servers/databases"
+          and ($resource.name | ascii_downcase | endswith("/master") or . == "master")) then
+        empty
+      elif (($resource.type | ascii_downcase) == "microsoft.compute/disks"
+          and (($resource.managedBy // "" | ascii_downcase) as $owner
+            | ($owner != "" and any($managed[]; . == $owner)))) then
         empty
       elif (($resource.type | ascii_downcase) == "microsoft.network/networkinterfaces"
           and ($resource.name | ascii_downcase | test("\\.nic\\.[0-9a-f-]{36}$"))
@@ -173,10 +187,10 @@ main() {
   deleted_kv="$(az keyvault list-deleted -o json --only-show-errors)"
   deleted_ai="$(az cognitiveservices account list-deleted -o json --only-show-errors)"
   deleted_apim="$(az apim deletedservice list -o json --only-show-errors)"
-  deleted_rows="$(jq -r '.[] | select(.name | startswith("kv-cp-")) | [.name, "Key Vault"] | @tsv' <<<"$deleted_kv")"
-  rows="$(jq -r '.[] | select(.name | startswith("oai-cp-") or startswith("cs-cp-")) | [.name, "Azure AI services"] | @tsv' <<<"$deleted_ai")"
+  deleted_rows="$(jq -r --arg prefix "$platform_prefix" '.[] | select(.name | startswith("kv-" + $prefix + "-")) | [.name, "Key Vault"] | @tsv' <<<"$deleted_kv")"
+  rows="$(jq -r --arg prefix "$cloud_prefix" '.[] | select(.name | startswith("oai-" + $prefix + "-") or startswith("cs-" + $prefix + "-")) | [.name, "Azure AI services"] | @tsv' <<<"$deleted_ai")"
   deleted_rows+="${rows:+$'\n'$rows}"
-  rows="$(jq -r '.[] | select(.name | startswith("apim-cp-")) | [.name, "API Management"] | @tsv' <<<"$deleted_apim")"
+  rows="$(jq -r --arg prefix "$cloud_prefix" '.[] | select(.name | startswith("apim-" + $prefix + "-")) | [.name, "API Management"] | @tsv' <<<"$deleted_apim")"
   deleted_rows+="${rows:+$'\n'$rows}"
   printf '%s' "$deleted_rows" | cp_table "Name" "Type"
 }

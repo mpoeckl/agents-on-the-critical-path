@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess  # noqa: S404
+import sys
 from pathlib import Path
 
 import pytest
@@ -542,6 +543,100 @@ if [ -z "$cloud_vnet_id" ]; then
   cloud_vnet_id+='/resourceGroups/rg-test/providers/Microsoft.Network/virtualNetworks/vnet-cp-cloud'
 fi
 case "$1 $2 $3" in
+  "network application-gateway list")
+    printf '%s' '[{"id":"/subscriptions/test/resourceGroups/rg-test/providers/'
+    printf '%s' 'Microsoft.Network/applicationGateways/gateway",'
+    printf '%s' '"backendAddressPools":[{"backendAddresses":'
+    printf '%s\\n' '[{"fqdn":"apim-cp-test.azure-api.net"}]}]}]'
+    ;;
+  "network application-gateway show-backend-health")
+    [ "${AZ_BACKEND_NOTICE:-}" != 1 ] || echo 'Azure CLI notice' >&2
+    if [ "${AZ_BACKEND_READ_FAIL:-}" = 1 ]; then
+      echo 'ERROR: (AuthorizationFailed) Backend health read refused.' >&2
+      exit 1
+    fi
+    count=0
+    [ ! -f "$AZ_BACKEND_COUNT" ] || read -r count < "$AZ_BACKEND_COUNT"
+    count=$((count + 1))
+    printf '%s\\n' "$count" > "$AZ_BACKEND_COUNT"
+    health=Healthy
+    if [ "$count" -le "${AZ_BACKEND_UNHEALTHY_COUNT:-0}" ]; then health=Unhealthy; fi
+    if [ -n "${AZ_BACKEND_HEALTH:-}" ]; then printf '%s\\n' "$AZ_BACKEND_HEALTH"
+    else jq -cn --arg health "$health" '{backendAddressPools:[{
+      backendAddressPool:{id:"/backendAddressPools/api-management"},
+      backendHttpSettingsCollection:[{servers:[{health:$health}]}]}]}'; fi
+    ;;
+  "version --output json") printf '%s\\n' '{"azure-cli":"2.70.0"}' ;;
+  "stack group --help") printf '%s\\n' 'Azure deployment stack commands' ;;
+  "provider list"*)
+    python3 - <<'PY'
+import json
+import re
+from pathlib import Path
+
+text = Path("scripts/bootstrap-test-subscription.sh").read_text(encoding="utf-8")
+loop = re.search(r"for ns in (.*?); do", text, re.S)
+assert loop is not None
+names = re.findall(r"Microsoft\\.[A-Za-z]+", loop.group(1))
+print(json.dumps([{"namespace": name, "registrationState": "Registered"} for name in names]))
+PY
+    ;;
+  "provider show "*)
+    if [[ "$*" == *"--query registrationState"* ]]; then printf '%s\\n' 'Registered'
+    else printf '{}\\n'; fi
+    ;;
+  "group show "*)
+    if [ "$query" = "id" ]; then
+      printf '%s\\n' '/subscriptions/test/resourceGroups/rg-test'
+    elif [[ " $* " == *" -o json "* ]]; then
+      printf '%s\\n' '{"id":"/subscriptions/test/resourceGroups/rg-test","tags":{}}'
+    else
+      printf '{}\\n'
+    fi
+    ;;
+  "rest --method get")
+    printf '%s\\n' '{"value":[{"actions":["*"],"notActions":[]}]}'
+    ;;
+  "rest --method post")
+    url=""
+    body=""
+    for ((index = 1; index <= $#; index++)); do
+      if [ "${!index}" = "--url" ]; then next=$((index + 1)); url="${!next}"; fi
+      if [ "${!index}" = "--body" ]; then next=$((index + 1)); body="${!next}"; fi
+    done
+    if [[ "$url" == *"/providers/Microsoft.App/jobs/"*"/start?api-version="* ]]; then
+      [ -z "${AZ_JOB_START_CAPTURE:-}" ] || cp "${body#@}" "$AZ_JOB_START_CAPTURE"
+      printf '%s\\n' 'execution-1'
+    else
+      printf '%s\\n' '{"nameAvailable":true,"isSubdomainAvailable":true}'
+    fi
+    ;;
+  "deployment group what-if")
+    if [ -n "${AZ_DEPLOYMENT_WHATIF:-}" ]; then
+      printf '%s\\n' "$AZ_DEPLOYMENT_WHATIF"
+    else
+      cat <<'JSON'
+{"changes":[{"changeType":"Create","resourceId":"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.CognitiveServices/accounts/oai-cp-test"},{"changeType":"Create","resourceId":"/subscriptions/test/resourceGroups/rg-test/providers/Microsoft.ApiManagement/service/apim-cp-test"}]}
+JSON
+    fi
+    ;;
+  "cognitiveservices account show-deleted")
+    requested=""
+    for ((index = 1; index <= $#; index++)); do
+      if [ "${!index}" = "--name" ]; then next=$((index + 1)); requested="${!next}"; fi
+    done
+    if jq -e --arg name "$requested" 'any(.[]; .name == $name)' \
+      <<<"${AZ_DELETED_AI:-[]}" >/dev/null; then
+      jq -c --arg name "$requested" '.[] | select(.name == $name)' <<<"$AZ_DELETED_AI"
+    else
+      echo "ERROR: (ResourceNotFound) Azure AI account was not found." >&2
+      exit 1
+    fi
+    ;;
+  "keyvault show-deleted"| "apim deletedservice show")
+    echo "ERROR: (ResourceNotFound) Resource was not found." >&2
+    exit 1
+    ;;
   "stack group show")
     if [ "$query" = "tags.generation" ]; then printf '%s\\n' "${AZ_CLOUD_GENERATION:-None}"
     elif [ "$query" = "provisioningState" ]; then
@@ -559,6 +654,12 @@ case "$1 $2 $3" in
       deployment='/subscriptions/test/resourceGroups/rg-test/providers/'
       deployment+='Microsoft.Resources/deployments/deploy-cp-cloud'
       printf '%s\\n' "$deployment"
+    elif [ "$query" = "resources" ]; then
+      if [ -n "${AZ_CLOUD_STACK_READ_FAIL:-}" ]; then
+        echo "Stack resources read refused." >&2
+        exit 1
+      fi
+      printf '%s\\n' "${AZ_CLOUD_STACK_RESOURCES:-[]}"
     elif [ "$query" = "outputs.${AZ_MISSING_OUTPUT:-never}.value" ]; then printf 'null\\n'
     elif [ "$query" = "outputs.openAiAccountName.value" ]; then printf '%s\\n' '"oai-cp-test"'
     elif [ "$query" = "outputs.openAiDeploymentName.value" ]; then printf '%s\\n' '"gpt-5.4-mini"'
@@ -639,6 +740,10 @@ case "$1 $2 $3" in
     stat -c '%a' "${body#@}" >>"$AZ_FILE_MODE_CAPTURE"
     dirname "${body#@}" >"$AZ_TEMP_DIR_CAPTURE"
     secret="${url%%\\?*}"; secret="${secret##*/}"
+    if [ "$secret" = "${AZ_FAIL_WRITE_NAME:-}" ]; then
+      echo "ERROR: (Forbidden) Secret write refused." >&2
+      exit 1
+    fi
     if [ "$secret" = partner-gateway-tls ]; then
       printf '%s\\n' '{"properties":{"secretUriWithVersion":"https://kv-test.vault.azure.net/secrets/partner-gateway-tls/version-1","attributes":{"exp":1798848000}}}'
     else
@@ -650,6 +755,24 @@ case "$1 $2 $3" in
     ;;
   "stack group delete") exit 0 ;;
   "stack group list") printf '%s\\n' "${AZ_SITE_STACKS:-[]}" ;;
+  "network vnet list")
+    printf '%s\\n' "${AZ_VNETS:-[]}"
+    ;;
+  "network vnet peering list")
+    printf '%s\\n' "${AZ_VNET_PEERINGS:-[]}"
+    ;;
+  "network vnet show")
+    if [ "${AZ_REMOTE_VNET_MISSING:-}" = 1 ]; then
+      echo "ERROR: (ResourceNotFound) Virtual network was not found." >&2
+      exit 1
+    fi
+    printf '{}\\n'
+    ;;
+  "role assignment list")
+    if [[ " $* " == *" --scope "* && " $* " == *" -o json "* ]]; then
+      printf '%s\\n' "${AZ_GROUP_ASSIGNMENTS:-[]}"
+    fi
+    ;;
   resource\\ list\\ *)
     if [[ " $* " == *" --tag "* && " $* " == *" --resource-group "* ]]; then
       echo "ERROR: you cannot use '--tag' with '--resource-group'" >&2
@@ -675,9 +798,13 @@ case "$1 $2 $3" in
     printf '%s\\n' '["10.44.0.4"]'
     ;;
   "network vnet peering")
-    jq -cn --arg state "${AZ_SITE_PEERING_STATE:-Connected}" \
-      --arg remote "$cloud_vnet_id" \
-      '[{peeringState:$state,remoteVirtualNetwork:{id:$remote}}]'
+    if [ "$4" = list ]; then
+      printf '%s\\n' "${AZ_VNET_PEERINGS:-[]}"
+    else
+      jq -cn --arg state "${AZ_SITE_PEERING_STATE:-Connected}" \
+        --arg remote "$cloud_vnet_id" \
+        '[{peeringState:$state,remoteVirtualNetwork:{id:$remote}}]'
+    fi
     ;;
   "network vnet subnet")
     if [ "$query" = "addressPrefix || addressPrefixes[0]" ]; then
@@ -712,20 +839,6 @@ case "$1 $2 $3" in
     fi
     ;;
   "containerapp job start") printf '%s\\n' 'execution-1' ;;
-  "rest --method post")
-    url=""
-    body=""
-    for ((index = 1; index <= $#; index++)); do
-      if [ "${!index}" = "--url" ]; then next=$((index + 1)); url="${!next}"; fi
-      if [ "${!index}" = "--body" ]; then next=$((index + 1)); body="${!next}"; fi
-    done
-    if [[ "$url" == *"/providers/Microsoft.App/jobs/"*"/start?api-version="* ]]; then
-      [ -z "${AZ_JOB_START_CAPTURE:-}" ] || cp "${body#@}" "$AZ_JOB_START_CAPTURE"
-      printf '%s\\n' 'execution-1'
-    else
-      printf '{}\\n'
-    fi
-    ;;
   "containerapp job execution")
     if [ "$4" = list ]; then
       printf '%s\\n' "${AZ_EXECUTION_LIST:-[]}"
@@ -756,7 +869,26 @@ case "$1 $2 $3" in
   "containerapp job logs")
     printf '%s\\n' 'failed:provisioning step=connection error=RuntimeError'
     ;;
-  "containerapp show "*) printf '%s\\n' 'revision-1' ;;
+  "containerapp show "*)
+    if [ "$query" = "properties.template.containers" ]; then
+      if [ "${AZ_APP_THROTTLE_ONCE:-}" = "$name" ] &&
+        [ ! -f "$AZ_APP_THROTTLE_STATE" ]; then
+        : >"$AZ_APP_THROTTLE_STATE"
+        echo "ERROR: (TooManyRequests) Request was throttled." >&2
+        exit 1
+      fi
+      if [ "${AZ_APP_IMAGE_FAIL:-}" = "$name" ]; then
+        echo "Container app read failed." >&2
+        exit 1
+      fi
+      unit="${name#cp-}"
+      digest='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+      repository="$unit"
+      [ "$unit" != telemetry-collector ] || repository='thirdparty/opentelemetry-collector-contrib'
+      jq -cn --arg unit "$unit" --arg image "registry.example.test/$repository@sha256:$digest" \\
+        '[{name:$unit,image:$image}]'
+    else printf '%s\\n' 'revision-1'; fi
+    ;;
   "containerapp revision show")
     printf '%s' '{"properties":{"provisioningState":"Provisioned",'
     printf '%s\\n' '"runningState":"Running","healthState":"Healthy"}}'
@@ -775,6 +907,20 @@ import json
 import os
 import sys
 
+if sys.argv[1:] == ["--version"]:
+    print("Bicep CLI version 0.30.0")
+    raise SystemExit(0)
+if sys.argv[1:3] == ["build", "--stdout"]:
+    print(json.dumps({"resources": [
+        {"type": "Microsoft.CognitiveServices/accounts", "apiVersion": "1"}
+    ]}))
+    raise SystemExit(0)
+if (len(sys.argv) == 4 and sys.argv[1] == "build-params"
+        and sys.argv[2].endswith("/infra/cloud-zone/test.bicepparam")
+        and sys.argv[3] == "--stdout"):
+    parameters = {"parameters": {"namePrefix": {"value": os.environ.get("TEST_NAME_PREFIX", "cp")}}}
+    print(json.dumps({"parametersJson": json.dumps(parameters)}))
+    raise SystemExit(0)
 if sys.argv[1:] != ["build-params", "infra/cloud-zone/test.bicepparam", "--stdout"]:
     raise SystemExit(2)
 values = {
@@ -794,6 +940,7 @@ values = {
     "telemetryMetricsEndpoint": os.environ["CP_TELEMETRY_METRICS_ENDPOINT"],
     "deploymentEnvironment": "tier-a",
     "images": json.loads(os.environ["CP_CLOUD_IMAGES"]),
+    "workerImages": json.loads(os.environ["CP_WORKER_IMAGES"]),
     "deployApps": json.loads(os.environ["CP_DEPLOY_APPS"]),
     "keyVaultId": os.environ["CP_KEY_VAULT_ID"],
     "deployPartnerPath": True,
@@ -820,7 +967,12 @@ print(json.dumps({"parametersJson": json.dumps(parameters), "templateSpecId": No
 import base64
 import json
 import os
+import re
 import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import yaml
 
 args = sys.argv[1:]
 with open(os.environ["CURL_ARGUMENT_CAPTURE"], "a", encoding="utf-8") as capture:
@@ -876,7 +1028,43 @@ if authorization:
     unknown_client = claims.get("azp") == "00000000-0000-4000-8000-000000000000"
 
 screening_response = False
-if "://cp-partner-exchange." in url:
+if has_certificate and not authorization:
+    if os.environ.get("CURL_READINESS_NOTICE"):
+        print("curl notice", file=sys.stderr)
+    counter_path = Path(os.environ["CURL_READINESS_COUNT"])
+    count = int(counter_path.read_text()) if counter_path.exists() else 0
+    counter_path.write_text(str(count + 1))
+    with open(os.environ["CURL_PARTNER_CONTRACT"], encoding="utf-8") as contract_file:
+        paths = yaml.safe_load(contract_file)["paths"]
+    method = (
+        args[args.index("--request") + 1].lower() if "--request" in args
+        else args[args.index("-X") + 1].lower() if "-X" in args
+        else "head" if "--head" in args or "-I" in args
+        else "post" if "--data-binary" in args else "get"
+    )
+    path = urlsplit(url).path
+    matched = any(
+        re.fullmatch(
+            "".join(
+                "[^/]+" if part.startswith("{") and part.endswith("}") else re.escape(part)
+                for part in re.split(r"(\\{[^{}]+\\})", template)
+            ),
+            path,
+        ) and method in operations
+        for template, operations in paths.items()
+    )
+    status = 404 if not matched else (
+        502 if count < int(os.environ.get("CURL_READINESS_502_COUNT", "0")) else 401
+    )
+    if matched:
+        status = int(os.environ.get("CURL_READINESS_STATUS", status))
+    if output and status == 401:
+        with open(output, "w", encoding="utf-8") as response:
+            json.dump({"statusCode": 401}, response)
+    if output and status == 404:
+        with open(output, "w", encoding="utf-8") as response:
+            response.write(os.environ.get("CURL_READINESS_404_BODY", "not found"))
+elif f"://{os.environ.get('TEST_NAME_PREFIX', 'cp')}-partner-exchange." in url:
     status = 200 if fail == "direct partner-exchange" else 7
 elif "azure-api.net" in url:
     status = 200 if fail == "direct API Management" else 403
@@ -943,7 +1131,7 @@ if screening_response:
     pass
 elif output == "/dev/null":
     pass
-elif output and status == 202:
+elif output and status in (202, 401, 404):
     pass
 elif output:
     open(output, "w", encoding="utf-8").close()
@@ -962,6 +1150,8 @@ print(status)
         "AZ_SECRET_COUNT": str(tmp_path / "secret-count"),
         "AZ_SECRET_CAPTURE_DIR": str(tmp_path),
         "AZ_EXECUTION_COUNT": str(tmp_path / "execution-count"),
+        "AZ_APP_THROTTLE_STATE": str(tmp_path / "app-throttle-state"),
+        "AZ_BACKEND_COUNT": str(tmp_path / "backend-count"),
         "AZ_FILE_MODE_CAPTURE": str(tmp_path / "secret-file-modes"),
         "AZ_TEMP_DIR_CAPTURE": str(tmp_path / "temporary-directory"),
         "CURL_ARGUMENT_CAPTURE": str(tmp_path / "curl-arguments"),
@@ -977,10 +1167,12 @@ print(status)
             '"tags":{"run":"r123abc"}}]'
         ),
         "CURL_PARTNER_REQUEST_CAPTURE": str(tmp_path / "curl-partner-requests"),
+        "CURL_PARTNER_CONTRACT": str(ROOT / "contracts/api/partner-api.openapi.yaml"),
+        "CURL_READINESS_COUNT": str(tmp_path / "curl-readiness-count"),
         "CURL_HEADER_MODE_CAPTURE": str(tmp_path / "curl-header-modes"),
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
-        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "PATH": f"{tmp_path}:{Path(sys.executable).parent}:{os.environ['PATH']}",
     }
     return env, log
 
@@ -1003,6 +1195,18 @@ def test_cloud_zone_up_requires_platform_success(fake_az: tuple[dict[str, str], 
     assert result.returncode == 1
     assert "Run ./deploy.sh platform-up first" in result.stdout
     assert "unbound variable" not in result.stdout + result.stderr
+    assert "stack group create" not in log.read_text(encoding="utf-8")
+
+
+def test_cloud_zone_up_stops_when_gateway_secret_write_fails(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_FAIL_WRITE_NAME"] = "partner-gateway-tls"
+    result = run_command(UP, env)
+    assert result.returncode == 1
+    assert "partner-gateway-tls" in result.stdout
+    assert "Secret write refused" in result.stdout
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
@@ -1124,6 +1328,18 @@ def test_cloud_zone_up_with_existing_apim_uses_one_disabled_update(
     assert parameters["parameters"]["apiManagementPublicNetworkAccess"]["value"] == "Disabled"
 
 
+def test_cloud_zone_up_refuses_soft_deleted_computed_openai_name(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_DELETED_AI"] = json.dumps([{"name": "oai-cp-test", "location": "swedencentral"}])
+    result = run_command(UP, env)
+    assert result.returncode == 1
+    assert "Computed Azure AI account name oai-cp-test is soft-deleted" in result.stdout
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert not any(call.startswith("stack group create") for call in calls)
+
+
 def test_cloud_zone_up_refuses_apim_public_network_access(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
@@ -1155,12 +1371,17 @@ def test_cloud_zone_up_generates_a_valid_generation_when_missing(
     assert all(f"generation={generation}" in line for line in creates)
 
 
-def test_cloud_zone_down_refuses_site_stack(fake_az: tuple[dict[str, str], Path]) -> None:
+@pytest.mark.parametrize("name", ["cp-site-r1a2b3c", "cp-tierb-r123abc", "cp-tierb-site-r123abc"])
+def test_cloud_zone_down_refuses_site_stack(
+    fake_az: tuple[dict[str, str], Path], name: str
+) -> None:
     env, log = fake_az
-    env["AZ_SITE_STACKS"] = '[{"name":"cp-site-r1a2b3c"}]'
+    env["AZ_SITE_STACKS"] = json.dumps([{"name": name}])
     result = run_command(DOWN, env)
     assert result.returncode == 1
     assert "Run ./deploy.sh sweep --all first" in result.stdout
+    assert name in result.stdout
+    assert "./deploy.sh tier-b-down <run>" in result.stdout
     assert "stack group delete" not in log.read_text(encoding="utf-8")
 
 
@@ -1171,6 +1392,117 @@ def test_cloud_zone_down_deletes_and_detects_remaining_resources(
     result = run_command(DOWN, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "deleteAll" in log.read_text(encoding="utf-8")
+
+
+def test_cloud_zone_down_ignores_automatic_smart_detection_for_live_platform(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    base = "/subscriptions/test/resourceGroups/rg-test/providers"
+    component = f"{base}/Microsoft.Insights/components/appi-cp-abc12345"
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "id": f"{base}/Microsoft.Resources/deploymentStacks/cp-platform",
+                "name": "cp-platform",
+                "resources": [{"id": component}],
+            }
+        ]
+    )
+    env["AZ_REMAINING_RESOURCES"] = json.dumps(
+        [
+            {
+                "id": component,
+                "name": "appi-cp-abc12345",
+                "type": "Microsoft.Insights/components",
+            },
+            {
+                "id": (
+                    f"{base}/Microsoft.Insights/actionGroups/Application Insights Smart Detection"
+                ),
+                "name": "Application Insights Smart Detection",
+                "type": "Microsoft.Insights/actionGroups",
+            },
+            {
+                "id": (
+                    f"{base}/Microsoft.AlertsManagement/smartDetectorAlertRules/"
+                    "Failure Anomalies - appi-cp-abc12345"
+                ),
+                "name": "Failure Anomalies - appi-cp-abc12345",
+                "type": "Microsoft.AlertsManagement/smartDetectorAlertRules",
+            },
+        ]
+    )
+    env["AZ_VNETS"] = json.dumps([{"name": "vnet-platform"}])
+    env["AZ_VNET_PEERINGS"] = "[]"
+    result = run_command(DOWN, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Soft-deleted Azure AI services accounts" in result.stdout
+    assert "Unmanaged resource:" not in result.stdout
+    assert "Virtual network peering:" not in result.stdout
+
+
+def test_cloud_zone_down_reports_untagged_leftover_after_soft_delete_section(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_REMAINING_RESOURCES"] = json.dumps(
+        [
+            {
+                "id": (
+                    "/subscriptions/test/resourceGroups/rg-test/providers/Example/resource/orphan"
+                ),
+                "name": "orphan",
+                "type": "Example/resource",
+                "tags": None,
+            }
+        ]
+    )
+    result = run_command(DOWN, env)
+    assert result.returncode == 1
+    assert "Soft-deleted Azure AI services accounts" in result.stdout
+    assert "Unmanaged resource: Example/resource orphan" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("peer_state", "remote_missing", "message"),
+    [
+        ("Disconnected", False, "Disconnected virtual network peering"),
+        ("Connected", True, "Virtual network peering has a missing remote network"),
+    ],
+)
+def test_cloud_zone_down_reports_broken_platform_peering(
+    fake_az: tuple[dict[str, str], Path],
+    peer_state: str,
+    remote_missing: bool,
+    message: str,
+) -> None:
+    env, _ = fake_az
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "id": "/platform/stack",
+                "name": "cp-platform",
+                "resources": [{"id": "/platform/vnet"}],
+            }
+        ]
+    )
+    env["AZ_REMAINING_RESOURCES"] = "[]"
+    env["AZ_VNETS"] = json.dumps([{"name": "vnet-platform"}])
+    env["AZ_VNET_PEERINGS"] = json.dumps(
+        [
+            {
+                "name": "peer-platform-to-cloud-g123abc",
+                "remoteVirtualNetwork": {"id": "/cloud/vnet"},
+                "peeringState": peer_state,
+            }
+        ]
+    )
+    env["AZ_REMOTE_VNET_MISSING"] = "1" if remote_missing else "0"
+    result = run_command(DOWN, env)
+    assert result.returncode == 1
+    assert message in result.stdout
+    assert "vnet-platform/peer-platform-to-cloud-g123abc" in result.stdout
 
 
 def test_cloud_zone_down_waits_for_resource_removal(
@@ -1303,6 +1635,25 @@ def test_cloud_zone_up_waits_for_the_collector_with_the_workers() -> None:
     for function in ("apps_healthy() {", "report_app_states() {"):
         body = script.split(function, 1)[1].split("\n}\n", 1)[0]
         assert 'for unit in "${CLOUD_APPS[@]}"; do' in body
+
+
+def test_apps_healthy_uses_configured_prefix() -> None:
+    script = UP.read_text(encoding="utf-8")
+    body = "apps_healthy() {" + script.split("apps_healthy() {", 1)[1].split("\n}\n", 1)[0] + "\n}"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "CP_CLOUD_NAME_PREFIX=xy; CLOUD_APPS=(workflow-host telemetry-collector); "
+            "revision() { printf '%s\\n' \"$1\" >&2; "
+            'printf \'{"properties":{"healthState":"Healthy"}}\\n\'; }; ' + body + "; apps_healthy",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.splitlines() == ["xy-workflow-host", "xy-telemetry-collector"]
 
 
 def test_existing_resources_are_not_read_before_the_deployment_creates_them() -> None:

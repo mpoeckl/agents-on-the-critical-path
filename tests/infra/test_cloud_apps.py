@@ -223,7 +223,7 @@ def test_workers_mount_released_configuration() -> None:
     assert "ipSecurityRestrictions" in ingress
     assert app["properties"]["template"]["scale"] == {"minReplicas": 1, "maxReplicas": 1}
     container = app["properties"]["template"]["containers"][0]
-    assert "validatedImages" in container["image"]
+    assert "validatedWorkerImages" in container["image"]
     assert "Authentication=ActiveDirectoryMSI" in container["env"]
     worker_environment = json.dumps(container["env"])
     assert "OTEL_EXPORTER_OTLP_ENDPOINT" in worker_environment
@@ -242,6 +242,9 @@ def test_workers_mount_released_configuration() -> None:
     validated = template["variables"]["validatedImages"]
     assert "empty(parameters('images'))" in validated
     assert validated.count("fail(") == 4
+    validated_workers = template["variables"]["validatedWorkerImages"]
+    assert "parameters('workerImages')" in validated_workers
+    assert validated_workers.count("fail(") == 4
     collector = template["resources"]["telemetryCollector"]
     assert collector["name"] == "[format('{0}-telemetry-collector', parameters('namePrefix'))]"
     assert collector["condition"] == "[parameters('deployApps')]"
@@ -344,7 +347,7 @@ def test_workers_mount_released_configuration() -> None:
     assert "parameters('deployApps')" in canary["condition"]
     assert "parameters('deployTelemetryCanary')" in canary["condition"]
     canary_container = canary["properties"]["template"]["containers"][0]
-    assert canary_container["image"] == "[variables('validatedImages')['workflow-host']]"
+    assert canary_container["image"] == "[variables('validatedWorkerImages')['workflow-host']]"
     assert canary_container["command"] == [
         "python",
         "-m",
@@ -515,6 +518,7 @@ def test_provisioning_stream_reads_logs_without_timeout(tmp_path: Path) -> None:
         "AZ_STREAM_CAPTURE": str(tmp_path / "stream"),
         "CP_LIBRARY": str(ROOT / "scripts/azure-ops.d/lib.sh"),
         "CP_PROVISIONING_LIBRARY": str(ROOT / "scripts/azure-ops.d/_provisioning.sh"),
+        "CP_PROVISIONING_JOB": "cp-provision-cloud",
         "RG_CLOUD": "rg-test",
     }
     result = subprocess.run(
@@ -522,6 +526,7 @@ def test_provisioning_stream_reads_logs_without_timeout(tmp_path: Path) -> None:
             "/bin/bash",
             "-c",
             'source "$CP_LIBRARY"; source "$CP_PROVISIONING_LIBRARY"; '
+            "CP_PROVISIONING_JOB=cp-provision-cloud; "
             "CP_PROVISIONING_EXTENSION_DIR=extension; "
             'cp_provisioning_stream execution-1 "$AZ_STREAM_CAPTURE" 0 false',
         ],
@@ -584,6 +589,181 @@ def test_unversioned_deploy_has_no_images_or_job(fake_az: tuple[dict[str, str], 
     assert parameters["parameters"]["telemetryTracesEndpoint"]["value"] == (
         "https://telemetry.example.test/traces"
     )
+
+
+def _existing_cloud_apps(env: dict[str, str]) -> None:
+    env["AZ_CLOUD_STACK_RESOURCES"] = json.dumps(
+        [
+            {
+                "id": "/subscriptions/test/resourceGroups/rg-test/providers/"
+                f"Microsoft.App/containerApps/cp-{unit}"
+            }
+            for unit in (
+                "workflow-host",
+                "exchange-relay",
+                "notification-service",
+                "partner-exchange",
+                "telemetry-collector",
+            )
+        ]
+    )
+
+
+def test_cloud_parameter_worker_images_default_to_release_images() -> None:
+    bicep = require_tool("bicep")
+    env = os.environ | {"CP_CLOUD_IMAGES": '{"workflow-host":"release"}'}
+    env.pop("CP_WORKER_IMAGES", None)
+    result = subprocess.run(
+        [bicep, "build-params", "--stdout", str(ROOT / "infra/cloud-zone/test.bicepparam")],
+        capture_output=True,
+        check=True,
+        text=True,
+        env=env,
+    )
+    parameters = json.loads(json.loads(result.stdout)["parametersJson"])["parameters"]
+    assert parameters["workerImages"]["value"] == parameters["images"]["value"]
+
+
+def test_existing_workers_keep_images_until_provisioning_succeeds(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    _existing_cloud_apps(env)
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    parameters = [
+        json.loads(Path(f"{env['AZ_PARAMETER_CAPTURE']}.{number}").read_text())["parameters"]
+        for number in (1, 2, 3)
+    ]
+    for phase in parameters[:2]:
+        assert phase["deployApps"]["value"] is True
+        assert phase["images"]["value"]["exchange-relay"].endswith("a" * 64)
+        assert phase["workerImages"]["value"]["exchange-relay"].endswith("b" * 64)
+        assert phase["telemetryCollectorImage"]["value"].endswith("b" * 64)
+    assert parameters[2]["workerImages"]["value"] == parameters[2]["images"]["value"]
+    assert not parameters[2]["telemetryCollectorImage"]["value"].endswith("b" * 64)
+
+
+def test_partial_worker_deployment_resumes_with_release_images_for_missing_apps(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    env["AZ_CLOUD_STACK_RESOURCES"] = json.dumps(
+        [
+            {
+                "id": "/subscriptions/test/resourceGroups/rg-test/providers/"
+                "Microsoft.App/containerApps/cp-workflow-host"
+            },
+            {
+                "id": "/subscriptions/test/resourceGroups/rg-test/providers/"
+                "Microsoft.App/containerApps/cp-telemetry-collector"
+            },
+        ]
+    )
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    parameters = [
+        json.loads(Path(f"{env['AZ_PARAMETER_CAPTURE']}.{number}").read_text())["parameters"]
+        for number in (1, 2, 3)
+    ]
+    for phase in parameters[:2]:
+        assert phase["deployApps"]["value"] is True
+        assert phase["workerImages"]["value"]["workflow-host"].endswith("b" * 64)
+        assert phase["workerImages"]["value"]["exchange-relay"].endswith("a" * 64)
+        assert phase["workerImages"]["value"]["notification-service"].endswith("a" * 64)
+        assert phase["workerImages"]["value"]["partner-exchange"].endswith("a" * 64)
+        assert phase["telemetryCollectorImage"]["value"].endswith("b" * 64)
+    assert parameters[2]["workerImages"]["value"] == parameters[2]["images"]["value"]
+
+
+def test_existing_worker_image_read_retries_throttling(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, log = fake_az
+    _release_stub(tmp_path, env)
+    _existing_cloud_apps(env)
+    env["AZ_APP_THROTTLE_ONCE"] = "cp-workflow-host"
+    env["CP_AZ_RETRY_DELAYS"] = "0 0 0"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert log.read_text().count("containerapp show --name cp-workflow-host") >= 2
+    assert Path(env["AZ_APP_THROTTLE_STATE"]).exists()
+    assert "network application-gateway show-backend-health" in log.read_text()
+    assert int(Path(env["CURL_READINESS_COUNT"]).read_text()) >= 1
+
+
+def test_existing_workers_refuse_unversioned_update(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    _existing_cloud_apps(env)
+    result = _run_up(env)
+    assert result.returncode == 1
+    assert "./deploy.sh cloud-zone-up <version>" in result.stdout + result.stderr
+    assert "stack group create" not in log.read_text()
+    assert "secret set" not in log.read_text()
+
+
+def test_explicit_remove_apps_allows_unversioned_update(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    _existing_cloud_apps(env)
+    result = _run_up(env, "--remove-apps")
+    assert result.returncode == 0, result.stdout + result.stderr
+    parameters = json.loads(Path(env["AZ_PARAMETER_CAPTURE"]).read_text())["parameters"]
+    assert parameters["deployApps"]["value"] is False
+    assert parameters["images"]["value"] == {}
+
+
+def test_existing_workers_refuse_when_an_image_cannot_be_read(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, log = fake_az
+    _release_stub(tmp_path, env)
+    _existing_cloud_apps(env)
+    env["AZ_APP_IMAGE_FAIL"] = "cp-exchange-relay"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 1
+    assert "Could not read the deployed image for cp-exchange-relay" in (
+        result.stdout + result.stderr
+    )
+    assert "stack group create" not in log.read_text()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"AZ_CLOUD_STACK_READ_FAIL": "1"}, {"AZ_CLOUD_STACK_RESOURCES": "null"}],
+)
+def test_existing_stack_resources_must_be_read_before_deployment(
+    fake_az: tuple[dict[str, str], Path], overrides: dict[str, str]
+) -> None:
+    env, log = fake_az
+    env.update(overrides)
+    result = _run_up(env)
+    assert result.returncode == 1
+    assert "Cloud stack resources" in result.stdout + result.stderr or (
+        "Could not read cloud stack resources" in result.stdout + result.stderr
+    )
+    assert "stack group create" not in log.read_text()
+    assert "secret set" not in log.read_text()
+
+
+def test_failed_provisioning_preserves_existing_worker_images(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    _existing_cloud_apps(env)
+    env["AZ_EXECUTION_STATUS"] = "Failed"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 1
+    parameters = json.loads(Path(env["AZ_PARAMETER_CAPTURE"]).read_text())["parameters"]
+    assert parameters["deployApps"]["value"] is True
+    assert parameters["workerImages"]["value"]["workflow-host"].endswith("b" * 64)
+    assert not Path(f"{env['AZ_PARAMETER_CAPTURE']}.3").exists()
 
 
 def test_invalid_release_version_does_not_call_azure(
