@@ -11,7 +11,14 @@ ROOT = Path(__file__).resolve().parents[2]
 README = ROOT / "scripts/README.md"
 DISPATCHER = ROOT / "deploy.sh"
 COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
-GETTING_STARTED = ROOT / "docs/16-getting-started.md"
+
+
+def public_markdown() -> list[Path]:
+    return [
+        path
+        for path in ROOT.rglob("*.md")
+        if not any(part.startswith(".") for part in path.relative_to(ROOT).parts)
+    ]
 
 
 def command_rows() -> list[tuple[str, str]]:
@@ -68,12 +75,22 @@ def test_command_table_lists_builtin_help_commands() -> None:
         assert any(usage.startswith(f"./deploy.sh info {name}") for usage in documented)
 
 
-def test_getting_started_names_only_documented_operations() -> None:
+def test_documentation_names_only_documented_operations() -> None:
     documented = {command for _, command in command_rows()}
-    getting_started = GETTING_STARTED.read_text(encoding="utf-8")
-    names = set(re.findall(r"/azure ([a-z][a-z0-9-]*)", getting_started))
-    names -= {"whoami", "quota", "skus", "models", "rg", "deployments"}
-    assert names <= documented
+    for path in public_markdown():
+        names = set(
+            re.findall(r"\./deploy\.sh ([a-z][a-z0-9-]*)", path.read_text(encoding="utf-8"))
+        )
+        assert names <= documented, f"{path}: {sorted(names - documented)}"
+
+
+def test_public_markdown_has_closing_line() -> None:
+    for path in public_markdown():
+        assert (
+            path.read_text(encoding="utf-8")
+            .rstrip()
+            .endswith("\n---\n\nReviewed and curated with the help of AI.")
+        ), str(path)
 
 
 def test_link_loss_command_table_records_azure_changes_and_deadline() -> None:
