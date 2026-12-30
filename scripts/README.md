@@ -206,20 +206,17 @@ message content.
 | --- | --- |
 | `bootstrap-test-subscription.sh` | Internal subscription preparation used by `./deploy.sh prepare` and `./deploy.sh github-federation`. Federation is opt-in. Use `./deploy.sh github-federation --repo <owner/repo>` to display and confirm the two main-branch subjects before any setup changes. For non-interactive use, review the subjects and pass `--confirm-subjects`. Use `./deploy.sh github-federation --repo <owner/repo> --check` to inspect the identity and all its credentials; unexpected or unreadable credentials are reported as gaps. `--skip-github` prints repository variables for manual entry. The identity has resource-group-scoped rights and subscription Reader access for quota checks. |
 | `ci.sh` | Checks of continuous integration without Azure access, run by the CI workflow for pull requests |
-| `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |
 | `evaluate-agents.sh` | Runs the on-demand `hello-v1` agent evaluation with the pinned model, reports the gate and measures, then removes the inner loop |
 | `scripts/models.sh <command> [args]` | Runs model digest pinning, candidate trials, client profile tests or agent evaluation on the runner |
 | `pull_models.py` | Pulls models registered for `local-inner-loop` from the local Ollama API and verifies their SHA-256 digests |
-| `azure-ops.sh` | Compatibility wrapper forwarding arguments to `./deploy.sh` |
 
 The test identity is limited to the test resource group, with Reader on the
 subscription for quota checks. Cleanup commands select resources by stack and
 tag, not by resource group.
 
-`dev-setup.sh` installs missing Ubuntu libraries needed by `mssql-python` and
-pulls the inner-loop images when Docker is available. When Docker is available,
-`ci.sh` checks those libraries and then runs two jobs in the background while the
+When Docker is available, `ci.sh` checks the Ubuntu libraries needed by
+`mssql-python` and then runs two jobs in the background while the
 Python and infrastructure checks run: the build of the service images with the pull
 of the inner-loop images, and the inner loop with the required integration tests,
 the longest part of the checks. It then checks the images and prints the output of
@@ -231,21 +228,17 @@ another inner-loop session is using the services.
 
 The Ollama service uses the image index digest in
 `config/models/register.yaml` and is in the Compose `model` profile, so normal
-`up`, `pull` and development setup do not start or pull it. Run
+`up` and `pull` do not start or pull it. Run
 `bash scripts/inner-loop.sh model` to start it on demand and pull the model tags
 only when their API digests match the register. `all-minilm:22m` and
 `qwen2.5:7b-instruct` are pinned by model digest; `bash scripts/models.sh model-trial`
 compares candidate models before one enters the register. Run
 `bash scripts/models.sh model-profile-tests` to execute the marked client profile
 tests on the runner and clean up the model container and volume.
-After `scripts/dev-setup.sh`, run `bash scripts/evaluate-agents.sh` to evaluate
+Run `bash scripts/evaluate-agents.sh` to evaluate
 `hello-v1` with `hello-explorer@5` and the pinned model. `bash scripts/models.sh evaluate-agents`
-runs the same script
-from the default branch and posts the gate result, measure values, run time and
-report file in a nested collapsed block in the operations issue. It makes no
-Azure changes. The report is evidence, not a baseline; the supervisor commits it to
-`samples/hello-world/evaluation/hello-v1.hello-explorer.report.json` and records
-the result in `evaluationResults` of the model in `config/models/register.yaml`.
+runs the same script. It makes no Azure changes. The report is evidence, not a
+baseline.
 Both commands accept `--cases base-supported,stop-missing-input --repeats 1 --trace`
 for a diagnostic run. Case identifiers are comma-separated (at most eight), and
 repeats must be between one and five. Reducing cases or overriding repeats writes

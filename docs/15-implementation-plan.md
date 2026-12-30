@@ -76,7 +76,6 @@ agents-on-the-critical-path/
 │   └── flux/                      Flux sources and kustomizations
 ├── tests/                         Basic tests (section 15.7)
 ├── scripts/                       Deployment, verification and teardown scripts
-├── reviews/                       External reviews of the guidance and their disposition
 ├── tools/diagrams/                Scripts that generate the diagrams in docs/images
 └── LICENSE                        MIT License
 ```

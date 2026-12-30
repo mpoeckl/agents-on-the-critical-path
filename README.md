@@ -85,12 +85,11 @@ agents-on-the-critical-path/
 ├── deploy/               Kubernetes manifests and GitOps configuration for the local zone
 ├── tests/                Basic tests of the framework
 ├── scripts/              Deployment and verification scripts
-├── reviews/              External reviews of the guidance and their disposition
 ├── tools/diagrams/       Scripts that generate the diagrams in docs/images
 └── LICENSE               MIT License
 ```
 
-Each folder listed above, except `reviews/`, holds a README that describes its content.
+Each folder listed above holds a README that describes its content.
 
 ## Scope and limits
 
