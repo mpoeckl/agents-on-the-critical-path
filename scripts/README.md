@@ -97,9 +97,9 @@ only a sanitised error code, not the Azure CLI message.
 
 When a command exits 75, rerun it to resume from Azure state.
 
-The 00:00 UTC nightly stop deallocates Tier A nodes and other regular virtual
-machines in the test environment. It does not stop Tier B Azure Local hosts or
-their site resources.
+Some subscriptions schedule regular virtual machines, including the build
+machine and Tier A nodes, to be deallocated. A Tier A site whose node was
+stopped is removed and deployed again.
 
 ## Azure operations command table
 

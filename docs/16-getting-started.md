@@ -82,11 +82,11 @@ From the repository root, run `./deploy.sh up` to deploy all Tier A layers. Add 
 | Step | Command | Result | Duration in the reference test subscription |
 | --- | --- | --- | --- |
 | 1 | `./deploy.sh setup-check` | Checks preparation and quotas without changes | Deadline 10 minutes |
-| 2 | `./deploy.sh platform-up` | Shared platform: Service Bus, private registry, build machine, Key Vault, private DNS and resolver | About 8 to 10 minutes for a new platform |
-| 3 | `./deploy.sh mirror-images`, then `./deploy.sh registry-check` | Imports the pinned site images and charts into the private registry and checks that only the build machine reaches it | About 18 to 22 minutes |
-| 4 | `./deploy.sh build-release` | Builds and publishes a signed release on the build machine; the result names the release version | About 9 to 11 minutes |
-| 5 | `./deploy.sh cloud-zone-up <version>`, then `./deploy.sh cloud-smoke` | Cloud zone and a smoke test of its model endpoints | About 50 to 55 minutes for a new cloud zone; about 20 to 25 minutes for an update |
-| 6 | `./deploy.sh site-up <run> <version>` | A Tier A site under the run ID `<run>`; an optional third argument selects the profile (`lean`, `gpu` or `fidelity`; the test deploys `lean`) | About 25 to 35 minutes for a new site; about 18 to 22 minutes for an update |
+| 2 | `./deploy.sh platform-up` | Shared platform: Service Bus, private registry, build machine, Key Vault, private DNS and resolver | About 9 minutes for a new platform |
+| 3 | `./deploy.sh mirror-images`, then `./deploy.sh registry-check` | Imports the pinned site images and charts into the private registry and checks that only the build machine reaches it | About 20 minutes |
+| 4 | `./deploy.sh build-release` | Builds and publishes a signed release on the build machine; the result names the release version | About 10 minutes |
+| 5 | `./deploy.sh cloud-zone-up <version>`, then `./deploy.sh cloud-smoke` | Cloud zone and a smoke test of its model endpoints | About 52 minutes for a new cloud zone; about 23 minutes for an update |
+| 6 | `./deploy.sh site-up <run> <version>` | A Tier A site under the run ID `<run>`; an optional third argument selects the profile (`lean`, `gpu` or `fidelity`; the test deploys `lean`) | About 30 minutes for a new site; about 20 minutes for an update |
 
 For authenticated Docker Hub imports in step 3, set both `CP_DOCKERHUB_USERNAME` and
 `CP_DOCKERHUB_TOKEN` to non-empty values in the operator shell. Obtain the token securely without

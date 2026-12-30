@@ -103,19 +103,13 @@ site, configures its SQL Server and succeeds when every Flux configuration is
 `/azure tier-b-site-down <run>` to remove only the nested site, or finish the
 run with `/azure tier-b-down <run>` to remove the site and host.
 
-For the recorded acceptance, Tier B run `r13b0a1` updated to release `7bcbe12-845` on 13 December 2026 using automatic site-up continuation.
+The ingress preserves the client address with `externalTrafficPolicy: Local`; the pod-network probe is informational and the operator-node probe determines the ingress verdict.
 
-End-to-end run `te1b10a` passed all 27 Tier A checks on 14 December.
+The policy check tests Gatekeeper admission with a temporary assignment, which it removes afterwards. The site stack omits the extension by default. The audit diagnostic checks delivery to the resource-specific `ArcK8sAuditAdmin` table and the cluster's diagnostic setting.
 
-The ingress fix preserves the client address with `externalTrafficPolicy: Local`; the pod-network probe is informational and the operator-node probe determines the ingress verdict.
+For Tier B, continuation resumes the run and skips completed stages. If the command prints a manual continuation command, check `./deploy.sh tier-b-status <run>` and continue only when the reported state and printed reason allow it.
 
-The policy probe fix makes the Gatekeeper denial observable: policy extension `1.21.0` admitted the probe without the temporary constraint and `K8sAzureV2ContainerAllowedImages` denied it with the constraint; the assignment was removed. The site stack omits the extension by default.
-
-Delivery of Kubernetes audit writes passed on 11 December: 39 records reached the case-sensitive table `ArcK8sAuditAdmin`. The corrected read on 14 December confirmed that the connected cluster's `kubernetes-audit` setting enabled `kube-audit-admin` for the platform workspace. The preceding 24 hours had 545 records in `ArcK8sAuditAdmin`, latest at 08:40 UTC; `ArcK8sAudit` and `ArcK8sControlPlane` were empty and `AzureDiagnostics` was absent. The setting response did not report a destination type; the resource-specific table evidence is consistent with the site's `Dedicated` destination.
-
-For Tier B, continuation resumes the run and skips completed stages. If continuation starts automatically, wait for the workflow result. If the command prints a manual continuation command instead, post it only after checking `/azure tier-b-status <run>` and only when the reported state and printed reason allow it. Do not retry blindly.
-
-The nightly stop applies to regular VMs, not the Tier B host or nested Azure Local site. If the external stop schedule stops a Tier A node, remove that stopped site and deploy it again under a new run ID. Every Tier B run still ends with `/azure tier-b-down`.
+Some subscriptions schedule regular virtual machines, including the build machine and Tier A site nodes, to be deallocated. If a Tier A node is stopped, remove that site and deploy it again.
 
 See the [test environment](../docs/12-test-environment.md) and
 [deployment and operations](../docs/13-deployment-and-operations.md) guidance
