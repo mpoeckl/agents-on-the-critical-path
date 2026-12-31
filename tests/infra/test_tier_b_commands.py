@@ -401,6 +401,8 @@ elif args[:3] == ["role", "assignment", "list"]:
     if os.environ["AZ_ROLE_LIST_FAIL"] == "true":
         raise SystemExit(3)
     if "--assignee-object-id" in args:
+        if os.environ.get("AZ_CALLER_ROLE_LIST_FAIL") == "true":
+            raise SystemExit(3)
         print(os.environ.get("AZ_CALLER_ROLES", json.dumps([{
             "scope": "/subscriptions/sub/resourceGroups/rg",
             "roleDefinitionId": "/providers/Microsoft.Authorization/roleDefinitions/"
@@ -2926,11 +2928,36 @@ tier_b_privileged_role_preflight
         check=False,
         timeout=10,
     )
-    assert (result.returncode == 0) is (not condition), result.stdout + result.stderr
-    assert (
+    assert result.returncode == (0 if not condition else 3), result.stdout + result.stderr
+    requirement = (
         "unconditioned Owner, User Access Administrator, or Role Based Access Control Administrator"
-        in result.stdout
     )
+    assert (requirement in result.stdout) is bool(condition)
+
+
+def test_tier_b_privileged_role_preflight_reports_unreadable_caller_assignments(
+    tmp_path: Path,
+) -> None:
+    scope = "/subscriptions/sub/resourceGroups/rg"
+    env = _environment(
+        tmp_path,
+        role_assignments=[
+            {
+                "scope": scope,
+                "principalId": PROVIDER_ID,
+                "roleDefinitionName": "Owner",
+                "roleDefinitionId": (
+                    "/providers/Microsoft.Authorization/roleDefinitions/"
+                    "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"
+                ),
+            }
+        ],
+    )
+    env["AZ_CALLER_ROLE_LIST_FAIL"] = "true"
+    result = _run(f"tier-b-down --preflight {RUN}", env)
+    assert result.returncode == 3
+    assert "Could not read the signed-in principal's role assignments" in result.stdout
+    assert "unconditioned Owner" not in result.stdout
 
 
 def test_tier_b_privileged_role_stops_before_site_or_tag_mutation(tmp_path: Path) -> None:
