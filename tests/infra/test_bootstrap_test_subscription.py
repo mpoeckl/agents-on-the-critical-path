@@ -1321,7 +1321,11 @@ def test_deployment_check_requires_exact_rbac_condition(environment: dict[str, s
 
 @pytest.mark.parametrize(
     "scope",
-    ["/", "/providers/Microsoft.Management/managementGroups/root"],
+    [
+        "/",
+        "/providers/Microsoft.Management/managementGroups/root",
+        f"/subscriptions/{SUBSCRIPTION}",
+    ],
 )
 def test_deployment_check_accepts_inherited_owner(environment: dict[str, str], scope: str) -> None:
     _deployment_role_set(environment)

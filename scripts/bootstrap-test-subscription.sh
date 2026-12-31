@@ -10,8 +10,8 @@
 # Control Administrator. A Role Based Access Control Administrator assignment
 # must be unconditioned or use the exact restrictive condition created below.
 # Setup and removal keep the preparation requirement; check validates deployment
-# access. The optional subscription
-# purge role is required only by commands that purge soft-deleted resources.
+# access. The optional subscription purge role is required only by commands
+# that purge soft-deleted resources.
 # Other prerequisites: az, bicep, python3, openssl, timeout and jq. Tier B setup
 # requires directory read access to its service principals. Federation setup
 # (--github-federation) also needs curl and the GitHub CLI signed in with
