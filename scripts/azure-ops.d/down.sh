@@ -44,6 +44,17 @@ main() {
   while IFS= read -r run; do
     [ -n "$run" ] || continue
     cp_run_id_ok "$run" || cp_fail "A deployment stack has an invalid run ID."
+  done <<<"$site_runs"
+  while IFS= read -r run; do
+    [ -n "$run" ] || continue
+    cp_run_id_ok "$run" || cp_fail "A Tier B stack has an invalid run ID."
+    bash "$(dirname "${BASH_SOURCE[0]}")/tier-b-down.sh" --preflight "$run" || return $?
+  done <<<"$tier_b_runs"
+  if [ "$all" = true ] && [ "${CP_ASSUME_YES:-false}" = true ]; then
+    bash "$(dirname "${BASH_SOURCE[0]}")/vault-remove.sh" --preflight || return $?
+  fi
+  while IFS= read -r run; do
+    [ -n "$run" ] || continue
     run_step site-down "$run"
   done <<<"$site_runs"
 

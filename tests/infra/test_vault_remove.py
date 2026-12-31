@@ -52,6 +52,12 @@ elif args[:3] == ["backup", "protection", "disable"]:
     state["items"] = [i for i in state["items"] if i["id"] != target]
 elif args[:3] == ["backup", "vault", "delete"]:
     state["vaults"] = []
+elif args[:2] == ["account", "show"]:
+    print(json.dumps({"user": {"type": "servicePrincipal", "name": "test-principal"}}))
+elif args[:3] == ["ad", "sp", "show"]:
+    print("22222222-2222-2222-2222-222222222222")
+elif args[:3] == ["role", "assignment", "list"]:
+    print(json.dumps(state["roles"]))
 with open(state_file, "w") as file:
     json.dump(state, file)
 """,
@@ -68,6 +74,16 @@ with open(state_file, "w") as file:
                 "items": [],
                 "containers": [],
                 "soft_state": "Enabled",
+                "roles": [
+                    {
+                        "roleDefinitionId": (
+                            "/subscriptions/"
+                            f"{SUB}/providers/Microsoft.Authorization/roleDefinitions/"
+                            "b24988ac-6180-42a0-ab88-20f7382dd24c"
+                        ),
+                        "scope": VAULT,
+                    }
+                ],
             }
         ),
         encoding="utf-8",
@@ -77,6 +93,7 @@ with open(state_file, "w") as file:
         "AZURE_SUBSCRIPTION_ID": SUB,
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "eastus",
+        "CP_DEPLOYER_OBJECT_ID": "22222222-2222-2222-2222-222222222222",
         "STATE_FILE": str(state),
         "CALLS": str(tmp_path / "calls"),
         "CP_AZ_RETRY_DELAYS": "0 0 0",
@@ -140,6 +157,73 @@ def test_removes_active_and_soft_items_in_order(azure: tuple[dict[str, str], Pat
     deleted = operations.index(["backup", "protection", "disable"], active + 1)
     vault = operations.index(["backup", "vault", "delete"])
     assert active < undelete < deleted < vault
+
+
+def test_backup_contributor_alone_cannot_delete_vault(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    data["items"] = [item("active")]
+    data["roles"] = [
+        {
+            "roleDefinitionId": (
+                "/subscriptions/"
+                f"{SUB}/providers/Microsoft.Authorization/roleDefinitions/"
+                "5e467623-bb1f-42f4-a55d-6e525e11384b"
+            ),
+            "scope": VAULT,
+        }
+    ]
+    state.write_text(json.dumps(data))
+    env["CP_ASSUME_YES"] = "true"
+    result = run(env)
+    assert result.returncode == 3
+    assert "Backup Contributor alone cannot delete the vault" in result.stdout + result.stderr
+    assert json.loads(state.read_text()) == data
+    mutations = (
+        ["backup", "vault", "backup-properties", "set"],
+        ["backup", "protection", "undelete"],
+        ["backup", "protection", "disable"],
+        ["backup", "vault", "delete"],
+    )
+    assert not any(c[: len(mutation)] == mutation for c in calls(env) for mutation in mutations)
+
+
+def test_vault_preflight_accepts_owner_and_is_read_only(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    env, state = azure
+    data = json.loads(state.read_text())
+    data["roles"] = [
+        {
+            "roleDefinitionId": (
+                "/subscriptions/"
+                f"{SUB}/providers/Microsoft.Authorization/roleDefinitions/"
+                "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"
+            ),
+            "scope": f"/subscriptions/{SUB}/resourceGroups/rg-test",
+        }
+    ]
+    state.write_text(json.dumps(data))
+    result = subprocess.run(
+        ["/bin/bash", str(COMMAND), "--preflight"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(state.read_text()) == data
+    assert any(c[:3] == ["role", "assignment", "list"] for c in calls(env))
+    mutations = (
+        ["backup", "vault", "backup-properties", "set"],
+        ["backup", "protection", "undelete"],
+        ["backup", "protection", "disable"],
+        ["backup", "vault", "delete"],
+    )
+    assert not any(c[: len(mutation)] == mutation for c in calls(env) for mutation in mutations)
 
 
 def test_does_not_read_other_group(azure: tuple[dict[str, str], Path]) -> None:

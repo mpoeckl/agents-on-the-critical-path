@@ -9,7 +9,11 @@ declare -a TIER_B_ROLE_PRINCIPALS=()
 
 tier_b_read_localbox_principals() {
   local tags provider_id
-  tier_b_save_localbox_principals || return 1
+  if [ "${1:-}" = --read-only ]; then
+    tier_b_localbox_principals || return 1
+  else
+    tier_b_save_localbox_principals || return 1
+  fi
   TIER_B_ROLE_PRINCIPALS=("${TIER_B_PRINCIPALS[@]}")
   tags="$(az group show --name "$RG_SITE" --query tags -o json --only-show-errors)" || {
     echo "Could not read resource group tags for LocalBox role cleanup."
@@ -22,6 +26,76 @@ tier_b_read_localbox_principals() {
     TIER_B_ROLE_PRINCIPALS+=("$provider_id")
   fi
   TIER_B_ROLE_CLEANUP=true
+}
+
+tier_b_privileged_role_preflight() {
+  local scope assignments principal_json account user_type principal account_name authorised target_kind
+  local privileged condition
+  local -a assignment_args=()
+  scope="$(az group show --name "$RG_SITE" --query id -o tsv --only-show-errors)" || return 1
+  assignments="$(az role assignment list --scope "$scope" --fill-principal-name false \
+    -o json --only-show-errors)" || {
+    echo "Could not list role assignments at the resource group scope; LocalBox cleanup is incomplete."
+    return 1
+  }
+  principal_json="$(printf '%s\n' "${TIER_B_ROLE_PRINCIPALS[@]}" | jq -Rsc 'split("\n") | map(ascii_downcase)')"
+  if ! jq -e 'type == "array"' <<<"$assignments" >/dev/null; then
+    echo "Could not validate the LocalBox role assignment inventory."
+    return 1
+  fi
+  target_kind="$(jq -er --arg scope "${scope,,}" --argjson principals "$principal_json" '
+    [.[] | select((.scope // "" | ascii_downcase) == $scope)
+      | select((.principalId // "" | ascii_downcase) as $p | $principals | index($p) != null)] as $targets
+    | if ($targets | length) == 0 then "none"
+      elif any($targets[];
+        ((.roleDefinitionId // "" | ascii_downcase | split("/") | last)
+          | test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$") | not))
+        then error("Missing role definition ID")
+      elif any($targets[];
+        (((.roleDefinitionName // "" | ascii_downcase) as $name
+          | ["owner", "user access administrator", "role based access control administrator"] | index($name) != null)
+         or ((.roleDefinitionId | ascii_downcase | split("/") | last) as $id
+          | ["8e3af657-a8ff-443c-a75c-2fe8c4bcb635", "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9",
+             "f58310d9-a9f6-439a-9e8d-f62e7b41a168"] | index($id) != null)))
+        then "privileged" else "ordinary" end' <<<"$assignments" 2>/dev/null)" || {
+    echo "Could not validate the LocalBox role assignment inventory."
+    return 1
+  }
+  [ "$target_kind" != none ] || return 0
+  if [ "$target_kind" = privileged ]; then
+    echo "Privileged LocalBox role removal requires unconditioned Owner, User Access Administrator, or Role Based Access Control Administrator at the resource group or an inherited scope."
+  else
+    echo "LocalBox role removal requires unconditioned Owner, User Access Administrator, or Role Based Access Control Administrator, or Role Based Access Control Administrator with the setup condition, at the resource group or an inherited scope."
+  fi
+  account="$(az account show -o json --only-show-errors 2>/dev/null)" || return 1
+  user_type="$(jq -er '.user.type | select(. == "user" or . == "servicePrincipal")' <<<"$account")" || return 1
+  if [ -n "${CP_DEPLOYER_OBJECT_ID:-}" ]; then
+    principal="$CP_DEPLOYER_OBJECT_ID"
+  elif [ "$user_type" = user ]; then
+    principal="$(az ad signed-in-user show --query id -o tsv --only-show-errors 2>/dev/null)" || return 1
+  else
+    account_name="$(jq -er '.user.name | select(type == "string" and length > 0)' <<<"$account")" || return 1
+    principal="$(az ad sp show --id "$account_name" --query id -o tsv --only-show-errors 2>/dev/null)" || return 1
+  fi
+  [[ "$principal" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || return 1
+  assignment_args=(role assignment list --assignee-object-id "$principal" --scope "$scope"
+    --include-inherited --fill-principal-name false)
+  if [ "$user_type" = user ]; then assignment_args+=(--include-groups); fi
+  authorised="$(az "${assignment_args[@]}" -o json --only-show-errors 2>/dev/null)" || return 1
+  privileged="8e3af657-a8ff-443c-a75c-2fe8c4bcb635, 18d7d88d-d35e-4fb5-a5c3-7773c20a72d9, f58310d9-a9f6-439a-9e8d-f62e7b41a168"
+  condition="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAllValues:GuidNotEquals {${privileged}})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAllValues:GuidNotEquals {${privileged}}))"
+  jq -e --arg scope "${scope,,}" --arg kind "$target_kind" --arg setup "$condition" '
+    type == "array" and any(.[];
+      (((.scope // "" | ascii_downcase) as $s |
+        $s == $scope or $s == ( $scope | split("/resourcegroups/")[0]) or $s == "/" or
+        ($s | startswith("/providers/microsoft.management/managementgroups/")))) and
+      ((.roleDefinitionId // "" | ascii_downcase | split("/") | last) as $id |
+        ((["8e3af657-a8ff-443c-a75c-2fe8c4bcb635", "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9",
+           "f58310d9-a9f6-439a-9e8d-f62e7b41a168"] | index($id) != null)
+         and ((.condition // "") == ""))
+        or ($kind == "ordinary" and $id == "f58310d9-a9f6-439a-9e8d-f62e7b41a168"
+            and .condition == $setup and .conditionVersion == "2.0"))
+    )' <<<"$authorised" >/dev/null
 }
 
 tier_b_remove_localbox_roles() {
@@ -160,8 +234,10 @@ tier_b_gate_or_finish() {
 }
 
 main() {
+  local preflight=false
+  if [ "${1:-}" = --preflight ]; then preflight=true; shift; fi
   [ "$#" -eq 1 ] || {
-    echo "Usage: ./deploy.sh tier-b-down <run>"
+    echo "Usage: tier-b-down [--preflight] <run>"
     return 1
   }
   cp_run_id_ok "$1" || {
@@ -175,6 +251,9 @@ main() {
   TIER_B_STACK="$(tier_b_stack_name "$run")"
   CP_RUN_ID="$run"
   export CP_RUN_ID
+  tier_b_read_localbox_principals --read-only || return 1
+  tier_b_privileged_role_preflight || return 1
+  [ "$preflight" = false ] || return 0
   tier_b_read_localbox_principals || return 1
   site_stack="cp-tierb-site-${run}"
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
