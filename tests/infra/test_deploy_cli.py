@@ -27,6 +27,23 @@ elif [ "$1 $2 $3" = "stack group list" ]; then
   printf '%s\\n' "${AZ_STACKS_JSON:-[]}"
 elif [ "$1 $2" = "resource list" ]; then
   printf '%s\\n' "${AZ_RESOURCES_JSON:-[]}"
+elif [ "$1 $2" = "group show" ]; then
+  if [ -f "$HOME/up-state.json" ]; then cat "$HOME/up-state.json"; else echo '{"tags":{}}'; fi
+elif [ "$1 $2" = "tag update" ]; then
+  if [ "${CP_FAIL_COMPLETED:-false}" = true ] && [[ " $* " == *" cpUpStatus=completed "* ]]; then
+    exit 1
+  fi
+  if [[ " $* " == *" --operation Delete "* ]]; then
+    echo '{"tags":{}}' >"$HOME/up-state.json"
+  else
+    tags='{}'
+    for arg in "$@"; do
+      case "$arg" in
+        cpUp*=*) tags="$(jq --arg k "${arg%%=*}" --arg v "${arg#*=}" '. + {($k):$v}' <<<"$tags")" ;;
+      esac
+    done
+    jq -n --argjson tags "$tags" '{tags:$tags}' >"$HOME/up-state.json"
+  fi
 fi
 """,
         encoding="utf-8",
@@ -84,6 +101,9 @@ if [ -n "${CP_GENERATION_CALLS:-}" ]; then
 fi
 step="${1##*/}"
 step="${step%.sh}"
+if [ "$step" = "build-release" ] && [ -n "${CP_BUILD_CALLS:-}" ]; then
+  printf '%s\\t%s\\n' "$CP_RELEASE_NUMBER" "$CP_RUN_ID" >>"$CP_BUILD_CALLS"
+fi
 printf '%s' "$step" >>"$CP_STEP_CALLS"
 shift
 printf '\\t%s' "$@" >>"$CP_STEP_CALLS"
@@ -93,6 +113,24 @@ if [ "$step" = "${CP_STEP_SLEEP:-}" ]; then
 fi
 if [ "$step" = "verify-empty" ]; then
   printf 'Resource group rg-test is empty.\\n'
+fi
+if [ "$step" = "vault-remove" ] && [ -n "${CP_VAULT_CALLS:-}" ]; then
+  printf '%s\\t%s\\n' "${CP_ASSUME_YES:-false}" "${CP_VAULT_SKIP_VERIFY:-false}" \
+    >>"$CP_VAULT_CALLS"
+fi
+if [ "$step" = "vault-remove" ] && [ "${CP_VAULT_PRESENT:-false}" = true ]; then
+  printf 'Recovery Services vault: vault1\\n'
+  if [ "${CP_VAULT_MANUAL:-false}" = true ]; then
+    printf '  manual: MAB mars-server\\n'
+    printf 'Manual fallback: section 16.6 of docs/16-getting-started.md.\\n'
+  else
+    printf 'Next: ./deploy.sh --yes vault-remove\\n'
+  fi
+fi
+if [ "$step" = "vault-remove" ] && [ -n "${CP_VAULT_FAKE_STATUS:-}" ]; then
+  printf 'Backup retention blocks deletion until 2027-02-20.\\n'
+  printf 'Resume with ./deploy.sh --yes vault-remove\\n'
+  exit "$CP_VAULT_FAKE_STATUS"
 fi
 if [ "$step" = "${CP_STEP_FAILURE:-}" ]; then
   status="${CP_STEP_STATUS:-1}"
@@ -265,7 +303,7 @@ def deployment_config(tmp_path: Path, *, run: str | None = None) -> Path:
         "AZURE_SUBSCRIPTION_ID=active-subscription\n"
         "AZURE_LOCATION=eastus\n"
         "AZURE_RESOURCE_GROUP=rg-test\n"
-        "CP_RELEASE_VERSION=release-1\n" + (f"\nCP_RUN_ID={run}\n" if run else ""),
+        "CP_RELEASE_NUMBER=release-1\n" + (f"\nCP_RUN_ID={run}\n" if run else ""),
         encoding="utf-8",
     )
     return config
@@ -601,6 +639,7 @@ def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict
         'case "$*" in\n'
         '  "account show --query id"*) echo active-subscription ;;\n'
         '  "version --output json") echo \'{"azure-cli":"2.70.0"}\' ;;\n'
+        '  "group show --name"*" -o json "*) echo \'{"tags":{}}\' ;;\n'
         '  "group show --name"*) echo "$AZ_GROUP_ID" ;;\n'
         '  "stack group show"*) echo g123abc ;;\n'
         '  "keyvault list-deleted"*) printf "%s\\n" "$AZ_DELETED_KV" ;;\n'
@@ -676,6 +715,7 @@ def test_missing_stacks_only_conflict_when_generation_is_known(
         'case "$*" in\n'
         '  "account show --query id"*) echo active-subscription ;;\n'
         '  "version --output json") echo \'{"azure-cli":"2.70.0"}\' ;;\n'
+        '  "group show --name"*" -o json "*) echo \'{"tags":{}}\' ;;\n'
         '  "group show --name"*) echo "$AZ_GROUP_ID" ;;\n'
         '  "stack group show"*) echo "(DeploymentStackNotFound) not found" >&2; exit 1 ;;\n'
         '  "keyvault list-deleted"*) echo "$AZ_DELETED_KV" ;;\n'
@@ -731,6 +771,102 @@ def test_up_uses_documented_order_and_prints_run_and_version(
     assert len(set(generation_calls.read_text().splitlines())) == 1
     assert "Run ID: r" in result.stdout
     assert "Release version: release-1" in result.stdout
+
+
+def test_up_resumes_persisted_release_and_run(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    build_calls = tmp_path / "builds.txt"
+    cli_env["CP_BUILD_CALLS"] = str(build_calls)
+    fake_date = tmp_path / "date"
+    fake_date.write_text(
+        '#!/bin/bash\nif [ "$*" = "-u +%Y%m%d%H%M" ]; then echo "$FAKE_CLOCK"; '
+        'else exec /bin/date "$@"; fi\n',
+        encoding="utf-8",
+    )
+    fake_date.chmod(0o755)
+    cli_env["FAKE_CLOCK"] = "202612301100"
+    config = deployment_config(tmp_path)
+    config.write_text(config.read_text().replace("CP_RELEASE_NUMBER=release-1\n", ""))
+    cli_env.update({"CP_STEP_FAILURE": "site-up", "CP_STEP_STATUS": "75"})
+    first = run_deploy(["--max-minutes", "1", "--config", str(config), "up"], cli_env)
+    assert first.returncode == 75, first.stdout + first.stderr
+    state = json.loads((tmp_path / "up-state.json").read_text())["tags"]
+    assert state["cpUpStatus"] == "incomplete"
+    assert f"./deploy.sh --max-minutes 1 --config {config} up" in first.stdout
+    cli_env.pop("CP_STEP_FAILURE")
+    cli_env["FAKE_CLOCK"] = "202612301200"
+    second = run_deploy(["--config", str(config), "up"], cli_env)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert (
+        f"Resuming release {state['cpUpReleaseVersion']}, run {state['cpUpRunId']}" in second.stdout
+    )
+    sites = [
+        line.split("\t") for line in calls.read_text().splitlines() if line.startswith("site-up")
+    ]
+    assert len(sites) == 2
+    assert all(line[1:] == [state["cpUpRunId"], state["cpUpReleaseVersion"]] for line in sites)
+    assert (
+        build_calls.read_text().splitlines()
+        == [f"{state['cpUpReleaseVersion']}\t{state['cpUpRunId']}"] * 2
+    )
+    assert json.loads((tmp_path / "up-state.json").read_text())["tags"]["cpUpStatus"] == "completed"
+
+
+def test_up_override_and_unfinished_commit_guard(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    config = deployment_config(tmp_path)
+    config.write_text(config.read_text().replace("CP_RELEASE_NUMBER=release-1\n", ""))
+    cli_env["CP_STEP_FAILURE"] = "check"
+    first = run_deploy(["--config", str(config), "up"], cli_env)
+    assert first.returncode == 1
+    state = json.loads((tmp_path / "up-state.json").read_text())["tags"]
+    before = calls.read_text()
+    cli_env["CP_SOURCE_COMMIT"] = "b" * 40
+    blocked = run_deploy(["--config", str(config), "up"], cli_env)
+    assert blocked.returncode == 1
+    assert state["cpUpRunId"] in blocked.stderr
+    assert calls.read_text() == before
+    cli_env.pop("CP_STEP_FAILURE")
+    cli_env["CP_RELEASE_NUMBER"] = "override-1"
+    overridden = run_deploy(["--config", str(config), "up"], cli_env)
+    assert overridden.returncode == 0, overridden.stdout + overridden.stderr
+    assert (
+        json.loads((tmp_path / "up-state.json").read_text())["tags"]["cpUpReleaseVersion"]
+        == "override-1"
+    )
+    removed = run_deploy(["--config", str(config), "down"], cli_env)
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    assert json.loads((tmp_path / "up-state.json").read_text())["tags"] == {}
+
+
+def test_up_reports_completion_state_write_failure(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    install_step_fake(tmp_path, cli_env)
+    cli_env["CP_FAIL_COMPLETED"] = "true"
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "up"], cli_env)
+    assert result.returncode == 1
+    assert "Deployment finished, but its state could not be marked completed" in result.stderr
+    assert "./deploy.sh down" in result.stderr
+    assert (
+        json.loads((tmp_path / "up-state.json").read_text())["tags"]["cpUpStatus"] == "incomplete"
+    )
+
+
+def test_up_explicit_run_id_alone_replaces_stored_run(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    install_step_fake(tmp_path, cli_env)
+    config = deployment_config(tmp_path)
+    config.write_text(config.read_text().replace("CP_RELEASE_NUMBER=release-1\n", ""))
+    cli_env["CP_STEP_FAILURE"] = "check"
+    assert run_deploy(["--config", str(config), "up"], cli_env).returncode == 1
+    original = json.loads((tmp_path / "up-state.json").read_text())["tags"]
+    cli_env.pop("CP_STEP_FAILURE")
+    cli_env["CP_RUN_ID"] = "rabcdef"
+    result = run_deploy(["--config", str(config), "up"], cli_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = json.loads((tmp_path / "up-state.json").read_text())["tags"]
+    assert original["cpUpRunId"] != "rabcdef"
+    assert state["cpUpRunId"] == "rabcdef"
 
 
 def test_up_stops_at_first_failed_step(tmp_path: Path, cli_env: dict[str, str]) -> None:
@@ -861,6 +997,7 @@ def test_down_removes_runs_and_stacks_in_dependency_order(
         "tier-b-down",
         "cloud-zone-down",
         "platform-down",
+        "vault-remove",
         "status",
         "sweep",
         "soft-deleted",
@@ -890,6 +1027,65 @@ def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, s
     ]
 
 
+def test_down_failed_site_removal_preserves_state(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    install_step_fake(tmp_path, cli_env)
+    state = {"tags": {"cpUpRunId": "r123456"}}
+    (tmp_path / "up-state.json").write_text(json.dumps(state), encoding="utf-8")
+    cli_env.update(
+        {
+            "CP_STEP_FAILURE": "site-down",
+            "AZ_STACKS_JSON": '[{"name":"cp-site-r123456","tags":{"run":"r123456"}}]',
+        }
+    )
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "down"], cli_env)
+    assert result.returncode == 1
+    assert json.loads((tmp_path / "up-state.json").read_text()) == state
+
+
+def test_down_all_clears_state(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    install_step_fake(tmp_path, cli_env)
+    (tmp_path / "up-state.json").write_text(
+        json.dumps({"tags": {"cpUpRunId": "r123456"}}), encoding="utf-8"
+    )
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "down", "--all"], cli_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads((tmp_path / "up-state.json").read_text())["tags"] == {}
+
+
+@pytest.mark.parametrize(
+    ("manual", "expected"),
+    [
+        (False, "Next: ./deploy.sh --yes vault-remove"),
+        (True, "Next: complete the manual fallback in section 16.6 before vault removal."),
+    ],
+)
+def test_down_all_preview_reports_next_vault_action(
+    tmp_path: Path, cli_env: dict[str, str], manual: bool, expected: str
+) -> None:
+    install_step_fake(tmp_path, cli_env)
+    cli_env.update(
+        CP_VAULT_PRESENT="true",
+        CP_VAULT_MANUAL=str(manual).lower(),
+        CP_STEP_FAILURE="verify-empty",
+    )
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "down", "--all"], cli_env)
+    assert result.returncode == 1
+    assert result.stdout.rfind(expected) > result.stdout.rfind("Step: verify-empty")
+
+
+def test_down_all_streams_vault_exit_75_and_resume_line(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    install_step_fake(tmp_path, cli_env)
+    cli_env["CP_VAULT_FAKE_STATUS"] = "75"
+    result = run_deploy(
+        ["--yes", "--config", str(deployment_config(tmp_path)), "down", "--all"], cli_env
+    )
+    assert result.returncode == 75
+    assert "Backup retention blocks deletion until 2027-02-20." in result.stdout
+    assert "Resume with ./deploy.sh --yes vault-remove" in result.stdout
+
+
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
@@ -901,6 +1097,7 @@ def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, s
                 "tier-b-down",
                 "cloud-zone-down",
                 "platform-down",
+                "vault-remove",
                 "status",
                 "sweep",
                 "soft-deleted",
@@ -914,6 +1111,7 @@ def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, s
                 "tier-b-down",
                 "cloud-zone-down",
                 "platform-down",
+                "vault-remove",
                 "status",
                 "sweep",
                 "soft-deleted\tpurge",
@@ -926,6 +1124,8 @@ def test_down_scope_and_explicit_purge(
     tmp_path: Path, cli_env: dict[str, str], options: list[str], expected: list[str]
 ) -> None:
     calls = install_step_fake(tmp_path, cli_env)
+    vault_calls = tmp_path / "vault-calls.txt"
+    cli_env["CP_VAULT_CALLS"] = str(vault_calls)
     cli_env["AZ_STACKS_JSON"] = (
         '[{"name":"cp-site-r123456","tags":{"run":"r123456"}},'
         '{"name":"cp-tierb-r123456","tags":{}}]'
@@ -939,6 +1139,10 @@ def test_down_scope_and_explicit_purge(
         line.rstrip("\t") if line.startswith("soft-deleted") else line.split("\t", 1)[0]
         for line in actual
     ] == expected
+    if "--all" in options:
+        assert vault_calls.read_text() == "true\ttrue\n"
+    else:
+        assert not vault_calls.exists()
 
 
 def test_down_rejects_purge_without_all(tmp_path: Path, cli_env: dict[str, str]) -> None:

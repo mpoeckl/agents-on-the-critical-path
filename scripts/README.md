@@ -108,7 +108,9 @@ stopped is removed and deployed again.
 `whoami`, `quota`, `skus`, `models`, `rg` or `deployments`.
 `./deploy.sh prepare` prepares the subscription, and `./deploy.sh check` inspects it.
 `./deploy.sh down [--all [--purge]]` removes deployed runs; `--all` also removes
-the platform and cloud zone, and `--purge` explicitly purges soft-deleted resources.
+the platform and cloud zone, previews Recovery Services vault removal, and verifies
+cleanup. The vault removal preview is not approved unless global `--yes` is supplied.
+`--purge` explicitly purges soft-deleted resources.
 Two operators must not run mutating commands against the same resource group.
 Tier B policy checks support one operator per resource group, serialised by the
 local deployment lock. This lock does not coordinate operators on different machines.
@@ -130,6 +132,7 @@ local deployment lock. This lock does not coordinate operators on different mach
 | `./deploy.sh verify <run> [--tier-b]` | Runs the documented Tier A checks and optionally the Tier B checks in order. | Yes | |
 | `./deploy.sh verify-empty` | Verifies that the test resource group has no managed or unmanaged resources or orphaned role assignments. | No | |
 | `./deploy.sh down [--all [--purge]]` | Removes deployed runs, optionally removes all stacks and purges soft-deleted resources. | Yes | |
+| `./deploy.sh vault-remove` | Previews Recovery Services vault and backup-data removal by default; `./deploy.sh --yes vault-remove` deletes backup data and reports when retention prevents deletion. | Yes | 60 |
 | `./deploy.sh cloud-events <app or job> [<hours>]` | Lists the platform events of a cloud worker app or job from the platform workspace, by default of the last six hours. | No | 10 |
 | `./deploy.sh cloud-provision-logs [<execution>]` | Reports a cloud provisioning job execution, by default the latest: its state, its allowlisted provisioning lines and its platform events. | No | 15 |
 | `./deploy.sh cloud-smoke` | Runs the cloud-zone model endpoint smoke job. | Yes | 10 |

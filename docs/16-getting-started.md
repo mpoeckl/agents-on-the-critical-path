@@ -76,7 +76,7 @@ The configuration file contains unquoted `KEY=value` lines. Environment variable
 | `CP_VM_RUN_COMMAND_STALL_SECONDS` | No | `1200`; VM run command progress timeout |
 | `CP_NOTIFICATION_STALL_SECONDS` | No | `300`; notification progress timeout |
 | `CP_PROVISIONING_STALL_SECONDS` | No | `900`; provisioning progress timeout |
-| `CP_RELEASE_VERSION` | No | Derived from the source commit and current time; set a stable value before deployment if the same release must be resumed |
+| `CP_RELEASE_NUMBER` | No | Derived from the source commit and current time; `up` stores it in Azure for resumption |
 
 For authenticated Docker Hub imports, set both `CP_DOCKERHUB_USERNAME` and `CP_DOCKERHUB_TOKEN` in the operator shell, not in the file. Leave both unset for anonymous imports.
 
@@ -143,7 +143,7 @@ Run `./deploy.sh verify <run>` for the Tier A checks, including the end-to-end r
 
 The infrastructure guide lists further checks of the Tier A site (isolation, public exchange access, release signature and admission, telemetry, link loss and the incident drill); the order is in the [test session](../infra/README.md#test-session). Read-only commands locate the cause of a failure without changes: `./deploy.sh status`, `./deploy.sh site-diagnostics <run>`, `./deploy.sh site-flow-state <run>`, `./deploy.sh flow-diagnostics <minutes>`, `./deploy.sh tier-b-status <run>` and `./deploy.sh tier-b-site-diagnostics <run>`.
 
-Each command ends with `RESULT command=<command> status=<status> exit=<code>`. Exit code 4 means progress stalled; investigate with the read-only diagnostics before retrying. Exit code 75 means the operation is incomplete or interrupted, and the result includes a `resume` field. Resume with `./deploy.sh` and the printed arguments after checking the reported state. Deployment stages reconcile existing Azure state, and safe idempotent operations can be repeated; do not blindly repeat an operation that requests manual continuation. Set `CP_RELEASE_VERSION` before the first `up` and keep it unchanged when resuming: otherwise a later invocation derives a new release version and run ID.
+Each command ends with `RESULT command=<command> status=<status> exit=<code>`. Exit code 4 means progress stalled; investigate with the read-only diagnostics before retrying. Exit code 75 means the operation is incomplete or interrupted, and the result includes a `resume` field. Resume with the printed command after checking the reported state. Deployment stages reconcile existing Azure state, and safe idempotent operations can be repeated; do not blindly repeat an operation that requests manual continuation. `up` stores the release version, run ID and source commit on the resource group. A later `up` with the same commit resumes these values unless `CP_RELEASE_NUMBER` or `CP_RUN_ID` is set explicitly. An unfinished run from a different commit must be resumed using its original commit, removed with `down`, or explicitly overridden.
 
 ## 16.5 What the result shows
 
@@ -151,7 +151,7 @@ A passing run shows that the framework, the deployment units and the zone exchan
 
 ## 16.6 Remove the deployment
 
-Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform, sweep leftovers, list soft-deleted resources and check that the resource group is empty. `./deploy.sh down` without `--all` removes runs only. Run `./deploy.sh verify-empty` to repeat the resource and role-assignment check. The individual removal steps are:
+Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform, preview removal of any Recovery Services vault, sweep leftovers, list soft-deleted resources and check that the resource group is empty. The vault operation previews by default, including when invoked by `down --all`; use `./deploy.sh --yes down --all` to approve its actions. If the preview finds a vault, `down --all` prints the next command or manual fallback after verification. `./deploy.sh down` without `--all` removes runs only. Run `./deploy.sh verify-empty` to repeat the resource and role-assignment check. The individual removal steps are:
 
 | Step | Command | Removes |
 | --- | --- | --- |
@@ -159,41 +159,33 @@ Run `./deploy.sh down --all` to remove all runs, the cloud zone and the platform
 | 2 | `./deploy.sh tier-b-site-down <run>`, then `./deploy.sh tier-b-down <run>` | The Azure Local site, then the host and its resources. `tier-b-down` also removes the site |
 | 3 | `./deploy.sh cloud-zone-down` | The cloud zone, after the site runs are removed |
 | 4 | `./deploy.sh platform-down` | The platform, after the dependent stacks are removed |
-| 5 | `./deploy.sh status`, then `./deploy.sh sweep` | Lists leftovers, then removes stale or abandoned site runs |
-| 6 | `./deploy.sh soft-deleted` | Lists soft-deleted Key Vaults, Azure AI services accounts, API Management services and Log Analytics workspaces. `./deploy.sh soft-deleted purge` requires subscription-level rights; bootstrap can optionally grant the narrowly scoped purge role |
+| 5 | `./deploy.sh vault-remove` | Previews removal of a Recovery Services vault and its backup data. `./deploy.sh --yes vault-remove` acts and reports when retention prevents deletion |
+| 6 | `./deploy.sh status`, then `./deploy.sh sweep` | Lists leftovers, then removes stale or abandoned site runs |
+| 7 | `./deploy.sh soft-deleted` | Lists soft-deleted Key Vaults, Azure AI services accounts, API Management services and Log Analytics workspaces. `./deploy.sh soft-deleted purge` requires subscription-level rights; bootstrap can optionally grant the narrowly scoped purge role |
+| 8 | `./deploy.sh verify-empty` | Final resource and role-assignment check |
 
 `./deploy.sh down --all --purge` additionally requests purge of supported soft-deleted resources. Review the list first: some resources, including Azure Local vaults, require manual review and are not purged automatically.
 
-Azure Local provisioning started by the Tier B LocalBox deployment can leave a `Microsoft.RecoveryServices/vaults` resource named `RSVault-<suffix>` in the resource group. No `./deploy.sh` command currently removes this vault. After all deployment stacks are removed, find the vault and its protected items:
+No repository template declares a Recovery Services vault. A vault in the configured resource group is created outside the design, for example by an Azure service default or a backup policy. Review the `vault-remove` preview before using `./deploy.sh --yes vault-remove`. Azure CLI implements undelete and delete-backup-data operations for `AzureIaasVM`, which the command handles automatically. `AzureStorage` and `AzureWorkload` items are marked manual along with their registered containers, so the preview and removal preflight classify the item consistently. Other unsupported backup types and registered containers also require the manual fallback below. Retention blocks deletion with exit 75; rerun the printed command after the retention date.
+
+### Manual fallback
+
+Use the [Azure Backup vault deletion guidance](https://learn.microsoft.com/azure/backup/backup-azure-delete-vault) when the preview marks an item or container as `manual`. Confirm the configured resource group and vault name before each command. For unsupported item types, use the Azure portal to undelete soft-deleted data where available, stop protection and delete backup data. Wait for any retention period to expire. For registered servers and storage accounts, unregister each container after its backup items are removed. Use the reported management type and container name:
 
 ```bash
 RG='<resource-group>'
-az resource list --resource-group "$RG" \
-  --resource-type Microsoft.RecoveryServices/vaults \
-  --query '[].name' --output tsv
 VAULT='<vault-name>'
-for type in AzureIaasVM MAB AzureStorage AzureWorkload; do
-  az backup item list --resource-group "$RG" --vault-name "$VAULT" \
-    --backup-management-type "$type" \
-    --query '[].{item:name,resourceId:id}' --output table
-done
-```
-
-For each protected item, first confirm that its backup data can be deleted. Then stop protection and request backup-data deletion using its resource ID from the listing:
-
-```bash
-az backup protection disable --ids '<item-resource-id>' \
-  --delete-backup-data true --yes
-```
-
-This deletes recovery points. Azure Backup retains soft-deleted data for its configured retention period, 14 days by default; the vault cannot be deleted while protected or soft-deleted items remain. Wait until that period has elapsed and the vault reports no backup items, then delete the vault:
-
-```bash
+az backup item list --resource-group "$RG" --vault-name "$VAULT" \
+  --query '[].{item:name,resourceId:id}' --output table
+az backup container list --resource-group "$RG" --vault-name "$VAULT" \
+  --backup-management-type MAB --output table
+az backup container unregister --container-name '<container-name>' \
+  --backup-management-type MAB --resource-group "$RG" --vault-name "$VAULT" --yes
 az backup vault delete --resource-group "$RG" --name "$VAULT"
 ./deploy.sh verify-empty
 ```
 
-`verify-empty` must pass before the resource group is empty. This manual Recovery Services vault cleanup is an operations gap for a follow-up deployment command.
+Run `./deploy.sh verify-empty` after cleanup. It must pass before the resource group is empty.
 
 ### Troubleshooting Tier B removal
 

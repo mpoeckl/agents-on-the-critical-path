@@ -214,6 +214,7 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
     (fakebin / "python").chmod(0o755)
     bash_env = tmp_path / "bash-env"
     bash_env.write_text(
+        "unset SECONDS; SECONDS=0\n"
         "sleep() {\n"
         '  if [[ "$0" == */user_token_keys.sh ]]; then\n'
         '    /bin/sleep "$@"\n'

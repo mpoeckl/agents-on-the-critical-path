@@ -29,7 +29,7 @@ run_step() {
 }
 
 main() {
-  local tier_b=false run version
+  local tier_b=false run version status
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --tier-b) [ "$tier_b" = false ] || cp_fail "Duplicate --tier-b option."; tier_b=true ;;
@@ -40,14 +40,26 @@ main() {
   cp_validate_mirror_credentials || return 1
   cp_init
   cp_release_source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return $?
+  cp_up_state_read || return $?
+  if [ -z "${CP_RELEASE_NUMBER:-}${CP_RUN_ID:-}" ] && [ -n "$CP_UP_STORED_VERSION" ]; then
+    if [ "$CP_UP_STORED_COMMIT" = "$CP_SOURCE_COMMIT" ]; then
+      CP_RELEASE_NUMBER="$CP_UP_STORED_VERSION"
+      CP_RUN_ID="$CP_UP_STORED_RUN"
+      printf 'Resuming release %s, run %s\n' "$CP_RELEASE_NUMBER" "$CP_RUN_ID"
+    elif [ "$CP_UP_STORED_STATUS" = incomplete ]; then
+      printf 'Unfinished release %s, run %s. Resume with the stored commit, run ./deploy.sh down first, or set CP_RELEASE_NUMBER or CP_RUN_ID explicitly.\n' \
+        "$CP_UP_STORED_VERSION" "$CP_UP_STORED_RUN" >&2
+      return 1
+    fi
+  fi
   if [ -n "${CP_RELEASE_NUMBER:-}" ]; then
     version="$CP_RELEASE_NUMBER"
     cp_release_version_check "$version" || return $?
   else
     version="$(cp_release_default_version)" || return $?
     CP_RELEASE_NUMBER="$version"
-    export CP_RELEASE_NUMBER
   fi
+  export CP_RELEASE_NUMBER
   if [ -n "${CP_RUN_ID:-}" ]; then
     run="$CP_RUN_ID"
   else
@@ -57,6 +69,7 @@ main() {
   cp_run_id_ok "$run" || cp_fail "Invalid run ID."
   export CP_RUN_ID="$run"
   cp_release_preflight "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return $?
+  cp_up_state_write incomplete || return $?
   run_step check
   run_step platform-up
   run_step mirror-images
@@ -74,6 +87,11 @@ main() {
     fi
     run_step tier-b-site-up "$run" "$version"
   fi
+  cp_up_state_write completed || {
+    status=$?
+    echo "Deployment finished, but its state could not be marked completed. A new commit will be refused until ./deploy.sh down or an explicit CP_RELEASE_NUMBER or CP_RUN_ID is used." >&2
+    return "$status"
+  }
 }
 
 main "$@"

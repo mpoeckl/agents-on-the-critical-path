@@ -3,6 +3,8 @@
 # Removes deployed runs, optionally removes all stacks and purges soft-deleted resources.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+vault_temp=""
+trap 'if [ -n "${vault_temp:-}" ]; then rm -f -- "$vault_temp"; fi' EXIT
 
 run_step() {
   local step="$1"
@@ -12,7 +14,8 @@ run_step() {
 }
 
 main() {
-  local all=false purge=false
+  local all=false purge=false vault_preview="" vault_output="" vault_status=0 \
+    verify_status=0 manual_required=false
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --all) [ "$all" = false ] || cp_fail "Duplicate --all option."; all=true ;;
@@ -47,9 +50,24 @@ main() {
     run_step tier-b-down "$run"
   done <<<"$tier_b_runs"
 
+  cp_up_state_clear || return $?
   [ "$all" = true ] || return 0
   run_step cloud-zone-down
   run_step platform-down
+  printf '\nStep: vault-remove\n'
+  vault_temp="$(mktemp)" || return 1
+  vault_output="$vault_temp"
+  if CP_VAULT_SKIP_VERIFY=true bash "$(dirname "${BASH_SOURCE[0]}")/vault-remove.sh" 2>&1 |
+    tee "$vault_output"; then
+    vault_status=0
+  else
+    vault_status=$?
+  fi
+  vault_preview="$(<"$vault_output")"
+  rm -f -- "$vault_output"
+  vault_temp=""
+  (( vault_status == 0 )) || return "$vault_status"
+  grep -q '^  manual:' <<<"$vault_preview" && manual_required=true
   run_step status
   run_step sweep --all
   if [ "$purge" = true ]; then
@@ -57,7 +75,16 @@ main() {
   else
     run_step soft-deleted
   fi
-  run_step verify-empty
+  run_step verify-empty || verify_status=$?
+  if [ "${CP_ASSUME_YES:-false}" != true ] &&
+    grep -q '^Recovery Services vault:' <<<"$vault_preview"; then
+    if [ "$manual_required" = true ]; then
+      echo "Next: complete the manual fallback in section 16.6 before vault removal."
+    else
+      echo "Next: ./deploy.sh --yes vault-remove"
+    fi
+  fi
+  return "$verify_status"
 }
 
 main "$@"

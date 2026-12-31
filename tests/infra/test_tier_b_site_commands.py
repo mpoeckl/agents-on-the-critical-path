@@ -1764,7 +1764,10 @@ def test_tier_b_site_up_fast_path_preserves_reset_wait_status(
     env["SITE_RESET_FLUX_STATE"] = "NonCompliant"
     env["CP_WAIT_INTERVAL"] = "1"
     hook = tmp_path / "clock.sh"
-    hook.write_text("sleep() { SECONDS=$((SECONDS + ${1:-0})); }\n", encoding="utf-8")
+    hook.write_text(
+        "unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + ${1:-0})); }\n",
+        encoding="utf-8",
+    )
     env["BASH_ENV"] = str(hook)
     if stop == "stalled":
         env["CP_STALL_SECONDS"] = "1"
@@ -1813,7 +1816,10 @@ def test_tier_b_site_up_preserves_stall_status_for_flux_wait(tmp_path: Path) -> 
     env["CP_WAIT_INTERVAL"] = "1"
     env["CP_STALL_SECONDS"] = "1"
     hook = tmp_path / "clock.sh"
-    hook.write_text("sleep() { SECONDS=$((SECONDS + ${1:-0})); }\n", encoding="utf-8")
+    hook.write_text(
+        "unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + ${1:-0})); }\n",
+        encoding="utf-8",
+    )
     env["BASH_ENV"] = str(hook)
     result = subprocess.run(
         ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
@@ -3622,7 +3628,10 @@ def test_kubernetes_image_wait_with_unchanged_readiness(
         responses.append(_kubernetes_versions({"1.33.5": True}))
     env = _version_check_environment(tmp_path, responses)
     hook = tmp_path / "clock.sh"
-    hook.write_text("sleep() { SECONDS=$((SECONDS + 600)); }\n", encoding="utf-8")
+    hook.write_text(
+        "unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + 600)); }\n",
+        encoding="utf-8",
+    )
     env.update(BASH_ENV=str(hook), CP_WAIT_INTERVAL="1")
     result = _run_version_check(env)
     assert result.returncode == expected, result.stdout + result.stderr
@@ -5186,7 +5195,8 @@ else:
 def _wait_clock_hook(tmp_path: Path) -> Path:
     hook = tmp_path / "wait-clock.sh"
     hook.write_text(
-        """sleep() {
+        """unset SECONDS; SECONDS=0
+sleep() {
   SECONDS=$((SECONDS + $1))
   if [ "${ADVANCE_COMMAND_DEADLINE:-false}" = true ]; then
     CP_DEADLINE=$((CP_DEADLINE + 60))
