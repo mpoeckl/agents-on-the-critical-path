@@ -1245,12 +1245,14 @@ def _host_wait(
     script = """
 source scripts/azure-ops.d/_tier_b.sh
 source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-status.sh)
+unset SECONDS; SECONDS=0
 bash() {
   local n=0
   [ ! -f "$TEST_DIR/count" ] || n="$(cat "$TEST_DIR/count")"
   printf '%s' "$((n + 1))" > "$TEST_DIR/count"
   [ -f "$TEST_DIR/$n" ] || n=$((TEST_COUNT - 1))
   if [ "$(cat "$TEST_DIR/$n")" = "__ERROR__" ]; then
+    if [ -n "${TEST_FAILED_READ_DELAY:-}" ]; then /bin/sleep "$TEST_FAILED_READ_DELAY"; fi
     echo "partial-snapshot-canary"
     return 1
   fi
@@ -1273,7 +1275,7 @@ tier_b_status_wait r1a2b3c
         text=True,
         capture_output=True,
         check=False,
-        timeout=10,
+        timeout=30,
     )
 
 
@@ -1304,7 +1306,7 @@ def test_tier_b_status_wait_retries_failed_snapshot_read(tmp_path: Path) -> None
         "[Build cluster - Step 2/11]\ndeploying\n",
         "deployed\n",
     ]
-    result = _host_wait(tmp_path, snapshots)
+    result = _host_wait(tmp_path, snapshots, TEST_FAILED_READ_DELAY="3")
     assert result.returncode == 0, result.stdout + result.stderr
     assert int((tmp_path / "count").read_text()) == 4
     assert "partial-snapshot-canary" not in result.stdout + result.stderr
