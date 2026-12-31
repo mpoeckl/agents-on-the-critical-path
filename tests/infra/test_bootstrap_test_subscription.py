@@ -479,8 +479,63 @@ elif args[:3] == ["role", "assignment", "list"]:
             sys.exit(1)
         if option("--assignee") != "dddddddd-dddd-4ddd-8ddd-dddddddddddd":
             sys.exit(1)
-        emit([{"roleDefinitionName": "Owner", "scope": "/subscriptions/test-subscription"}]
-             if state.get("owner", True) else [])
+        effective_roles = state.get(
+            "effective_roles",
+            [{"roleDefinitionName": "Owner", "scope": "/subscriptions/test-subscription"}]
+            if state.get("owner", True) else [],
+        )
+        requested_scope = option("--scope")
+        if requested_scope:
+            requested_scope = requested_scope.lower()
+            resource_group_scope = "/subscriptions/test-subscription/resourcegroups/rg-test"
+            subscription_scope = "/subscriptions/test-subscription"
+
+            def inherited_role(role):
+                scope = (role.get("scope") or "").lower()
+                if scope == requested_scope:
+                    return True
+                if "--include-inherited" not in args:
+                    return False
+                ancestors = ["/"]
+                if requested_scope == resource_group_scope:
+                    ancestors.append(subscription_scope)
+                ancestors.append(
+                    "/providers/microsoft.management/managementgroups/root"
+                )
+                return scope in ancestors
+
+            effective_roles = [role for role in effective_roles if inherited_role(role)]
+        emit(effective_roles)
+    elif option("--assignee-object-id") and "--scope" in args and "--all" not in args:
+        if state.get("assignment_read_fails"):
+            sys.exit(1)
+        if option("--assignee-object-id") != "dddddddd-dddd-4ddd-8ddd-dddddddddddd":
+            sys.exit(1)
+        effective_roles = state.get(
+            "effective_roles",
+            [{"roleDefinitionName": "Owner", "scope": "/subscriptions/test-subscription"}]
+            if state.get("owner", True) else [],
+        )
+        requested_scope = option("--scope").lower()
+        resource_group_scope = "/subscriptions/test-subscription/resourcegroups/rg-test"
+        subscription_scope = "/subscriptions/test-subscription"
+
+        def inherited_role(role):
+            scope = (role.get("scope") or "").lower()
+            if scope == requested_scope:
+                return True
+            if "--include-inherited" not in args:
+                return False
+            ancestors = ["/"]
+            if requested_scope == resource_group_scope:
+                ancestors.append(subscription_scope)
+            ancestors.append("/providers/microsoft.management/managementgroups/root")
+            return scope in ancestors
+
+        effective_roles = [role for role in effective_roles if inherited_role(role)]
+        if state.get("malformed_effective_roles"):
+            effective_roles.append({"scope": requested_scope})
+        emit(effective_roles)
     else:
         emit(state.get("roles", []))
 elif args[:3] == ["role", "definition", "list"]:
@@ -602,6 +657,18 @@ elif args[:2] == ["group", "update"]:
 elif args[:2] == ["group", "delete"]:
     state["group"] = False
     state["identity"] = False
+    save()
+elif args[:2] == ["tag", "update"]:
+    tags = state.setdefault("tags", {})
+    tag_values = args[args.index("--tags") + 1:] if "--tags" in args else []
+    if option("--operation") == "Delete":
+        for name in tag_values:
+            tags.pop(name, None)
+    else:
+        for value in tag_values:
+            name, separator, tag_value = value.partition("=")
+            if separator:
+                tags[name] = tag_value
     save()
 elif args[:3] == ["ad", "sp", "list"]:
     if state.get("service_principal_not_found"):
@@ -1171,6 +1238,312 @@ def test_check_mode_reports_missing_items_without_changes(environment: dict[str,
         for call in _calls(environment, "gh")
         if call[:2] in (["variable", "set"], ["secret", "set"])
     ]
+
+
+def _deployment_role_set(environment: dict[str, str]) -> list[dict[str, str]]:
+    assert _run(environment).returncode == 0
+    state = json.loads(Path(environment["FAKE_STATE"]).read_text(encoding="utf-8"))
+    rbac = next(
+        role
+        for role in state["roles"]
+        if role["roleDefinitionName"] == "Role Based Access Control Administrator"
+    )
+    _update_state(environment, identity=False)
+    return [
+        {
+            "roleDefinitionName": "Contributor",
+            "scope": f"/subscriptions/{SUBSCRIPTION}/resourceGroups/{RESOURCE_GROUP}",
+            "condition": "",
+        },
+        {
+            "roleDefinitionName": "Role Based Access Control Administrator",
+            "scope": f"/subscriptions/{SUBSCRIPTION}/resourceGroups/{RESOURCE_GROUP}",
+            "condition": rbac["condition"],
+            "conditionVersion": "2.0",
+        },
+        {
+            "roleDefinitionName": "Reader",
+            "scope": f"/subscriptions/{SUBSCRIPTION}",
+            "condition": "",
+        },
+    ]
+
+
+def test_deployment_check_accepts_setup_role_set_and_reports_optional_purge_role(
+    environment: dict[str, str],
+) -> None:
+    effective_roles = _deployment_role_set(environment)
+    _update_state(environment, effective_roles=effective_roles)
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 0, _output(result)
+    assert "Deployment role Contributor at rg-test or inherited | OK" in result.stdout
+    assert (
+        "Role Based Access Control Administrator (unconditioned or with setup condition)"
+        in result.stdout
+    )
+    assert (
+        "Optional subscription purge role | not assigned (only required for purge)" in result.stdout
+    )
+    assert "Subscription read access (Reader or broader)" in result.stdout
+    assignments = [
+        call for call in _calls(environment, "az") if call[:3] == ["role", "assignment", "list"]
+    ]
+    assert any(
+        "--scope" in call
+        and call[call.index("--scope") + 1]
+        == f"/subscriptions/{SUBSCRIPTION}/resourceGroups/{RESOURCE_GROUP}"
+        and "--include-inherited" in call
+        and "--assignee-object-id" in call
+        and call[call.index("--assignee-object-id") + 1] == "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        and call[call.index("--fill-principal-name") + 1] == "false"
+        and "--include-groups" in call
+        for call in assignments
+    )
+
+
+def test_deployment_check_requires_exact_rbac_condition(environment: dict[str, str]) -> None:
+    roles = _deployment_role_set(environment)
+    next(
+        role
+        for role in roles
+        if role["roleDefinitionName"] == "Role Based Access Control Administrator"
+    )["condition"] = "different-condition"
+    _update_state(environment, effective_roles=roles)
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 1, _output(result)
+    assert (
+        "Role Based Access Control Administrator (unconditioned or with setup condition)"
+        in result.stdout
+    )
+    assert "| missing |" in result.stdout
+    assert "Subscription preflight could not complete" not in _output(result)
+
+
+@pytest.mark.parametrize(
+    "scope",
+    ["/", "/providers/Microsoft.Management/managementGroups/root"],
+)
+def test_deployment_check_accepts_inherited_owner(environment: dict[str, str], scope: str) -> None:
+    _deployment_role_set(environment)
+    _update_state(
+        environment,
+        effective_roles=[
+            {"roleDefinitionName": "Owner", "scope": scope},
+        ],
+    )
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 0, _output(result)
+    assert "Deployment role Owner at rg-test or inherited | OK" in result.stdout
+    assert "Subscription read access (Reader or broader)" in result.stdout
+
+
+def test_deployment_check_reports_missing_admin_role_as_gap(environment: dict[str, str]) -> None:
+    _deployment_role_set(environment)
+    _update_state(
+        environment,
+        effective_roles=[
+            {
+                "roleDefinitionName": "Contributor",
+                "scope": f"/subscriptions/{SUBSCRIPTION}/resourceGroups/{RESOURCE_GROUP}",
+                "condition": "",
+            },
+            {
+                "roleDefinitionName": "Reader",
+                "scope": f"/subscriptions/{SUBSCRIPTION}",
+                "condition": "",
+            },
+        ],
+    )
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 1, _output(result)
+    assert "Contributor at rg-test or inherited | OK" in result.stdout
+    assert "User Access Administrator or Role Based Access Control Administrator" in result.stdout
+    assert " | missing" in result.stdout
+
+
+def test_deployment_check_accepts_unconditioned_rbac_administrator(
+    environment: dict[str, str],
+) -> None:
+    _deployment_role_set(environment)
+    _update_state(
+        environment,
+        effective_roles=[
+            {
+                "roleDefinitionName": "Contributor",
+                "scope": f"/subscriptions/{SUBSCRIPTION}/resourceGroups/{RESOURCE_GROUP}",
+                "condition": "",
+            },
+            {
+                "roleDefinitionName": "Role Based Access Control Administrator",
+                "scope": f"/subscriptions/{SUBSCRIPTION}/resourceGroups/{RESOURCE_GROUP}",
+                "condition": "",
+            },
+            {
+                "roleDefinitionName": "Role Based Access Control Administrator",
+                "scope": f"/subscriptions/{SUBSCRIPTION}",
+                "condition": "",
+            },
+        ],
+    )
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 0, _output(result)
+    assert (
+        "Deployment role Role Based Access Control Administrator "
+        "(unconditioned or with setup condition)"
+    ) in result.stdout
+    assert "Subscription read access (Reader or broader)" in result.stdout
+
+
+def test_deployment_check_accepts_custom_unconditioned_subscription_read_role(
+    environment: dict[str, str],
+) -> None:
+    _deployment_role_set(environment)
+    _update_state(
+        environment,
+        effective_roles=[
+            {
+                "roleDefinitionName": "Contributor",
+                "scope": f"/subscriptions/{SUBSCRIPTION}/resourceGroups/{RESOURCE_GROUP}",
+                "condition": "",
+            },
+            {
+                "roleDefinitionName": "User Access Administrator",
+                "scope": f"/subscriptions/{SUBSCRIPTION}/resourceGroups/{RESOURCE_GROUP}",
+                "condition": "",
+            },
+            {
+                "roleDefinitionName": "Custom Read Role",
+                "scope": f"/subscriptions/{SUBSCRIPTION}",
+                "condition": "",
+            },
+        ],
+        role_definitions=[
+            {
+                "roleName": "Custom Read Role",
+                "isCustom": True,
+                "permissions": [{"actions": ["*/read"], "notActions": []}],
+            }
+        ],
+    )
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 0, _output(result)
+    assert "Subscription read access (Reader or broader)" in result.stdout
+    assert any(
+        call[:3] == ["role", "definition", "list"] and "Custom Read Role" in call
+        for call in _calls(environment, "az")
+    )
+
+
+def test_deployment_check_fails_closed_on_malformed_role_assignment(
+    environment: dict[str, str],
+) -> None:
+    _deployment_role_set(environment)
+    _update_state(environment, malformed_effective_roles=True)
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 2, _output(result)
+    assert "Could not read role assignments for the signed-in deployment principal" in _output(
+        result
+    )
+
+
+def test_deployment_check_reports_unreadable_roles_as_exit_two(environment: dict[str, str]) -> None:
+    _update_state(environment, assignment_read_fails=True)
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 2, _output(result)
+    assert "Could not read role assignments for the signed-in deployment principal" in _output(
+        result
+    )
+
+
+def test_setup_still_requires_preparation_roles(environment: dict[str, str]) -> None:
+    effective_roles = _deployment_role_set(environment)
+    _update_state(environment, effective_roles=effective_roles)
+    before = len(_calls(environment, "az"))
+    result = _run(environment)
+    assert result.returncode != 0
+    assert (
+        "Subscription Owner, or Contributor and User Access Administrator or "
+        "Role Based Access Control Administrator"
+    ) in _output(result)
+    assert not _mutations(_calls(environment, "az")[before:])
+
+
+@pytest.mark.parametrize("role_gap", [False, True])
+def test_up_runs_real_bootstrap_check_before_platform_step(
+    environment: dict[str, str], tmp_path: Path, role_gap: bool
+) -> None:
+    effective_roles = _deployment_role_set(environment)
+    if role_gap:
+        effective_roles = [
+            role
+            for role in effective_roles
+            if role["roleDefinitionName"] != "Role Based Access Control Administrator"
+        ]
+    _update_state(environment, effective_roles=effective_roles)
+    step_calls = tmp_path / "steps.txt"
+    bash = tmp_path / "bash"
+    bash.write_text(
+        "#!/bin/bash\n"
+        'case "$1" in\n'
+        '  */platform-up.sh) printf "platform-up\\n" >>"$CP_STEP_CALLS"; exit 73 ;;\n'
+        '  *) exec /bin/bash "$@" ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    bash.chmod(0o755)
+    git = tmp_path / "git"
+    real_git = shutil.which("git")
+    assert real_git is not None
+    git.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "$1" == "-C" && "$3" == "status" ]]; then exit 0; fi\n'
+        'if [[ "$1" == "ls-remote" ]]; then '
+        'printf "%s refs/heads/main\\n" "$CP_SOURCE_COMMIT"; exit 0; fi\n'
+        f'exec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    git.chmod(0o755)
+    environment.update(
+        {
+            "PATH": f"{tmp_path}:{environment['PATH']}",
+            "CP_STEP_CALLS": str(step_calls),
+            "CP_SOURCE_COMMIT": "a" * 40,
+            "CP_SOURCE_REPOSITORY": "https://example.test/owner/repository",
+            "CP_RELEASE_NUMBER": "2026.1",
+            "CP_RUN_ID": "r123abc",
+        }
+    )
+    result = subprocess.run(
+        [
+            "bash",
+            str(ROOT / "deploy.sh"),
+            "--subscription",
+            SUBSCRIPTION,
+            "--resource-group",
+            RESOURCE_GROUP,
+            "--location",
+            "swedencentral",
+            "--log-dir",
+            str(tmp_path / "logs"),
+            "up",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        cwd=ROOT,
+        timeout=180,
+    )
+    if role_gap:
+        assert result.returncode == 3, _output(result)
+        assert "Step: check" in _output(result)
+        assert "Subscription preflight could not complete" not in _output(result)
+        assert "RESULT command=up status=preflight exit=3" in _output(result)
+        assert not step_calls.exists()
+    else:
+        assert result.returncode != 0, _output(result)
+        assert "Step: platform-up" in _output(result)
+        assert step_calls.read_text(encoding="utf-8") == "platform-up\n"
 
 
 def test_check_mode_detects_wrong_github_variable(prepared_environment: dict[str, str]) -> None:

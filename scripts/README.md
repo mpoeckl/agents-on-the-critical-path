@@ -26,6 +26,49 @@ GitHub federation supports unattended automation: when its identity variables
 are present, commands refresh the short-lived federated sign-in between waits
 and before deployments, passing the token only through a private file.
 
+Subscription preparation is administered by the operator's Azure identity. For
+`./deploy.sh prepare`, GitHub federation setup or retirement, the operator
+must have Owner, or Contributor together with User Access Administrator or Role
+Based Access Control Administrator, at subscription scope. The accepted operator
+assignments must not have a role-assignment condition.
+
+GitHub federation creates a separate deployment identity. Its deployment roles
+are Contributor on the resource group, Role Based Access Control Administrator
+on the resource group with the bootstrap's condition preventing write or delete
+assignments for Owner, User Access Administrator and Role Based Access Control
+Administrator, and Reader on the subscription for quota checks.
+
+`./deploy.sh check` and `./deploy.sh setup-check` use deployment requirements,
+not subscription-preparation administration. Roles may be assigned directly or
+inherited from a subscription or management group:
+
+- For a user account, direct or inherited Owner at the resource group scope is
+  sufficient for resource deployment. Otherwise the account needs direct or
+  inherited Contributor at the resource group, plus direct or inherited User
+  Access Administrator, or direct or inherited unconditioned Role Based Access
+  Control Administrator. The exact setup condition for Role Based Access Control
+  Administrator is also accepted. Any other condition is rejected. A separate
+  direct or inherited Reader or broader read role at the subscription scope or
+  inherited above it is required for subscription quota checks.
+- For a deployment identity, direct or inherited Owner at the resource group is
+  sufficient for resource deployment. Otherwise `github-federation` grants
+  direct Contributor and conditionally constrained Role Based Access Control
+  Administrator on the resource group. An unconditioned Role Based Access Control
+  Administrator assignment or the exact setup condition is also accepted;
+  inherited assignments at the permitted scopes are accepted, but other
+  conditions are rejected. Subscription quota checks separately require direct
+  or inherited Reader or a broader read role at the subscription scope or above.
+  Platform deployment grants Azure Deployment Stack Owner, Resource Policy
+  Contributor and Monitoring Data Reader
+  on the resource group when those assignments are needed.
+
+Purge rights are separate. The subscription owner can run
+`./deploy.sh soft-deleted purge` directly. To grant the deployment identity a
+narrow purge capability, run the bootstrap script directly with
+`--github-federation --subscription-purge-role`; this creates a custom
+subscription role containing only Key Vault, Azure AI services and API Management
+purge actions. `./deploy.sh github-federation` does not expose the purge flag.
+
 Commands run scripts on the Linux machines of the test environment, such as the
 node of a cloud site or the build machine, through Run Command. Run Command runs
 a script that has no interpreter line with `/bin/sh` and reports success

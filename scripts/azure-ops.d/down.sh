@@ -26,6 +26,9 @@ main() {
   done
   [ "$purge" = false ] || [ "$all" = true ] || cp_fail "--purge requires --all."
   cp_init
+  if [ "$purge" = true ]; then
+    cp_subscription_purge_preflight || return $?
+  fi
   local stacks run site_runs tier_b_runs
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" ||
     cp_fail "Could not list deployment stacks before removal."

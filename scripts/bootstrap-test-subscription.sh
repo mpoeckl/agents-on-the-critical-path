@@ -2,11 +2,19 @@
 # Prepare or retire a test subscription. Run from the root of a repository clone in
 # Azure Cloud Shell (Bash), or a Linux or WSL shell.
 #
-# Prerequisites: subscription Owner, or Contributor together with User Access
-# Administrator or Role Based Access Control Administrator; az, bicep, python3,
-# openssl, timeout and jq. Tier B setup requires directory read access to its
-# service principals. Federation
-# setup (--github-federation) also needs curl and the GitHub CLI signed in with
+# Preparation and removal require subscription Owner, or Contributor together
+# with User Access Administrator or Role Based Access Control Administrator,
+# without conditions. The deployment identity needs Reader at subscription scope
+# or higher and, at the test resource group or an inherited scope, Owner or
+# Contributor together with User Access Administrator or Role Based Access
+# Control Administrator. A Role Based Access Control Administrator assignment
+# must be unconditioned or use the exact restrictive condition created below.
+# Setup and removal keep the preparation requirement; check validates deployment
+# access. The optional subscription
+# purge role is required only by commands that purge soft-deleted resources.
+# Other prerequisites: az, bicep, python3, openssl, timeout and jq. Tier B setup
+# requires directory read access to its service principals. Federation setup
+# (--github-federation) also needs curl and the GitHub CLI signed in with
 # repository administration rights, or use --skip-github.
 #
 # Setup registers the deployment providers, creates the resource group with project,
@@ -340,6 +348,159 @@ role_correct() {
       and (if $condition == "" then true else .conditionVersion == "2.0" end))
   ' <<<"$roles" >/dev/null
 }
+effective_role_correct() {
+  local roles="$1" role="$2" condition="${3:-}" condition_version="${4:-}" subscription_only="${5:-false}"
+  jq -e --arg role "$role" --arg rg "${RG_ID,,}" --arg sub "${SUB_ID,,}" \
+    --arg condition "$condition" --arg version "$condition_version" \
+    --argjson subscriptionOnly "$subscription_only" '
+    any(.[]; .roleDefinitionName == $role
+      and ((.condition // "") == $condition)
+      and (if $condition == "" then true else .conditionVersion == $version end)
+      and (((.scope // "") | ascii_downcase) as $scope
+        | if $subscriptionOnly then
+            $scope != $rg and ($scope == $sub or $scope == "/" or
+              ($scope | startswith("/providers/microsoft.management/managementgroups/")))
+          else
+            $scope == $rg or $scope == $sub or $scope == "/" or
+              ($scope | startswith("/providers/microsoft.management/managementgroups/"))
+          end))
+  ' <<<"$roles" >/dev/null
+}
+custom_subscription_read_role() {
+  local roles="$1" candidates role scope definition
+  candidates=$(jq -r --arg rg "${RG_ID,,}" --arg sub "${SUB_ID,,}" '
+    .[] | select((.condition // "") == "")
+    | (.scope // "" | ascii_downcase) as $scope
+    | select($scope != $rg and ($scope == $sub or $scope == "/" or
+        ($scope | startswith("/providers/microsoft.management/managementgroups/"))))
+    | [.roleDefinitionName, .scope] | @tsv
+  ' <<<"$roles") || return 2
+  while IFS=$'\t' read -r role scope; do
+    [ -n "$role" ] || continue
+    case "$role" in
+      Reader|Contributor|Owner|"User Access Administrator"|"Role Based Access Control Administrator")
+        continue ;;
+    esac
+    if ! definition=$(az role definition list --name "$role" --scope "$scope" \
+      --subscription "$SUBSCRIPTION" -o json); then
+      echo "Could not read the definition of assigned subscription role $role." >&2
+      return 2
+    fi
+    if ! jq -e 'type == "array" and all(.[]; type == "object")' \
+      <<<"$definition" >/dev/null 2>&1; then
+      echo "The definition of assigned subscription role $role is malformed." >&2
+      return 2
+    fi
+    if jq -e --arg role "$role" '
+      [.[] | select((.roleName // .Name) == $role)] as $matches
+      | ($matches | length) == 1
+        and any($matches[0].permissions[]?;
+          any(.actions[]?; . == "*" or . == "*/read")
+          and ((.notActions // []) | length == 0))
+    ' <<<"$definition" >/dev/null 2>&1; then
+      return 0
+    fi
+  done <<<"$candidates"
+  return 1
+}
+deployment_preflight() {
+  local principal type app_id assignments owner contributor uaa rbac reader purge
+  local definition_status
+  local -a assignment_args
+  type=$(jq -r '.user.type // ""' <<<"$account")
+  if [ -n "${CP_DEPLOYER_OBJECT_ID:-}" ]; then
+    principal="$CP_DEPLOYER_OBJECT_ID"
+  else
+    case "$type" in
+      user) principal=$(az ad signed-in-user show --query id -o tsv) || principal="" ;;
+      servicePrincipal)
+        app_id=$(jq -r '.user.name // ""' <<<"$account")
+        principal=$(az ad sp show --id "$app_id" --query id -o tsv) || principal="" ;;
+      *) principal="" ;;
+    esac
+  fi
+  if [[ ! "$principal" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    echo "Could not read the signed-in deployment principal object ID." >&2
+    return 2
+  fi
+  if ! role_condition; then
+    echo "Could not read the role definitions needed to check deployment access." >&2
+    return 2
+  fi
+  assignment_args=(role assignment list --assignee-object-id "$principal" \
+    --fill-principal-name false --include-inherited --scope "$RG_ID" \
+    --subscription "$SUBSCRIPTION" -o json)
+  if [ "$type" = user ]; then assignment_args+=(--include-groups); fi
+  assignments=$(az "${assignment_args[@]}") || {
+    echo "Could not read role assignments for the signed-in deployment principal." >&2
+    return 2
+  }
+  if ! jq -e 'type == "array" and all(.[]; type == "object" and
+    (.roleDefinitionName | type == "string") and (.scope | type == "string") and
+    ((.condition == null) or (.condition | type == "string")) and
+    ((.conditionVersion == null) or (.conditionVersion | type == "string")))' \
+    <<<"$assignments" >/dev/null 2>&1; then
+    echo "Could not read role assignments for the signed-in deployment principal." >&2
+    return 2
+  fi
+  owner=0; contributor=0; uaa=0; rbac=0; reader=0; purge=0
+  effective_role_correct "$assignments" "Owner" && owner=1
+  effective_role_correct "$assignments" "Contributor" && contributor=1
+  effective_role_correct "$assignments" "User Access Administrator" && uaa=1
+  if effective_role_correct "$assignments" "Role Based Access Control Administrator" ||
+    effective_role_correct "$assignments" "Role Based Access Control Administrator" \
+      "$CONDITION" "2.0"; then
+    rbac=1
+  fi
+  for app_id in Reader Contributor Owner "User Access Administrator"; do
+    if effective_role_correct "$assignments" "$app_id" "" "" true; then reader=1; break; fi
+  done
+  if [ "$reader" -eq 0 ]; then
+    if effective_role_correct "$assignments" "Role Based Access Control Administrator" "" "" true ||
+      effective_role_correct "$assignments" "Role Based Access Control Administrator" \
+        "$CONDITION" "2.0" true; then
+      reader=1
+    else
+      if custom_subscription_read_role "$assignments"; then
+        reader=1
+      else
+        definition_status=$?
+        [ "$definition_status" -eq 1 ] || return 2
+      fi
+    fi
+  fi
+  effective_role_correct "$assignments" "$PURGE_ROLE_NAME" "" "" true && purge=1
+
+  if [ "$owner" -eq 1 ]; then
+    report "Deployment role Owner at $RESOURCE_GROUP or inherited" OK
+  else
+    if [ "$contributor" -eq 1 ]; then
+      report "Deployment role Contributor at $RESOURCE_GROUP or inherited" OK
+    else
+      report "Deployment role Contributor at $RESOURCE_GROUP or inherited" missing
+    fi
+    if [ "$uaa" -eq 1 ]; then
+      report "Deployment role User Access Administrator at $RESOURCE_GROUP or inherited" OK
+    elif [ "$rbac" -eq 1 ]; then
+      report "Deployment role Role Based Access Control Administrator (unconditioned or with setup condition) at $RESOURCE_GROUP or inherited" OK
+    else
+      report "Deployment role User Access Administrator or Role Based Access Control Administrator (unconditioned or with setup condition) at $RESOURCE_GROUP or inherited" missing
+    fi
+    if [ "$contributor" -ne 1 ] || { [ "$uaa" -ne 1 ] && [ "$rbac" -ne 1 ]; }; then
+      GAPS=1
+    fi
+  fi
+  if [ "$reader" -eq 1 ]; then
+    report "Subscription read access (Reader or broader) at subscription or inherited" OK
+  else
+    report "Subscription read access (Reader or broader) at subscription or inherited" missing
+  fi
+  if [ "$purge" -eq 1 ]; then
+    printf '| Optional subscription purge role | present |\n'
+  else
+    printf '| Optional subscription purge role | not assigned (only required for purge) |\n'
+  fi
+}
 purge_role_definition() {
   jq -cn --arg name "$PURGE_ROLE_NAME" --arg scope "$SUB_ID" '{
     Name:$name,
@@ -664,10 +825,14 @@ wait_for_providers() {
 inspect() {
   local provider state group identity principal client tags expected actual roles cred name subject var value variables credentials identities data app_id principal_name status
   GAPS=0
-  if [ "$NO_FEDERATION" -eq 1 ]; then
-    preflight || exit 2
-  fi
   printf '| Provisioned item | Status |\n| --- | --- |\n'
+  if [ "$NO_FEDERATION" -eq 1 ]; then
+    if deployment_preflight; then :; else
+      status=$?
+      [ "$status" -eq 2 ] || status=2
+      exit "$status"
+    fi
+  fi
   for provider in "${providers[@]}"; do
     state=$(az provider show --namespace "$provider" --subscription "$SUBSCRIPTION" --query registrationState -o tsv 2>/dev/null) || state=""
     if [ "${state,,}" = registered ]; then report "Provider $provider" OK; else report "Provider $provider" "${state:-unavailable}"; fi
@@ -733,7 +898,12 @@ inspect() {
   fi
   roles='[]'
   if [ -n "$principal" ]; then
-    roles=$(az role assignment list --assignee-object-id "$principal" --all --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || roles='[]'
+    roles=$(az role assignment list --assignee-object-id "$principal" --all --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || {
+      echo "Could not read deployment identity role assignments." >&2; exit 2
+    }
+    jq -e 'type == "array"' <<<"$roles" >/dev/null 2>&1 || {
+      echo "Could not read deployment identity role assignments." >&2; exit 2
+    }
   fi
   if role_condition; then
     for data in "Contributor|$RG_ID|" "Role Based Access Control Administrator|$RG_ID|$CONDITION" "Reader|$SUB_ID|"; do
@@ -744,7 +914,12 @@ inspect() {
   if [ "$SUBSCRIPTION_PURGE_ROLE" -eq 1 ]; then
     local purge_definition
     purge_definition=$(az role definition list --name "$PURGE_ROLE_NAME" --scope "$SUB_ID" \
-      --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || purge_definition='[]'
+      --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || {
+      echo "Could not read the subscription purge role definition." >&2; exit 2
+    }
+    jq -e 'type == "array"' <<<"$purge_definition" >/dev/null 2>&1 || {
+      echo "Could not read the subscription purge role definition." >&2; exit 2
+    }
     if purge_role_definition_correct "$purge_definition"; then
       report "Custom role $PURGE_ROLE_NAME" OK
     else

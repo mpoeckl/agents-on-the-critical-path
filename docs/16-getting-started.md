@@ -8,8 +8,11 @@ The deployment is a test environment. Its cloud zone runs in an Azure region, an
 
 | Prerequisite | Detail |
 | --- | --- |
-| Subscription | A dedicated subscription. The person who runs the setup holds Owner, or Contributor together with User Access Administrator or Role Based Access Control Administrator, without conditions |
+| Subscription preparation | A dedicated subscription. The person who runs `prepare`, federation setup or retirement holds Owner, or Contributor together with User Access Administrator or Role Based Access Control Administrator. The accepted assignments must have no role-assignment condition |
 | Directory | The same person can read the service principals of the directory. External guest accounts often cannot |
+| Deployment access | `check` and deployment commands use the signed-in user account or the configured deployment identity. For resource deployment, Owner at the resource group scope is sufficient, or Contributor plus the role-assignment rights described below |
+| Deployment identity | Optional GitHub federation creates the deployment identity separately. It receives Contributor and a conditionally constrained Role Based Access Control Administrator role on the resource group, plus Reader on the subscription. A deployment identity also receives Azure Deployment Stack Owner, Resource Policy Contributor and Monitoring Data Reader when platform deployment needs them |
+| Purge administration | Purging soft-deleted resources is optional. The subscription owner can purge them directly, or the operator can use the bootstrap script with `--subscription-purge-role` to create and assign a narrowly scoped custom purge role to the deployment identity |
 | Quota | In the region of the test environment (`swedencentral` by default): 20 vCPUs of the Dsv6 family, 32 vCPUs of the Esv6 family for Tier B only, 52 regional vCPUs in total, and 10 capacity units of `gpt-5.4-mini` with the `DataZoneStandard` deployment type. The setup reports the free quota and what to request; it never requests quota. The sizes come from the test parameter files ([section 12.9](12-test-environment.md#requirements)) |
 | Subscription policy | No automation that disables shared key access or public network access of storage accounts. Some subscriptions schedule regular virtual machines to stop; redeploy a Tier A site if its node is stopped ([section 12.8](12-test-environment.md#128-risks-and-limits)) |
 | Tools | Azure CLI, Git, `jq`, Python 3 and Bash 4 or later, in Azure Cloud Shell (Bash), Linux or WSL. Optional federation also needs `curl` and, unless using `--skip-github`, the GitHub CLI signed in with administration rights on the repository |
@@ -46,6 +49,16 @@ A second run changes nothing when the setup is correct:
 
 Request any missing quota in the Azure portal before deployment.
 
+`./deploy.sh check` and `./deploy.sh setup-check` verify deployment access and
+capabilities; they do not require the subscription-administration rights used
+by `prepare`. Assignments may be direct or inherited. User accounts and deployment
+identities are checked in the following ways:
+
+| Identity | Deployment requirements |
+| --- | --- |
+| User account | Direct or inherited Owner at the resource group scope is sufficient for resource deployment. Without Owner, use direct or inherited Contributor at the resource group scope together with direct or inherited User Access Administrator, or unconditioned Role Based Access Control Administrator. The exact setup condition for Role Based Access Control Administrator is also accepted; a Role Based Access Control Administrator assignment with any other condition is rejected. Subscription quota checks separately require direct or inherited Reader or a broader read role at the subscription scope or above |
+| Deployment identity | Direct or inherited Owner at the resource group scope is sufficient for resource deployment. Otherwise use direct or inherited Contributor at the resource group together with direct or inherited User Access Administrator, or unconditioned Role Based Access Control Administrator. The exact setup condition for Role Based Access Control Administrator is also accepted; other conditions are rejected. Subscription quota checks separately require direct or inherited Reader or a broader read role at the subscription scope or above. Platform deployment adds Azure Deployment Stack Owner, Resource Policy Contributor and Monitoring Data Reader on the resource group when needed |
+
 ### Optional GitHub federation
 
 Federation is not enabled by `prepare` and is not required for deployment. To opt in to unattended GitHub Actions, sign in with `gh auth login` or use `--skip-github`, then run `./deploy.sh github-federation --repo <owner>/<repository>` with the same subscription, resource group and location settings. Review and confirm both displayed subjects. For non-interactive use, review the subjects first and pass `--confirm-subjects`, or use the global `--yes` option. The repository name is required and has no default.
@@ -54,7 +67,8 @@ Federation is not enabled by `prepare` and is not required for deployment. To op
 | --- | --- |
 | Identity | Creates a user-assigned managed identity named `id-critical-path-github` by default; `--identity-name <name>` selects another name |
 | Federated credentials | Creates two credentials for the `main` branch, one by repository names and one by immutable owner and repository IDs |
-| Role assignments | Grants Contributor and a constrained Role Based Access Control Administrator role on the resource group, and Reader on the subscription |
+| Role assignments | The deployment identity receives Contributor on the resource group; Role Based Access Control Administrator on the resource group with a condition preventing write or delete assignments for Owner, User Access Administrator and Role Based Access Control Administrator; and Reader on the subscription. These are the identity's deployment roles, separate from the subscription preparation rights required of the operator |
+| Optional purge role | Pass `--subscription-purge-role` to the bootstrap script, together with `--github-federation`, to create and assign a custom subscription role for purging only Key Vault, Azure AI services and API Management soft-deleted resources. The `./deploy.sh github-federation` command does not expose this flag |
 | Repository variables | Sets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` and `AZURE_LOCATION` |
 | `./deploy.sh github-federation --repo <owner>/<repository> --check` | Checks the identity, expected credentials and full credential inventory; unexpected credentials are gaps |
 | `./deploy.sh github-federation --repo <owner>/<repository> --skip-github` | Prints the five repository variables for manual configuration |

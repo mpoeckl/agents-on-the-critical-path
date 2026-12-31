@@ -814,6 +814,9 @@ for ((index = 1; index <= $#; index++)); do
   fi
 done
 case "$1 $2 $3" in
+  "account show -o"*)
+    printf '{"user":{"type":"%s","name":"fake-app"}}\\n' "${AZ_ACCOUNT_TYPE:-servicePrincipal}"
+    ;;
   "account show --query")
     printf 'active-subscription\\n'
     ;;
@@ -849,6 +852,13 @@ case "$1 $2 $3" in
     fi
     printf '%s\\n' "${AZ_ROLE_ASSIGNMENTS:-[]}"
     ;;
+  "role definition list")
+    if [ -n "${AZ_ROLE_DEFINITION_ERROR:-}" ]; then
+      printf '%s\\n' "$AZ_ROLE_DEFINITION_ERROR" >&2
+      exit 1
+    fi
+    printf '%s\\n' "${AZ_ROLE_DEFINITIONS:-[]}"
+    ;;
   "vm list -d")
     variable="AZ_VMS_${resource_group//-/_}"
     printf '%s\\n' "${!variable:-${AZ_VMS:-[]}}"
@@ -857,9 +867,13 @@ case "$1 $2 $3" in
   "vm list-skus "*) printf '%s\\n' "${AZ_SKUS:-[]}" ;;
   "network application-gateway list") printf '%s\\n' "${AZ_GATEWAYS:-[]}" ;;
   resource\\ list\\ *) printf '%s\\n' "${AZ_RESOURCES:-[]}" ;;
-  "keyvault list-deleted") printf '%s\\n' "${AZ_DELETED_KV:-[]}" ;;
+  "keyvault list-deleted "*) printf '%s\\n' "${AZ_DELETED_KV:-[]}" ;;
+  "keyvault purge --name "*) : ;;
   "cognitiveservices account list-deleted") printf '%s\\n' "${AZ_DELETED_AI:-[]}" ;;
   "apim deletedservice list") printf '%s\\n' "${AZ_DELETED_APIM:-[]}" ;;
+  "monitor log-analytics workspace list-deleted-workspaces")
+    printf '%s\\n' "${AZ_DELETED_LOG:-[]}"
+    ;;
   *) printf '{}\\n' ;;
 esac
 """,
@@ -1125,6 +1139,191 @@ def test_status_and_soft_deleted_report_missing_bicep(
     calls = log.read_text(encoding="utf-8")
     assert "stack" not in calls
     assert "keyvault" not in calls
+
+
+@pytest.mark.parametrize(
+    ("role", "scope", "account_type"),
+    [
+        ("inherited Owner", "/providers/Microsoft.Management/managementGroups/root", "user"),
+        ("subscription Contributor", "/subscriptions/active-subscription", "servicePrincipal"),
+        (
+            "subscription optional purge role",
+            "/subscriptions/active-subscription",
+            "servicePrincipal",
+        ),
+    ],
+)
+def test_subscription_purge_preflight_accepts_unconditioned_assignments(
+    fake_az: tuple[dict[str, str], Path], role: str, scope: str, account_type: str
+) -> None:
+    env, log = fake_az
+    env["CP_DEPLOYER_OBJECT_ID"] = GUID
+    env["AZ_ACCOUNT_TYPE"] = account_type
+    role_name = {
+        "inherited Owner": "Owner",
+        "subscription Contributor": "Contributor",
+        "subscription optional purge role": "Critical Path Soft-Deleted Resource Purger",
+    }[role]
+    env["AZ_ROLE_ASSIGNMENTS"] = json.dumps(
+        [{"roleDefinitionName": role_name, "scope": scope, "condition": ""}]
+    )
+    if role == "subscription optional purge role":
+        env["AZ_ROLE_DEFINITIONS"] = json.dumps(
+            [
+                {
+                    "roleName": "Critical Path Soft-Deleted Resource Purger",
+                    "isCustom": True,
+                    "assignableScopes": ["/subscriptions/active-subscription"],
+                    "permissions": [
+                        {
+                            "actions": [
+                                "Microsoft.KeyVault/locations/deletedVaults/purge/action",
+                                "Microsoft.CognitiveServices/locations/resourceGroups/deletedAccounts/delete",
+                                "Microsoft.ApiManagement/locations/deletedservices/delete",
+                            ],
+                            "notActions": [],
+                        }
+                    ],
+                }
+            ]
+        )
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; cp_subscription_purge_preflight',
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env | {"CP_LIBRARY": str(LIBRARY)},
+    )
+    assert result.returncode == 0, f"{role}: {result.stdout}{result.stderr}"
+    calls = log.read_text(encoding="utf-8")
+    assert "--assignee-object-id" in calls
+    assert "--fill-principal-name\nfalse" in calls
+    assert "--include-inherited" in calls
+    assert ("--include-groups" in calls) is (account_type == "user")
+    assert "--scope\n/subscriptions/active-subscription" in calls
+    assert "--all" not in calls
+
+
+@pytest.mark.parametrize(
+    ("role_assignments", "role_error", "expected"),
+    [
+        ("[]", "denied", "Could not read inherited subscription role assignments"),
+        (
+            '[{"roleDefinitionName":"Owner","scope":"/","condition":"limited"}]',
+            "",
+            "Missing purge permission",
+        ),
+        (
+            '[{"roleDefinitionName":"Contributor","scope":"/subscriptions/active-subscription",'
+            '"condition":"limited"}]',
+            "",
+            "Missing purge permission",
+        ),
+        (
+            '[{"roleDefinitionName":"Contributor",'
+            '"scope":"/subscriptions/active-subscription/resourceGroups/rg-test","condition":""}]',
+            "",
+            "Missing purge permission",
+        ),
+        (
+            '[{"roleDefinitionName":"Critical Path Soft-Deleted Resource Purger",'
+            '"scope":"/subscriptions/active-subscription","condition":""}]',
+            "",
+            "role definition is missing",
+        ),
+        ("not-json", "", "inventory is malformed"),
+    ],
+)
+def test_subscription_purge_preflight_fails_closed_without_provable_rights(
+    fake_az: tuple[dict[str, str], Path],
+    role_assignments: str,
+    role_error: str,
+    expected: str,
+) -> None:
+    env, _ = fake_az
+    env["CP_DEPLOYER_OBJECT_ID"] = GUID
+    env["AZ_ROLE_ASSIGNMENTS"] = role_assignments
+    env["AZ_ROLE_ERROR"] = role_error
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$CP_LIBRARY"; cp_subscription_purge_preflight',
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env | {"CP_LIBRARY": str(LIBRARY)},
+    )
+    assert result.returncode != 0
+    assert expected in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("role_assignments", "role_error"),
+    [
+        ("[]", ""),
+        ("[]", "denied"),
+    ],
+)
+def test_down_all_purge_preflights_permissions_before_state_changes(
+    fake_az: tuple[dict[str, str], Path], role_assignments: str, role_error: str
+) -> None:
+    env, log = fake_az
+    env["CP_DEPLOYER_OBJECT_ID"] = GUID
+    env["AZ_ROLE_ASSIGNMENTS"] = role_assignments
+    env["AZ_ROLE_ERROR"] = role_error
+    result = run_azure("down --all --purge", env)
+    assert result.returncode != 0
+    assert "refusing to purge" in result.stderr or "Missing purge permission" in result.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert "role\nassignment\nlist" in calls
+    assert "stack group list" not in calls
+    assert "stack group delete" not in calls
+
+
+def test_soft_deleted_purge_checks_permissions_before_purge(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_DELETED_KV"] = json.dumps(
+        [{"name": "kv-cp-platform-test", "location": "swedencentral"}]
+    )
+    env["CP_DEPLOYER_OBJECT_ID"] = GUID
+    env["AZ_ROLE_ASSIGNMENTS"] = "[]"
+    result = run_azure("soft-deleted purge", env)
+    assert result.returncode != 0
+    assert "Critical Path Soft-Deleted Resource Purger" in result.stdout + result.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert "role\nassignment\nlist" in calls
+    assert "keyvault\npurge" not in calls
+
+
+def test_soft_deleted_purge_accepts_subscription_contributor(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_DELETED_KV"] = json.dumps(
+        [{"name": "kv-cp-platform-test", "location": "swedencentral"}]
+    )
+    env["CP_DEPLOYER_OBJECT_ID"] = GUID
+    env["AZ_ROLE_ASSIGNMENTS"] = json.dumps(
+        [
+            {
+                "roleDefinitionName": "Contributor",
+                "scope": "/subscriptions/active-subscription",
+                "condition": "",
+            }
+        ]
+    )
+    result = run_azure("soft-deleted purge", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "purged" in result.stdout
+    assert "keyvault\npurge" in log.read_text(encoding="utf-8")
 
 
 def test_status_reports_unlabelled_unknown_assignments_without_labelled_or_other_groups(

@@ -296,6 +296,110 @@ except (KeyError, TypeError, ValueError):
 ' <<<"$response"
 }
 
+cp_subscription_purge_preflight() {
+  local subscription principal account user_type account_name assignments
+  local -a assignment_args=()
+  subscription="/subscriptions/${AZURE_SUBSCRIPTION_ID}"
+  account="$(az account show -o json --only-show-errors 2>/dev/null)" || {
+    echo "Could not identify the signed-in Azure principal; refusing to purge." >&2
+    return 2
+  }
+  user_type="$(jq -er '.user.type | select(. == "user" or . == "servicePrincipal")' \
+    <<<"$account")" || {
+    echo "Could not identify the signed-in Azure principal; refusing to purge." >&2
+    return 2
+  }
+  if [ -n "${CP_DEPLOYER_OBJECT_ID:-}" ]; then
+    principal="$CP_DEPLOYER_OBJECT_ID"
+  else
+    case "$user_type" in
+      user)
+        principal="$(az ad signed-in-user show --query id -o tsv --only-show-errors 2>/dev/null)" || {
+          echo "Could not read the signed-in user object ID; refusing to purge." >&2
+          return 2
+        }
+        ;;
+      servicePrincipal)
+        account_name="$(jq -er '.user.name | select(type == "string" and length > 0)' \
+          <<<"$account")" || {
+          echo "Could not read the signed-in service principal ID; refusing to purge." >&2
+          return 2
+        }
+        principal="$(az ad sp show --id "$account_name" --query id -o tsv \
+          --only-show-errors 2>/dev/null)" || {
+          echo "Could not read the signed-in service principal object ID; refusing to purge." >&2
+          return 2
+        }
+        ;;
+    esac
+  fi
+  [[ "$principal" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || {
+    echo "The signed-in Azure principal object ID is invalid; refusing to purge." >&2
+    return 2
+  }
+  assignment_args=(role assignment list --assignee-object-id "$principal" \
+    --fill-principal-name false --include-inherited --scope "$subscription")
+  if [ "$user_type" = user ]; then assignment_args+=(--include-groups); fi
+  assignment_args+=(--subscription "$AZURE_SUBSCRIPTION_ID" --output json --only-show-errors)
+  assignments="$(az "${assignment_args[@]}" 2>/dev/null)" || {
+    echo "Could not read inherited subscription role assignments; refusing to purge." >&2
+    return 2
+  }
+  jq -e 'type == "array" and all(.[];
+    type == "object" and (.scope | type == "string") and
+    (.roleDefinitionName | type == "string") and
+    ((.condition // "") | type == "string"))' <<<"$assignments" >/dev/null || {
+    echo "The inherited subscription role assignment inventory is malformed; refusing to purge." >&2
+    return 2
+  }
+  if jq -e --arg scope "${subscription,,}" '
+    any(.[];
+      ((.condition // "") == "") and
+      ((.roleDefinitionName == "Owner" or .roleDefinitionName == "Contributor")) and
+      (((.scope | ascii_downcase) == $scope) or
+       ((.scope | ascii_downcase) == "/") or
+       ((.scope | ascii_downcase) | startswith("/providers/microsoft.management/managementgroups/")))
+    )
+  ' <<<"$assignments" >/dev/null; then
+    return 0
+  fi
+  if ! jq -e --arg role "Critical Path Soft-Deleted Resource Purger" \
+    --arg scope "${subscription,,}" '
+      any(.[];
+        .roleDefinitionName == $role and
+        ((.scope | ascii_downcase) == $scope) and
+        ((.condition // "") == "")
+      )
+    ' <<<"$assignments" >/dev/null; then
+    echo "Missing purge permission. Assign Critical Path Soft-Deleted Resource Purger, subscription Contributor, or inherited Owner." >&2
+    return 1
+  fi
+  local definition
+  definition="$(az role definition list --name "Critical Path Soft-Deleted Resource Purger" \
+    --scope "$subscription" --subscription "$AZURE_SUBSCRIPTION_ID" --output json \
+    --only-show-errors 2>/dev/null)" || {
+    echo "Could not verify the subscription purge role definition; refusing to purge." >&2
+    return 2
+  }
+  jq -e --arg name "Critical Path Soft-Deleted Resource Purger" \
+    --arg scope "${subscription,,}" '
+      [.[] | select((.roleName // .Name) == $name)] as $matches
+      | ($matches | length) == 1 and
+        ($matches[0] | (.isCustom == true or .IsCustom == true or .roleType == "CustomRole")) and
+        ($matches[0] | ((.assignableScopes // .AssignableScopes) | map(ascii_downcase)) == [$scope]) and
+        ($matches[0] | ((.permissions[0].actions // .Actions // []) | map(ascii_downcase) | sort) == [
+          "microsoft.apimanagement/locations/deletedservices/delete",
+          "microsoft.cognitiveservices/locations/resourcegroups/deletedaccounts/delete",
+          "microsoft.keyvault/locations/deletedvaults/purge/action"
+        ]) and
+        ($matches[0] | ((.permissions[0].notActions // .NotActions // []) | length) == 0)
+    ' <<<"$definition" >/dev/null || {
+      echo "The subscription purge role definition is missing or does not grant the required purge actions; refusing to purge." >&2
+      return 2
+    }
+  return 0
+}
+
 cp_deployment_name_available() {
   local subscription="$1" type="$2" name="$3" namespace api action body response field error_file
   case "${type,,}" in
