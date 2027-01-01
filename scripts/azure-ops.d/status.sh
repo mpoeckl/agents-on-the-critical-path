@@ -57,8 +57,8 @@ main() {
   if subscription="$(az account show --query id -o tsv --only-show-errors 2>/dev/null)" &&
     [ -n "$subscription" ]; then
     scope_root="/subscriptions/${subscription}/resourceGroups/${RG_SITE}"
-    if role_assignments="$(az role assignment list --all --fill-role-definition-name false \
-        --fill-principal-name false -o json --only-show-errors 2>&1)"; then
+    if role_assignments="$(cp_capture_output az role assignment list --all --fill-role-definition-name false \
+        --fill-principal-name false -o json --only-show-errors)"; then
       if ! review_assignments="$(site_unlabelled_unknown_role_assignments \
           "$role_assignments" "$scope_root")"; then
         echo "Informational: malformed role-assignment data; no assignments were changed."

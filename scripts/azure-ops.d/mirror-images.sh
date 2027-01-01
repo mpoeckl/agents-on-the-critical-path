@@ -81,7 +81,7 @@ PY
 mirror_manifest_probe() {
   local resource_group="$1" machine="$2" registry="$3" client="$4" payload="$5"
   local require_all="${6:-false}" response result count present status index
-  response="$(cp_vm_run_command "$resource_group" "$machine" mirror-images '
+  response="$(cp_capture_output cp_vm_run_command "$resource_group" "$machine" mirror-images '
 set -- "$arg1" "$arg2" "$arg3"
 python3 - "$1" "$2" "$3" <<'"'"'PY'"'"'
 import base64
@@ -154,7 +154,7 @@ except Exception:
     print("MIRROR_RESULT=" + json.dumps(["failed"]))
     sys.exit(1)
 PY
-' --parameters "arg1=$registry" "arg2=$client" "arg3=$payload" 2>&1)" || {
+' --parameters "arg1=$registry" "arg2=$client" "arg3=$payload" 2>&"$mirror_report_fd")" || {
     status=$?
     case "$status" in
       4|75) return "$status" ;;
@@ -223,8 +223,8 @@ mirror_start_import() {
   (( remaining > 0 )) || return 75
   request="$(jq -cn --arg id "$registry_id" --arg source "$source" --arg digest "$digest" \
     --arg mirror "$mirror" '{action:"start",registry_id:$id,source:$source,digest:$digest,mirror:$mirror}')"
-  response="$(timeout "$remaining" python3 "$root/scripts/azure-ops.d/mirror-arm.py" \
-    <<<"$request" 2>&1)" || status=$?
+  response="$(cp_capture_output timeout "$remaining" python3 "$root/scripts/azure-ops.d/mirror-arm.py" \
+    <<<"$request")" || status=$?
   if (( status == 0 )); then
     import_operation="$response"
     return 0
@@ -275,8 +275,8 @@ mirror_imports_probe() {
         remaining="$(cp_remaining)"
         (( remaining > 0 )) || return 75
         request="$(jq -c --arg id "$registry_id" '. + {action:"poll",registry_id:$id}' <<<"$operation")"
-        response="$(timeout "$remaining" python3 "$root/scripts/azure-ops.d/mirror-arm.py" \
-          <<<"$request" 2>&1)" || {
+        response="$(cp_capture_output timeout "$remaining" python3 "$root/scripts/azure-ops.d/mirror-arm.py" \
+          <<<"$request")" || {
           code=$?
           if (( code == 10 )); then
             mirror_retryable=true

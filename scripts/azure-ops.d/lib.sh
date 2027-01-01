@@ -163,6 +163,19 @@ cp_validate_mirror_credentials() {
   fi
 }
 
+cp_capture_output() {
+  local error_file status=0
+  error_file="$(mktemp)" || return 1
+  "$@" 2>"$error_file" || status=$?
+  if [ "$status" -ne 0 ]; then
+    cat "$error_file"
+  elif [ -s "$error_file" ]; then
+    cat "$error_file" >&2
+  fi
+  rm -f "$error_file"
+  return "$status"
+}
+
 cp_deployment_tool_preflight() {
   local tool version arguments
   for tool in "${CP_BICEP_BIN:-bicep}" python3 openssl timeout; do
@@ -185,7 +198,7 @@ cp_deployment_tool_preflight() {
     echo "Required deployment tool is missing: az." >&2
     return 1
   }
-  version="$(az version --output json --only-show-errors 2>&1)" || {
+  version="$(cp_capture_output az version --output json --only-show-errors)" || {
     echo "Could not read the Azure CLI version." >&2
     return 1
   }
@@ -207,7 +220,7 @@ cp_deployment_provider_preflight() {
     return 1
   }
   optional="$(cp_provider_names optional "$layer")" || return 1
-  inventory="$(az provider list --output json --only-show-errors 2>&1)" || {
+  inventory="$(cp_capture_output az provider list --output json --only-show-errors)" || {
     echo "Could not read resource provider registration states." >&2
     return 1
   }
@@ -460,15 +473,16 @@ cp_deployment_name_available() {
 cp_deployment_soft_delete_preflight() {
   local resource_group="$1" template="$2" parameters="$3" location="$4"
   local changes name type result candidates subscription check_deleted
-  changes="$(az deployment group what-if --resource-group "$resource_group" \
+  changes="$(cp_capture_output az deployment group what-if --resource-group "$resource_group" \
     --name cp-read-only-preflight --template-file "$template" \
     --parameters "@$parameters" --result-format ResourceIdOnly \
-    --output json --only-show-errors 2>&1)" || {
+    --output json --only-show-errors)" || {
     printf 'Could not calculate deployment resource names for the soft-delete preflight.\n%s\n' \
       "$(cp_wait_error_message "$changes")" >&2
     return 1
   }
-  jq -e '(.changes | type) == "array"' <<<"$changes" >/dev/null || {
+  jq -se 'length == 1 and (.[0] | type == "object" and (.changes | type) == "array")' \
+    <<<"$changes" >/dev/null || {
     echo "Could not read computed resource names from the deployment preflight." >&2
     return 1
   }
@@ -631,8 +645,8 @@ cp_az_error_code() {
 
 cp_generation() {
   local stack="$1" resource_group="$2" known_only="${3:-false}" generation response
-  if response="$(az stack group show --name "$stack" --resource-group "$resource_group" \
-    --query tags.generation -o tsv --only-show-errors 2>&1)"; then
+  if response="$(cp_capture_output az stack group show --name "$stack" --resource-group "$resource_group" \
+    --query tags.generation -o tsv --only-show-errors)"; then
     generation="$response"
   elif cp_is_not_found "$response"; then
     generation=""
@@ -1621,9 +1635,9 @@ cp_build_machine_wait_for_run_commands() {
   CP_VM_RUN_COMMAND_RESOURCE_GROUP="$resource_group"
   CP_VM_RUN_COMMAND_VM="$vm"
   CP_VM_RUN_COMMAND_NAME="$current_name"
-  if resources="$(az resource list --resource-group "$resource_group" \
+  if resources="$(cp_capture_output az resource list --resource-group "$resource_group" \
     --resource-type Microsoft.Compute/virtualMachines/runCommands \
-    --output json --only-show-errors 2>&1)"; then
+    --output json --only-show-errors)"; then
     :
   else
     status=$?
@@ -1653,7 +1667,7 @@ cp_build_machine_wait_for_run_commands() {
       return 1
     }
     CP_VM_RUN_COMMAND_NAME="$name"
-    if resource="$(cp_vm_run_command_read 2>&1)"; then
+    if resource="$(cp_capture_output cp_vm_run_command_read)"; then
       :
     else
       status=$?
@@ -1884,7 +1898,7 @@ cp_vm_run_command() {
     cp_build_machine_lease "$resource_group" "$vm" || return $?
   fi
   cp_build_machine_wait_for_run_commands "$resource_group" "$vm" "$run_command" true || return $?
-  if resource="$(cp_vm_run_command_read 2>&1)"; then
+  if resource="$(cp_capture_output cp_vm_run_command_read)"; then
     existing_hash="$(jq -r '.tags["cp-script-hash"] // empty' <<<"$resource")" || return 1
     state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
       "unknown" | strings' <<<"$resource")" || return 1
@@ -2017,8 +2031,8 @@ cp_stack_active_state() {
 cp_stack_settle_probe() {
   local name="$1" resource_group="$2" baseline="${3-}" stack_json state deployment_id deployment operations
   local resource_count operation_token
-  if ! stack_json="$(az stack group show --name "$name" --resource-group "$resource_group" \
-    -o json --only-show-errors 2>&1)"; then
+  if ! stack_json="$(cp_capture_output az stack group show --name "$name" --resource-group "$resource_group" \
+    -o json --only-show-errors)"; then
     if cp_is_resource_group_not_found "$stack_json"; then
       printf 'ERROR: (ResourceGroupNotFound) Resource group %s was not found.\n' "$resource_group" >&2
       return 2
@@ -2052,8 +2066,8 @@ cp_stack_settle_probe() {
   deployment="${deployment_id##*/}"
   operations='[]'
   if [ -n "$deployment" ]; then
-    if ! operations="$(az deployment operation group list --resource-group "$resource_group" \
-      --name "$deployment" -o json --only-show-errors 2>&1)"; then
+    if ! operations="$(cp_capture_output az deployment operation group list --resource-group "$resource_group" \
+      --name "$deployment" -o json --only-show-errors)"; then
       if cp_is_resource_group_not_found "$operations"; then
         printf 'ERROR: (ResourceGroupNotFound) Resource group %s was not found.\n' "$resource_group" >&2
         return 2
@@ -2099,8 +2113,8 @@ cp_stack_settle() {
 
 cp_stack_deployment_marker() {
   local name="$1" resource_group="$2" result
-  if result="$(az stack group show --name "$name" --resource-group "$resource_group" \
-    --query deploymentId -o tsv --only-show-errors 2>&1)"; then
+  if result="$(cp_capture_output az stack group show --name "$name" --resource-group "$resource_group" \
+    --query deploymentId -o tsv --only-show-errors)"; then
     [ "$result" != None ] || result=""
     printf 'id:%s\n' "$result"
   elif cp_is_resource_group_not_found "$result"; then
@@ -2219,8 +2233,8 @@ cp_stack_up() {
       echo "Invalid Tier B administrator secret version tag." >&2
       return 1
     fi
-    if host_stack_json="$(az stack group show --name "$name" --resource-group "$resource_group" \
-      -o json --only-show-errors 2>&1)"; then
+    if host_stack_json="$(cp_capture_output az stack group show --name "$name" --resource-group "$resource_group" \
+      -o json --only-show-errors)"; then
       jq -e '(.tags // {}) | type == "object" and all(.[]; type == "string")' \
         <<<"$host_stack_json" >/dev/null || {
         echo "Could not read the host stack tags." >&2
@@ -2370,8 +2384,8 @@ cp_stack_output() {
 # succeeded, failed or deploying), not-found when the stack does not exist.
 cp_stack_state() {
   local state
-  if state="$(az stack group show --name "$1" --resource-group "$2" \
-    --query provisioningState -o tsv --only-show-errors 2>&1)"; then
+  if state="$(cp_capture_output az stack group show --name "$1" --resource-group "$2" \
+    --query provisioningState -o tsv --only-show-errors)"; then
     state="${state:-unknown}"
     printf '%s\n' "${state,,}"
   elif cp_is_not_found "$state"; then
@@ -2393,7 +2407,7 @@ cp_verify_empty_group() {
   local name type principal_ids directory_objects directory_ids assignment principal role
   local vnets vnet_name peerings remote_id peer_state remote_result
   local group_id status=0
-  if group_data="$(az group show --name "$group" -o json --only-show-errors 2>&1)"; then
+  if group_data="$(cp_capture_output az group show --name "$group" -o json --only-show-errors)"; then
     :
   elif cp_is_not_found "$group_data"; then
     printf 'Resource group %s is empty.\n' "$group"
@@ -2721,9 +2735,9 @@ cp_release_read() (
   release_repository="oci://$registry/releases/local-zone"
   release_machine_state() {
     local output
-    if ! state="$(run_bounded az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
+    if ! state="$(cp_capture_output run_bounded az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
       --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
-      --output tsv --only-show-errors 2>&1)"; then
+      --output tsv --only-show-errors)"; then
       output="$state"
       if cp_wait_transient_error "$output"; then
         echo 'ERROR: (ServiceUnavailable)' >&2
@@ -2971,9 +2985,9 @@ cp_registry_path_state() {
     done <<<"$nic_ids"
   done <<<"$endpoint_ids"
   endpoint_addresses="$(awk 'NF' <<<"$endpoint_addresses" | sort -u)"
-  if ! record_addresses="$(cp_bounded az network private-dns record-set a show \
+  if ! record_addresses="$(cp_capture_output cp_bounded az network private-dns record-set a show \
     --resource-group "$RG_PLATFORM" --zone-name privatelink.azurecr.io --name "$name" \
-    --query 'aRecords[].ipv4Address' --output tsv --only-show-errors 2>&1)"; then
+    --query 'aRecords[].ipv4Address' --output tsv --only-show-errors)"; then
     if cp_is_not_found "$record_addresses"; then
       rows+="private DNS record"$'\t'"missing"$'\n'
     else

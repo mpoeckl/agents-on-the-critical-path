@@ -132,7 +132,7 @@ policy_assignment_leases() {
         continue
     fi
     url="https://management.azure.com${POLICY_SCOPE}/providers/Microsoft.Authorization/policyAssignments/${name}?api-version=2023-04-01"
-    if ! current="$(az rest --method get --url "$url" --only-show-errors -o json 2>&1)"; then
+    if ! current="$(cp_capture_output az rest --method get --url "$url" --only-show-errors -o json)"; then
       if cp_is_not_found "$current"; then continue; fi
       echo "Policy assignment ownership could not be checked; skipping."
       failed=1

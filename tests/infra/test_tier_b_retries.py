@@ -87,7 +87,7 @@ def run(
         capture_output=True,
         text=True,
         check=False,
-        timeout=10,
+        timeout=15,
     )
     return result, int(counter.read_text()) if counter.exists() else 0
 
@@ -433,7 +433,7 @@ def test_deadline_limits_running_call_and_retry_delay(azure: tuple[dict[str, str
     result, count = run(
         azure,
         [{"status": 1, "err": "ERROR: 429 secret"}],
-        "CP_MAX_MINUTES=1; cp_max_init; CP_MAX_END_EPOCH=$(($(date +%s) + 1)); az resource show",
+        "CP_MAX_MINUTES=1; cp_max_init; CP_MAX_END_EPOCH=$(($(date +%s) + 5)); az resource show",
     )
     assert result.returncode == 75
     assert count == 1
@@ -445,8 +445,8 @@ def test_deadline_limits_running_call_and_retry_delay(azure: tuple[dict[str, str
 def test_running_call_is_stopped_at_deadline(azure: tuple[dict[str, str], Path]) -> None:
     result, count = run(
         azure,
-        [{"delay": 2, "out": "late secret"}],
-        "CP_MAX_MINUTES=1; cp_max_init; CP_MAX_END_EPOCH=$(($(date +%s) + 1)); az resource show",
+        [{"delay": 10, "out": "late secret"}],
+        "CP_MAX_MINUTES=1; cp_max_init; CP_MAX_END_EPOCH=$(($(date +%s) + 5)); az resource show",
     )
     assert result.returncode == 75
     assert count == 1

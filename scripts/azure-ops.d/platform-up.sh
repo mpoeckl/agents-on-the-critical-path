@@ -121,8 +121,8 @@ update_stack() {
 
 deployed_platform_profile() {
   local result
-  if result="$(az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
-    --query tags.platformProfile -o tsv --only-show-errors 2>&1)"; then
+  if result="$(cp_capture_output az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
+    --query tags.platformProfile -o tsv --only-show-errors)"; then
     case "$result" in
       fidelity|test) printf '%s\n' "$result" ;;
       None|"") printf '%s\n' test ;;
@@ -157,9 +157,9 @@ ensure_pull_token_password() {
   token_passwords="$(jq -r '[.credentials.passwords[]? | select(.name == "password1")] | length' \
     <<<"$token_details")" || cp_fail "Could not read the site pull token."
 
-  if secret_details="$(az resource show --ids "$secret_resource_id" \
+  if secret_details="$(cp_capture_output az resource show --ids "$secret_resource_id" \
     --api-version 2023-07-01 --query '{name:name,expiry:properties.attributes.exp}' \
-    --output json --only-show-errors 2>&1)"; then
+    --output json --only-show-errors)"; then
     secret_exists="$(jq -r '.name // empty' <<<"$secret_details")"
     current_expiry="$(jq -r '.expiry // empty' <<<"$secret_details")"
   elif cp_is_not_found "$secret_details"; then

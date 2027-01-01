@@ -83,9 +83,9 @@ type_rows() {
 # The extension type resource types of the provider and their API versions, to choose an
 # API version when a listing fails.
 provider_rows() {
-  az provider show --namespace Microsoft.KubernetesConfiguration --only-show-errors \
+  cp_capture_output az provider show --namespace Microsoft.KubernetesConfiguration --only-show-errors \
     --query "resourceTypes[?contains(resourceType, 'xtensionType')].[resourceType, join(', ', apiVersions)]" \
-    -o tsv 2>&1 | tr '|' ' ' || true
+    -o tsv | tr '|' ' ' || true
 }
 
 # The cluster extensions of a site run with the pinned and the installed version of each.

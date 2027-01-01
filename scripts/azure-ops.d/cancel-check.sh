@@ -30,22 +30,22 @@ deployment_started_probe() {
     [ "$status" -le 1 ] || return "$status"
   fi
   if [ "$state" = deploying ] && [ -n "$resources" ] && [ "$cancel_mode" = after-arc ]; then
-    if ! deployment_id="$(az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
-      --query deploymentId -o tsv --only-show-errors 2>&1)"; then
+    if ! deployment_id="$(cp_capture_output az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
+      --query deploymentId -o tsv --only-show-errors)"; then
       cp_is_not_found "$deployment_id" && return 1
       printf '%s\n' "$deployment_id" >&2
       return 2
     fi
     if [ -n "$deployment_id" ] && [ "$deployment_id" != None ]; then
-      if ! configure="$(az deployment group show --resource-group "$RG_SITE" \
+      if ! configure="$(cp_capture_output az deployment group show --resource-group "$RG_SITE" \
         --name "${deployment_id##*/}" --query properties.parameters.configureCluster.value \
-        -o tsv --only-show-errors 2>&1)"; then
+        -o tsv --only-show-errors)"; then
         cp_is_not_found "$configure" && return 1
         printf '%s\n' "$configure" >&2
         return 2
       fi
-      if ! connectivity="$(az connectedk8s show --name "$(site_cluster_name)" \
-        --resource-group "$RG_SITE" --query connectivityStatus -o tsv --only-show-errors 2>&1)"; then
+      if ! connectivity="$(cp_capture_output az connectedk8s show --name "$(site_cluster_name)" \
+        --resource-group "$RG_SITE" --query connectivityStatus -o tsv --only-show-errors)"; then
         cp_is_not_found "$connectivity" && return 1
         printf '%s\n' "$connectivity" >&2
         return 2
