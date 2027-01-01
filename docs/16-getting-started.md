@@ -79,6 +79,11 @@ Federation is not enabled by `prepare` and is not required for deployment. To op
 | `./deploy.sh github-federation --repo <owner>/<repository> --check` | Checks the identity, expected credentials and full credential inventory; unexpected credentials are gaps |
 | `./deploy.sh github-federation --repo <owner>/<repository> --skip-github` | Prints the five repository variables for manual configuration |
 
+`./deploy.sh check` cannot verify the subjects of an existing federation identity and reports
+its trust as a gap, unless the check runs as that identity, as unattended deployments through
+the federation do. `./deploy.sh github-federation --repo <owner>/<repository> --check` verifies
+the subjects.
+
 ### Configuration
 
 The configuration file contains unquoted `KEY=value` lines. Environment variables override file values; command-line options override both. The file is not executed as a shell script. `--config <path>` selects another file.

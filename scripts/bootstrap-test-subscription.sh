@@ -71,6 +71,7 @@ NO_FEDERATION_REQUESTED=0
 CONFIRM_SUBJECTS=0
 SUBSCRIPTION_PURGE_ROLE=0
 PURGE_ROLE_NAME="Critical Path Soft-Deleted Resource Purger"
+DEPLOYMENT_PRINCIPAL=""
 AZURE_LOCAL_APP_ID="1412d89f-b8a8-4111-b4fd-e82905cbd85d"
 KUBERNETES_RUNTIME_APP_ID="087fca6e-4606-4d41-b3f6-5ebdf75b8b4c"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -423,6 +424,7 @@ deployment_preflight() {
     echo "Could not read the signed-in deployment principal object ID." >&2
     return 2
   fi
+  DEPLOYMENT_PRINCIPAL="${principal,,}"
   if ! role_condition; then
     echo "Could not read the role definitions needed to check deployment access." >&2
     return 2
@@ -823,7 +825,7 @@ wait_for_providers() {
 }
 
 inspect() {
-  local provider state group identity principal client tags expected actual roles cred name subject var value variables credentials identities data app_id principal_name status
+  local provider state group identity principal client tags expected actual roles cred name subject var value variables credentials identities data app_id principal_name status identity_principal
   GAPS=0
   printf '| Provisioned item | Status |\n| --- | --- |\n'
   if [ "$NO_FEDERATION" -eq 1 ]; then
@@ -867,6 +869,14 @@ inspect() {
         credentials=$(az identity federated-credential list --identity-name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || credentials=''
         if jq -e 'type == "array" and length == 0' <<<"$credentials" >/dev/null 2>&1; then
           report "Existing federation trust" OK
+        elif jq -e 'type == "array"' <<<"$credentials" >/dev/null 2>&1 &&
+          [ -n "$DEPLOYMENT_PRINCIPAL" ] &&
+          identity_principal=$(az identity show --name "$IDENTITY" --resource-group "$RESOURCE_GROUP" \
+            --subscription "$SUBSCRIPTION" --query principalId -o tsv 2>/dev/null) &&
+          [ "${identity_principal,,}" = "$DEPLOYMENT_PRINCIPAL" ]; then
+          # A deployment that signs in as the federated identity uses this trust; its subjects are
+          # verified with the github-federation check, which knows the repository.
+          printf '| Existing federation trust | in use by the signed-in identity; subjects not verified |\n'
         else
           report "Existing federation trust" present-or-unavailable
         fi
