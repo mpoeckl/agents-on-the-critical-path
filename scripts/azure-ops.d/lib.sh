@@ -2,7 +2,10 @@
 # shellcheck shell=bash
 # Variables set here are consumed by the command files that source this library.
 # shellcheck disable=SC2034
-source "$(dirname "${BASH_SOURCE[0]}")/_providers.sh"
+case "${BASH_SOURCE[0]}" in
+  */*) source "${BASH_SOURCE[0]%/*}/_providers.sh" ;;
+  *) source "./_providers.sh" ;;
+esac
 
 cp_command_start() {
   local command="${1:-command}" resume="${2:-}"
