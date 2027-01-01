@@ -62,6 +62,12 @@ inherited from a subscription or management group:
   Contributor and Monitoring Data Reader
   on the resource group when those assignments are needed.
 
+Reader at the subscription scope covers the global name checks of `platform-up` and
+`cloud-zone-up`, except the Azure AI account check, which needs
+`Microsoft.CognitiveServices/checkDomainAvailability/action`, for example through
+Contributor or Owner at the subscription scope. Without it, the check reports the account
+name as not verified and the deployment continues.
+
 Purge rights are separate. The subscription owner can run
 `./deploy.sh soft-deleted purge` directly. To grant the deployment identity a
 narrow purge capability, run the bootstrap script directly with

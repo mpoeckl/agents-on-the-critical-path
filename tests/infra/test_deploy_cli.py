@@ -845,7 +845,7 @@ def test_up_override_and_unfinished_commit_guard(tmp_path: Path, cli_env: dict[s
     calls = install_step_fake(tmp_path, cli_env)
     config = deployment_config(tmp_path)
     config.write_text(config.read_text().replace("CP_RELEASE_NUMBER=release-1\n", ""))
-    cli_env["CP_STEP_FAILURE"] = "check"
+    cli_env["CP_STEP_FAILURE"] = "platform-up"
     first = run_deploy(["--config", str(config), "up"], cli_env)
     assert first.returncode == 1
     state = json.loads((tmp_path / "up-state.json").read_text())["tags"]
@@ -886,7 +886,7 @@ def test_up_explicit_run_id_alone_replaces_stored_run(
     install_step_fake(tmp_path, cli_env)
     config = deployment_config(tmp_path)
     config.write_text(config.read_text().replace("CP_RELEASE_NUMBER=release-1\n", ""))
-    cli_env["CP_STEP_FAILURE"] = "check"
+    cli_env["CP_STEP_FAILURE"] = "platform-up"
     assert run_deploy(["--config", str(config), "up"], cli_env).returncode == 1
     original = json.loads((tmp_path / "up-state.json").read_text())["tags"]
     cli_env.pop("CP_STEP_FAILURE")
@@ -896,6 +896,26 @@ def test_up_explicit_run_id_alone_replaces_stored_run(
     state = json.loads((tmp_path / "up-state.json").read_text())["tags"]
     assert original["cpUpRunId"] != "rabcdef"
     assert state["cpUpRunId"] == "rabcdef"
+
+
+def test_up_stores_no_run_state_when_check_fails(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    config = deployment_config(tmp_path)
+    config.write_text(config.read_text().replace("CP_RELEASE_NUMBER=release-1\n", ""))
+    cli_env.update({"CP_STEP_FAILURE": "check", "CP_STEP_STATUS": "3"})
+    stopped = run_deploy(["--config", str(config), "up"], cli_env)
+    assert stopped.returncode == 3, stopped.stdout + stopped.stderr
+    assert [line.split("\t", 1)[0] for line in calls.read_text().splitlines()] == ["check"]
+    assert not (tmp_path / "up-state.json").exists()
+    cli_env.pop("CP_STEP_FAILURE")
+    cli_env.pop("CP_STEP_STATUS")
+    cli_env["CP_SOURCE_COMMIT"] = "b" * 40
+    result = run_deploy(["--config", str(config), "up"], cli_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Unfinished release" not in result.stderr
+    assert "Resuming release" not in result.stdout
+    state = json.loads((tmp_path / "up-state.json").read_text())["tags"]
+    assert state["cpUpStatus"] == "completed"
 
 
 def test_up_stops_at_first_failed_step(tmp_path: Path, cli_env: dict[str, str]) -> None:

@@ -427,6 +427,14 @@ cp_deployment_name_available() {
   else
     response="$(cat "$error_file")"
     rm -f "$error_file"
+    # Reader at the subscription scope does not include every availability action, for example
+    # Microsoft.CognitiveServices/checkDomainAvailability/action. A refused check leaves the
+    # name unverified instead of stopping the deployment; a name in use still fails it.
+    if grep -Eq 'AuthorizationFailed|(^|[^[:alnum:]])Forbidden([^[:alnum:]]|$)' <<<"$response"; then
+      printf 'Availability of %s was not verified: the signed-in identity may not call %s/%s at the subscription scope.\n' \
+        "$name" "$namespace" "$action" >&2
+      return 0
+    fi
     printf 'Could not check availability of %s: %s\n' "$name" \
       "$(cp_wait_error_message "$response")" >&2
     return 1
