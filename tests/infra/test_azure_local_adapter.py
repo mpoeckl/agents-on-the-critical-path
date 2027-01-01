@@ -14,13 +14,15 @@ from tests.infra.test_cluster_configuration import (
     EXPECTED_VARIABLES,
     _resolve_site_expression,
 )
-from tests.infra.tools import require_tool
+from tests.infra.tools import compiled_template, require_tool
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "infra/sites/azure-local"
 
 
 def _build(bicep: str, path: Path, *, params: bool = False) -> dict[str, Any]:
+    if not params:
+        return json.loads(compiled_template(str(path), bicep))
     result = subprocess.run(  # noqa: S603
         [bicep, "build-params" if params else "build", str(path), "--stdout"],
         check=False,

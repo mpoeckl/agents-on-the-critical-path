@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from critical_path.core.configuration import load_yaml
 
-from tests.infra.tools import require_tool
+from tests.infra.tools import compiled_template, provider_names, require_tool
 
 ROOT = Path(__file__).resolve().parents[2]
 PLATFORM = ROOT / "infra/platform"
@@ -77,16 +77,12 @@ REQUIRED_PARAMETERS = {
 
 def build_template() -> dict[str, Any]:
     bicep = require_tool("bicep")
-    result = subprocess.run(
-        [bicep, "build", "--stdout", str(PLATFORM / "main.bicep")],
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-    if result.returncode and avm_registry_unavailable(result.stderr):
-        pytest.skip("Bicep AVM restore is unavailable from this network.")
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
+    try:
+        return json.loads(compiled_template(str(PLATFORM / "main.bicep"), bicep))
+    except subprocess.CalledProcessError as error:
+        if avm_registry_unavailable(error.stderr or ""):
+            pytest.skip("Bicep AVM restore is unavailable from this network.")
+        raise
 
 
 def nested_resources(template: dict[str, Any]) -> list[dict[str, Any]]:
@@ -709,12 +705,8 @@ case "$1 $2 $3" in
     python3 - <<'PY'
 import json
 import os
-import subprocess
 
-names = subprocess.check_output(
-    ["bash", "-c", "source scripts/azure-ops.d/_providers.sh; cp_provider_names required all"],
-    text=True,
-).splitlines()
+names = json.loads(os.environ["AZ_PROVIDER_NAMES"])
 print(json.dumps([
     {"namespace": name, "registrationState": (
         "NotRegistered" if name == os.environ.get("AZ_UNREGISTERED_PROVIDER") else "Registered"
@@ -1053,6 +1045,7 @@ esac
         "AZURE_CLIENT_ID": "pipeline-client-id",
         "AZ_USER_TYPE": "servicePrincipal",
         "AZ_USER_NAME": "pipeline-client-id",
+        "AZ_PROVIDER_NAMES": json.dumps(provider_names()),
         "CP_BUILD_MACHINE_LEASE_DIR": str(tmp_path / "build-machine-leases"),
         "CP_BICEP_BIN": str(bicep_path),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",

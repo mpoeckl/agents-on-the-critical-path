@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from critical_path.core.configuration import load_yaml
 
-from tests.infra.tools import require_tool
+from tests.infra.tools import compiled_template, provider_inventory_json, require_tool
 
 ROOT = Path(__file__).resolve().parents[2]
 PLATFORM = ROOT / "infra/platform"
@@ -23,16 +23,12 @@ PASSWORD = "fake-generated-password"
 
 def build_template() -> dict[str, Any]:
     bicep = require_tool("bicep")
-    result = subprocess.run(
-        [bicep, "build", "--stdout", str(PLATFORM / "main.bicep")],
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-    if result.returncode and avm_registry_unavailable(result.stderr):
-        pytest.skip("Bicep AVM restore is unavailable from this network.")
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
+    try:
+        return json.loads(compiled_template(str(PLATFORM / "main.bicep"), bicep))
+    except subprocess.CalledProcessError as error:
+        if avm_registry_unavailable(error.stderr or ""):
+            pytest.skip("Bicep AVM restore is unavailable from this network.")
+        raise
 
 
 def avm_registry_unavailable(stderr: str) -> bool:
@@ -329,7 +325,7 @@ done
 case "$1 $2 $3" in
   "version --output json") printf '%s\\n' '{"azure-cli":"2.85.0"}' ;;
   "provider list --output")
-    printf '%s\\n' '[{"namespace":"Microsoft.KeyVault","registrationState":"Registered"}]'
+    printf '%s\\n' "$AZ_PROVIDER_LIST"
     ;;
   "deployment group what-if")
     printf '%s\\n' '{"changes":[]}'
@@ -446,6 +442,7 @@ print(json.dumps({"parametersJson": json.dumps(parameters)}))
     bicep.chmod(0o755)
     env = os.environ | {
         "AZ_LOG": str(az_log),
+        "AZ_PROVIDER_LIST": provider_inventory_json("platform"),
         "AZ_CAPTURE": str(capture),
         "AZ_FILE_MODE": str(tmp_path / "file-mode.txt"),
         "AZ_GROUP_ID": f"/subscriptions/{GUID}/resourceGroups/rg-test",

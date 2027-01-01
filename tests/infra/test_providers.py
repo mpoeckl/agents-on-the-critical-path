@@ -12,30 +12,14 @@ from pathlib import Path
 
 import pytest
 
-from tests.infra.tools import require_tool
+from tests.infra.tools import compiled_template, provider_names, require_tool
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
-PROVIDERS = COMMAND_DIRECTORY / "_providers.sh"
-
-
-def _names(classification: str, layer: str) -> list[str]:
-    return subprocess.check_output(
-        [
-            "bash",
-            "-c",
-            'source "$1"; cp_provider_names "$2" "$3"',
-            "bash",
-            str(PROVIDERS),
-            classification,
-            layer,
-        ],
-        text=True,
-    ).splitlines()
 
 
 def _required() -> list[str]:
-    return _names("required", "all")
+    return list(provider_names())
 
 
 @pytest.mark.parametrize(
@@ -50,11 +34,7 @@ def _required() -> list[str]:
     ],
 )
 def test_compiled_template_namespaces_are_classified(layer: str, template: str) -> None:
-    compiled = json.loads(
-        subprocess.check_output(
-            [require_tool("bicep"), "build", "--stdout", str(ROOT / template)], text=True
-        )
-    )
+    compiled = json.loads(compiled_template(str(ROOT / template), require_tool("bicep")))
     namespaces: set[str] = set()
 
     def visit(value: object) -> None:
@@ -73,8 +53,8 @@ def test_compiled_template_namespaces_are_classified(layer: str, template: str) 
                 visit(child)
 
     visit(compiled)
-    required = {name.lower() for name in _names("required", layer)}
-    optional = {name.lower() for name in _names("optional", layer)}
+    required = {name.lower() for name in provider_names("required", layer)}
+    optional = {name.lower() for name in provider_names("optional", layer)}
     assert not required & optional
     assert namespaces <= required | optional
 

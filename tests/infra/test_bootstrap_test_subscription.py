@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.infra.tools import compiled_template, provider_names
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/bootstrap-test-subscription.sh"
 SUBSCRIPTION = "test-subscription"
@@ -221,18 +223,9 @@ def compiled_templates() -> dict[str, dict[str, object]]:
     templates = {}
     bicep = _real_bicep()
     for name in ("platform", "cloud-zone"):
-        result = subprocess.run(
-            [
-                bicep,
-                "build",
-                "--stdout",
-                str(ROOT / f"infra/{name}/main.bicep"),
-            ],
-            capture_output=True,
-            check=True,
-            text=True,
+        templates[name] = json.loads(
+            compiled_template(str(ROOT / f"infra/{name}/main.bicep"), bicep)
         )
-        templates[name] = json.loads(result.stdout)
     return templates
 
 
@@ -1289,11 +1282,7 @@ def test_full_setup_and_second_run_are_idempotent(environment: dict[str, str]) -
     assert result.returncode == 0, _output(result)
     az_calls = _calls(environment, "az")
     registered = [call for call in az_calls if call[:2] == ["provider", "register"]]
-    expected = subprocess.check_output(
-        ["bash", "-c", "source scripts/azure-ops.d/_providers.sh; cp_provider_names required all"],
-        text=True,
-        cwd=ROOT,
-    ).splitlines()
+    expected = list(provider_names())
     names = [call[call.index("--namespace") + 1] for call in registered]
     assert names == expected
     assert len(names) == len(set(names))

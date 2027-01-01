@@ -14,7 +14,7 @@ import pytest
 import yaml
 from critical_path.telemetry.collector import check_zone_file
 
-from tests.infra.tools import require_tool
+from tests.infra.tools import compiled_template, provider_names, require_tool
 
 ROOT = Path(__file__).resolve().parents[2]
 CLOUD = ROOT / "infra/cloud-zone"
@@ -79,6 +79,8 @@ def bicep() -> str:
 
 
 def build(bicep: str, *arguments: str, env: dict[str, str] | None = None) -> str:
+    if env is None and len(arguments) == 3 and arguments[0:2] == ("build", "--stdout"):
+        return compiled_template(arguments[2], bicep)
     result = subprocess.run(  # noqa: S603
         [bicep, *arguments],
         capture_output=True,
@@ -571,12 +573,9 @@ case "$1 $2 $3" in
   "provider list"*)
     python3 - <<'PY'
 import json
-import subprocess
+import os
 
-names = subprocess.check_output(
-    ["bash", "-c", "source scripts/azure-ops.d/_providers.sh; cp_provider_names required all"],
-    text=True,
-).splitlines()
+names = json.loads(os.environ["AZ_PROVIDER_NAMES"])
 print(json.dumps([{"namespace": name, "registrationState": "Registered"} for name in names]))
 PY
     ;;
@@ -1171,6 +1170,7 @@ print(status)
         "CURL_HEADER_MODE_CAPTURE": str(tmp_path / "curl-header-modes"),
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
+        "AZ_PROVIDER_NAMES": json.dumps(provider_names()),
         "PATH": f"{tmp_path}:{Path(sys.executable).parent}:{os.environ['PATH']}",
     }
     return env, log
