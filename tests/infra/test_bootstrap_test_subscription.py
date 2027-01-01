@@ -368,7 +368,7 @@ def emit(value):
 rg_id = "/subscriptions/test-subscription/resourceGroups/rg-test"
 identity_id = (rg_id + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/"
                + state.get("identity_name", "id-critical-path-github"))
-principal = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+principal = state.get("identity_principal", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
 client = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 tenant = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 local_id = "11111111-2222-4333-8444-555555555555"
@@ -936,6 +936,16 @@ def test_default_check_reports_existing_unverified_trust_without_github(
     assert "Existing federation trust | present-or-unavailable" in _output(check)
     assert len(_calls(environment, "gh")) == before_gh
     assert len(_calls(environment, "curl")) == before_curl
+
+
+def test_check_accepts_federation_trust_of_the_signed_in_identity(
+    environment: dict[str, str],
+) -> None:
+    assert _run(environment).returncode == 0
+    _update_state(environment, identity_principal="dddddddd-dddd-4ddd-8ddd-dddddddddddd")
+    check = _run(environment, "--check", "--no-federation")
+    assert check.returncode == 0, _output(check)
+    assert "| Existing federation trust | in use by the signed-in identity;" in check.stdout
 
 
 def test_no_federation_check_does_not_call_github(environment: dict[str, str]) -> None:
