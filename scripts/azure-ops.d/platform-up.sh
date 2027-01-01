@@ -320,7 +320,7 @@ main() {
   cp_init
   if [ "$profile" = fidelity ]; then cp_max_init; else cp_deadline 75; fi
   cp_deployment_tool_preflight || cp_fail "Deployment tool preflight failed."
-  cp_deployment_provider_preflight "$root/infra/platform/main.bicep" ||
+  cp_deployment_provider_preflight platform ||
     cp_fail "Resource provider preflight failed."
   local started="$SECONDS" group_id principal_id principal_type principal_info stacks dependent
   local current_profile

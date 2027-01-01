@@ -6,21 +6,57 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shlex
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from tests.infra.tools import compiled_template, provider_names, require_tool
+
 ROOT = Path(__file__).resolve().parents[2]
 COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
-BOOTSTRAP = ROOT / "scripts/bootstrap-test-subscription.sh"
 
 
 def _required() -> list[str]:
-    text = BOOTSTRAP.read_text(encoding="utf-8")
-    match = re.search(r"for ns in (.*?); do", text, re.S)
-    assert match
-    return re.findall(r"Microsoft\.[A-Za-z]+", match.group(1))
+    return list(provider_names())
+
+
+@pytest.mark.parametrize(
+    ("layer", "template"),
+    [
+        ("platform", "infra/platform/main.bicep"),
+        ("cloud-zone", "infra/cloud-zone/main.bicep"),
+        ("site", "infra/sites/cloud/main.bicep"),
+        ("tier-b", "infra/sites/azure-local/main.bicep"),
+        ("tier-b", "infra/tier-b/main.bicep"),
+        ("tier-b", "infra/tier-b/site.bicep"),
+    ],
+)
+def test_compiled_template_namespaces_are_classified(layer: str, template: str) -> None:
+    compiled = json.loads(compiled_template(str(ROOT / template), require_tool("bicep")))
+    namespaces: set[str] = set()
+
+    def visit(value: object) -> None:
+        if isinstance(value, dict):
+            resource_type = value.get("type")
+            if (
+                isinstance(resource_type, str)
+                and isinstance(value.get("apiVersion"), str)
+                and resource_type.lower().startswith("microsoft.")
+            ):
+                namespaces.add(resource_type.split("/", 1)[0].lower())
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(compiled)
+    required = {name.lower() for name in provider_names("required", layer)}
+    optional = {name.lower() for name in provider_names("optional", layer)}
+    assert not required & optional
+    assert namespaces <= required | optional
 
 
 def _environment(tmp_path: Path, states: list[dict[str, str]]) -> dict[str, str]:

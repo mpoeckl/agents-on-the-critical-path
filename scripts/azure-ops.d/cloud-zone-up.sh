@@ -242,7 +242,7 @@ main() {
   cp_deadline 75 || return 1
 
   cp_deployment_tool_preflight || cp_fail "Deployment tool preflight failed."
-  cp_deployment_provider_preflight "$root/infra/cloud-zone/main.bicep" ||
+  cp_deployment_provider_preflight cloud-zone ||
     cp_fail "Resource provider preflight failed."
   CP_CLOUD_NAME_PREFIX="$(cp_name_prefix cloud-zone)" || cp_fail "Could not read the cloud-zone name prefix."
   CP_PROVISIONING_JOB="${CP_CLOUD_NAME_PREFIX}-provision-cloud"

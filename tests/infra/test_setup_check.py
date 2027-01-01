@@ -21,7 +21,7 @@ def environment(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     scripts = tmp_path / "scripts"
     commands = scripts / "azure-ops.d"
     commands.mkdir(parents=True)
-    for name in ("setup-check.sh", "lib.sh"):
+    for name in ("setup-check.sh", "lib.sh", "_providers.sh"):
         shutil.copy(ROOT / "scripts/azure-ops.d" / name, commands)
     (scripts / "bootstrap-test-subscription.sh").write_text(
         """#!/usr/bin/env bash

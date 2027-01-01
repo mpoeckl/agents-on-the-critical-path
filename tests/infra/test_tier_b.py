@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 import yaml
 
-from tests.infra.tools import require_tool
+from tests.infra.tools import compiled_template, require_tool
 
 ROOT = Path(__file__).resolve().parents[2]
 TIER_B = ROOT / "infra/tier-b"
@@ -40,6 +40,8 @@ def bicep() -> str:
 
 
 def build(bicep: str, *arguments: str) -> str:
+    if len(arguments) == 3 and arguments[0:2] == ("build", "--stdout"):
+        return compiled_template(arguments[2], bicep)
     result = subprocess.run(  # noqa: S603
         [bicep, *arguments],
         capture_output=True,

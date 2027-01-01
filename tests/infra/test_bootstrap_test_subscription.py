@@ -13,6 +13,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.infra import tools
+from tests.infra.tools import compiled_parameter_file, compiled_template, provider_names
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/bootstrap-test-subscription.sh"
 SUBSCRIPTION = "test-subscription"
@@ -216,23 +219,58 @@ def test_bootstrap_fixture_requires_real_bicep(monkeypatch: pytest.MonkeyPatch) 
         _real_bicep()
 
 
+def test_parameter_cache_respects_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+
+    def build(command: list[str]) -> str:
+        calls.append(command)
+        return os.environ["CP_GENERATION"]
+
+    monkeypatch.setenv("PYTEST_XDIST_TESTRUNUID", "parameter-values")
+    monkeypatch.setattr(tools.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(tools, "_run_bicep", build)
+    monkeypatch.setenv("CP_GENERATION", "first")
+    path = str(tmp_path / "test.bicepparam")
+    assert compiled_parameter_file(path, "bicep") == "first"
+    assert compiled_parameter_file(path, "bicep") == "first"
+    monkeypatch.setenv("CP_GENERATION", "second")
+    assert compiled_parameter_file(path, "bicep") == "second"
+    assert len(calls) == 2
+    assert not (tmp_path / "critical-path-bicep-parameter-values").exists()
+
+
+def test_parameter_cache_is_shared_without_environment_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+
+    def build(command: list[str]) -> str:
+        calls.append(command)
+        return "compiled parameters"
+
+    for name in tuple(os.environ):
+        if name.startswith("CP_") or name == "AZURE_LOCATION":
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("PYTEST_XDIST_TESTRUNUID", "parameter-cache")
+    monkeypatch.setattr(tools.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(tools, "_run_bicep", build)
+    path = str(tmp_path / "test.bicepparam")
+    assert compiled_parameter_file(path, "bicep") == "compiled parameters"
+    tools._cached_bicep.cache_clear()
+    assert compiled_parameter_file(path, "bicep") == "compiled parameters"
+    assert len(calls) == 1
+
+
 @pytest.fixture(scope="session")
 def compiled_templates() -> dict[str, dict[str, object]]:
     templates = {}
     bicep = _real_bicep()
     for name in ("platform", "cloud-zone"):
-        result = subprocess.run(
-            [
-                bicep,
-                "build",
-                "--stdout",
-                str(ROOT / f"infra/{name}/main.bicep"),
-            ],
-            capture_output=True,
-            check=True,
-            text=True,
+        templates[name] = json.loads(
+            compiled_template(str(ROOT / f"infra/{name}/main.bicep"), bicep)
         )
-        templates[name] = json.loads(result.stdout)
     return templates
 
 
@@ -241,13 +279,9 @@ def compiled_parameters() -> dict[str, str]:
     parameters = {}
     bicep = _real_bicep()
     for name in ("platform", "cloud-zone"):
-        result = subprocess.run(
-            [bicep, "build-params", str(ROOT / f"infra/{name}/test.bicepparam"), "--stdout"],
-            capture_output=True,
-            check=True,
-            text=True,
+        parameters[name] = compiled_parameter_file(
+            str(ROOT / f"infra/{name}/test.bicepparam"), bicep
         )
-        parameters[name] = result.stdout
     return parameters
 
 
@@ -569,6 +603,9 @@ elif args[:3] == ["role", "assignment", "delete"]:
 elif args[:2] == ["provider", "register"]:
     state.setdefault("providers", []).append(option("--namespace"))
     save()
+elif args[:2] == ["provider", "list"]:
+    emit([{"namespace": name, "registrationState": "Registered"}
+          for name in state.get("providers", [])])
 elif args[:2] == ["provider", "show"]:
     if option("--expand"):
         provider = option("--namespace")
@@ -1127,6 +1164,38 @@ def test_check_refuses_unregistered_provider(environment: dict[str, str]) -> Non
     assert not _calls(environment, "curl")
 
 
+@pytest.mark.parametrize("missing", ["", "Microsoft.KeyVault"])
+def test_check_and_platform_provider_preflight_agree(
+    environment: dict[str, str], missing: str
+) -> None:
+    prepare = _run_cli_step(environment, "prepare")
+    assert prepare.returncode == 0, _output(prepare)
+    state_path = Path(environment["FAKE_STATE"])
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["providers"] = [provider for provider in state["providers"] if provider != missing]
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    check = _run_cli_step(environment, "check")
+    preflight = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/lib.sh; cp_deployment_provider_preflight platform",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        cwd=ROOT,
+        env=environment,
+    )
+    assert (check.returncode == 0) == (preflight.returncode == 0) == (not missing)
+    for name in ("Microsoft.Automanage", "Microsoft.DevTestLab", "Microsoft.SecurityInsights"):
+        assert f"{name}: not registered, used only by an optional module resource" in _output(check)
+        assert f"{name}: not registered, used only by an optional module resource" in _output(
+            preflight
+        )
+        assert name not in state["providers"]
+
+
 @pytest.mark.parametrize(
     "gap",
     [
@@ -1254,9 +1323,7 @@ def test_full_setup_and_second_run_are_idempotent(environment: dict[str, str]) -
     assert result.returncode == 0, _output(result)
     az_calls = _calls(environment, "az")
     registered = [call for call in az_calls if call[:2] == ["provider", "register"]]
-    loop = re.search(r"for ns in (.*?); do", SCRIPT.read_text(encoding="utf-8"), re.S)
-    assert loop is not None
-    expected = re.findall(r"Microsoft\.[A-Za-z]+", loop.group(1))
+    expected = list(provider_names())
     names = [call[call.index("--namespace") + 1] for call in registered]
     assert names == expected
     assert len(names) == len(set(names))

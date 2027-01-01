@@ -75,6 +75,7 @@ DEPLOYMENT_PRINCIPAL=""
 AZURE_LOCAL_APP_ID="1412d89f-b8a8-4111-b4fd-e82905cbd85d"
 KUBERNETES_RUNTIME_APP_ID="087fca6e-4606-4d41-b3f6-5ebdf75b8b4c"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/azure-ops.d/_providers.sh"
 
 usage() {
   echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--identity-name <name>] [--github-federation --repo <owner/repo> [--confirm-subjects] [--skip-github] [--subscription-purge-role]] [--no-federation] [--check | --remove [--yes] [--force]]"
@@ -167,23 +168,7 @@ AUDIENCE="api://AzureADTokenExchange"
 OWNER_NAME=${REPO%%/*}
 REPO_NAME=${REPO#*/}
 
-# Keep this literal loop as the source for scripts/azure-ops.d/providers.sh.
-# Microsoft.Web supports outbound virtual network integration of API Management.
-# Microsoft.SqlVirtualMachine supports the fidelity site profile.
-# Microsoft.KubernetesRuntime supports the AKS on Azure Local load balancer extension.
-providers=()
-for ns in Microsoft.ManagedIdentity Microsoft.Network Microsoft.Compute Microsoft.Storage \
-  Microsoft.KeyVault Microsoft.ContainerRegistry Microsoft.ServiceBus Microsoft.Sql \
-  Microsoft.SqlVirtualMachine Microsoft.App \
-  Microsoft.OperationalInsights Microsoft.Insights Microsoft.AlertsManagement Microsoft.Monitor \
-  Microsoft.CognitiveServices Microsoft.ApiManagement Microsoft.Web Microsoft.Kubernetes \
-  Microsoft.KubernetesConfiguration Microsoft.ExtendedLocation Microsoft.HybridCompute \
-  Microsoft.HybridConnectivity Microsoft.GuestConfiguration Microsoft.PolicyInsights \
-  Microsoft.AzureArcData Microsoft.AzureStackHCI Microsoft.ResourceConnector \
-  Microsoft.HybridContainerService Microsoft.Attestation Microsoft.EdgeMarketplace \
-  Microsoft.KubernetesRuntime; do
-  providers+=("$ns")
-done
+mapfile -t providers < <(cp_provider_names required all)
 
 report() {
   printf '| %s | %s |\n' "$1" "$2"
@@ -855,6 +840,11 @@ inspect() {
     state=$(az provider show --namespace "$provider" --subscription "$SUBSCRIPTION" --query registrationState -o tsv 2>/dev/null) || state=""
     if [ "${state,,}" = registered ]; then report "Provider $provider" OK; else report "Provider $provider" "${state:-unavailable}"; fi
   done
+  while IFS= read -r provider; do
+    [[ " ${providers[*],,} " != *" ${provider,,} "* ]] || continue
+    state=$(az provider show --namespace "$provider" --subscription "$SUBSCRIPTION" --query registrationState -o tsv 2>/dev/null) || state=""
+    [ "${state,,}" = registered ] || cp_optional_provider_message "$provider"
+  done < <(cp_provider_names optional all)
   group=$(az group show --name "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || group='{}'
   identity_from_group "$group" || return 1
   if jq -e --arg loc "$LOCATION" '(.id // "") != "" and ((.location // "" | ascii_downcase | gsub("[^a-z0-9]"; "")) == ($loc | ascii_downcase | gsub("[^a-z0-9]"; "")))' <<<"$group" >/dev/null 2>&1; then report "Resource group $RESOURCE_GROUP" OK
