@@ -169,6 +169,8 @@ cp_capture_output() {
   "$@" 2>"$error_file" || status=$?
   if [ "$status" -ne 0 ]; then
     cat "$error_file"
+  elif [ -s "$error_file" ]; then
+    cat "$error_file" >&2
   fi
   rm -f "$error_file"
   return "$status"

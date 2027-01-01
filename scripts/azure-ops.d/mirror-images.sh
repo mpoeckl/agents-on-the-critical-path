@@ -154,7 +154,7 @@ except Exception:
     print("MIRROR_RESULT=" + json.dumps(["failed"]))
     sys.exit(1)
 PY
-' --parameters "arg1=$registry" "arg2=$client" "arg3=$payload")" || {
+' --parameters "arg1=$registry" "arg2=$client" "arg3=$payload" 2>&"$mirror_report_fd")" || {
     status=$?
     case "$status" in
       4|75) return "$status" ;;

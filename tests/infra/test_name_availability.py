@@ -151,3 +151,28 @@ def test_provider_preflight_ignores_successful_warning(tmp_path: Path) -> None:
         FAKE_PROVIDERS=provider_inventory_json("platform"),
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "WARNING: provider inventory notice" in result.stderr
+
+
+@pytest.mark.parametrize("status", [0, 3])
+def test_capture_output_preserves_stdin_and_separates_success_diagnostics(status: int) -> None:
+    script = """
+source "$1"
+probe() {
+  read -r value
+  printf 'output: %s\\n' "$value"
+  printf 'diagnostic\\n' >&2
+  return "$2"
+}
+cp_capture_output probe ignored "$2" <<<"input"
+"""
+    result = subprocess.run(
+        ["/bin/bash", "-c", script, "test", str(LIBRARY), str(status)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == status
+    assert result.stdout == ("output: input\n" + ("diagnostic\n" if status else ""))
+    assert result.stderr == ("diagnostic\n" if status == 0 else "")

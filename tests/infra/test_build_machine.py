@@ -273,6 +273,12 @@ elif args[:3] == ["vm", "run-command", "show"]:
         print(json.dumps({"properties": {"provisioningState": "Succeeded",
             "instanceView": {"executionState": os.environ["MIRROR_RUN_PENDING"]}}}))
         sys.exit(0)
+    if (os.environ.get("MIRROR_RUN_PENDING_ONCE")
+            and not os.path.exists(os.environ["MIRROR_RUN_PENDING_ONCE"])):
+        open(os.environ["MIRROR_RUN_PENDING_ONCE"], "w").close()
+        print(json.dumps({"properties": {"provisioningState": "Succeeded",
+            "instanceView": {"executionState": "Running"}}}))
+        sys.exit(0)
     print(json.dumps({"properties": {"provisioningState": "Succeeded",
         "instanceView": {"executionState": "Succeeded", "exitCode": 0, "output": output}}}))
 elif args[:3] == ["vm", "run-command", "create"]:
@@ -397,6 +403,17 @@ def test_mirror_retries_throttled_manifest_read(
     assert "| thirdparty/mssql-server | imported |" in result.stdout
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert sum(call[:3] == ["vm", "run-command", "create"] for call in calls) == 3
+
+
+def test_mirror_preserves_successful_vm_progress(
+    mirror_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, _ = mirror_az
+    env.update({"MIRROR_RUN_PENDING_ONCE": str(tmp_path / "pending"), "CP_WAIT_INTERVAL": "0"})
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "VM run command cp-mirror-images: waiting" in result.stderr
+    assert "| thirdparty/mssql-server | imported |" in result.stdout
 
 
 def test_mirror_retries_throttled_import_request(
