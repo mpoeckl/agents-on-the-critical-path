@@ -722,6 +722,7 @@ def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict
     result = run_deploy(["--config", str(deployment_config(tmp_path)), "check"], cli_env)
     assert result.returncode == 0, result.stdout
     assert "Tool bicep: Bicep CLI version 0.50.24" in result.stdout
+    assert "Bicep minimum: 0.50.24" in result.stdout
     assert (
         "Soft-deleted Key Vault resource kv-cp-not-planned is not a planned name conflict"
         in result.stdout

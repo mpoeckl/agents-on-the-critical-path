@@ -27,6 +27,7 @@ main() {
     esac
     printf 'Tool %s: %s\n' "$tool" "${version:-unavailable}"
     if [ "$tool" = bicep ]; then
+      printf 'Bicep minimum: 0.50.24\n'
       if [[ ! "$version" =~ ^Bicep\ CLI\ version\ ([0-9]+)\.([0-9]+)\.([0-9]+)([[:space:]]|$) ]] ||
         ! python3 -c 'import sys; sys.exit(tuple(map(int, sys.argv[1:])) < (0, 50, 24))' \
           "${BASH_REMATCH[1]:-0}" "${BASH_REMATCH[2]:-0}" "${BASH_REMATCH[3]:-0}"; then
