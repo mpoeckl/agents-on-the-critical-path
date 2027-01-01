@@ -26,6 +26,7 @@ def environment(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     (scripts / "build/nested.sh").touch()
     (tmp_path / "infra").mkdir()
     (tmp_path / "infra/main.bicep").touch()
+    (tmp_path / "infra/module.bicep").touch()
     (tmp_path / "infra/test.bicepparam").touch()
     (tmp_path / "deploy").mkdir()
     tools = tmp_path / ".tools/bin"
@@ -35,6 +36,7 @@ def environment(tmp_path: Path) -> tuple[Path, dict[str, str]]:
 if [ "$1" = "${WARNING_COMMAND:-}" ]; then
   printf '%s(1,2) : Warning TEST: example\\n' "$2" >&"${WARNING_STREAM:-2}"
 fi
+printf '%s %s\\n' "$1" "$2" >> "$BICEP_ARGUMENTS"
 if [ "$1" = "${FAIL_COMMAND:-}" ]; then exit 42; fi
 """,
         "uvx": """#!/usr/bin/env bash
@@ -46,7 +48,10 @@ printf '%s\\n' "$@" > "$SHELLCHECK_ARGUMENTS"
         path = tools / name
         path.write_text(content, encoding="utf-8")
         path.chmod(0o755)
-    env = os.environ | {"SHELLCHECK_ARGUMENTS": str(tmp_path / "shellcheck-arguments")}
+    env = os.environ | {
+        "SHELLCHECK_ARGUMENTS": str(tmp_path / "shellcheck-arguments"),
+        "BICEP_ARGUMENTS": str(tmp_path / "bicep-arguments"),
+    }
     return scripts / "check-infra.sh", env
 
 
@@ -76,6 +81,9 @@ def test_bicep_without_warnings_passes(environment: tuple[Path, dict[str, str]])
     result = run_check(environment)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "passed: Bicep build and lint" in result.stdout
+    arguments = Path(environment[1]["BICEP_ARGUMENTS"]).read_text()
+    assert "build infra/module.bicep" in arguments
+    assert "lint infra/module.bicep" in arguments
 
 
 @pytest.mark.parametrize("command", ["build", "lint", "build-params"])
@@ -86,6 +94,7 @@ def test_bicep_failure_without_warnings_fails(
     result = run_check(environment)
     assert result.returncode != 0
     assert "failed: Bicep build and lint" in result.stdout
+    assert f"Bicep {command}:" in result.stderr
 
 
 def test_shellcheck_includes_every_top_level_script(

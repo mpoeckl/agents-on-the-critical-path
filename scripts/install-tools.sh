@@ -42,9 +42,9 @@ install_tool() {
   printf '%s %s\n' "$name" "$version"
 }
 
-install_tool bicep 0.49.2 \
-  0ab9de90c2493f206f8281bae74f9ee2d5ed3605548dab1adf41fef185e1f7c5 \
-  https://github.com/Azure/bicep/releases/download/v0.49.2/bicep-linux-x64 "" "--version"
+install_tool bicep 0.50.24 \
+  34ed5bae619f0f3ed2a131ea8b297a4a7236ca848ff31118a36732b52885a01f \
+  https://github.com/Azure/bicep/releases/download/v0.50.24/bicep-linux-x64 "" "--version"
 install_tool kustomize 5.8.3 \
   cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61 \
   https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz \

@@ -27,6 +27,7 @@ param tags object
 module vm 'br/public:avm/res/compute/virtual-machine:0.23.0' = {
   name: 'platform-build-vm'
   params: {
+#disable-next-line use-secure-value-for-secure-inputs // The user name is not secret and authentication uses SSH keys only.
     adminUsername: 'builder'
     availabilityZone: -1
     bootDiagnostics: true

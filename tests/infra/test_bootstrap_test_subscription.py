@@ -278,6 +278,7 @@ def environment(
     bicep.write_text(
         "#!/usr/bin/env bash\n"
         'if [ "$1" = "build" ] && [ "$2" = "--stdout" ]; then\n'
+        '  if [[ "$3" == *"${FAKE_FAIL_TEMPLATE:-__no_failure__}" ]]; then exit 1; fi\n'
         '  case "$3" in\n'
         '    */platform/main.bicep) cat "$FAKE_PLATFORM_TEMPLATE"; exit $? ;;\n'
         '    */cloud-zone/main.bicep) cat "$FAKE_CLOUD_ZONE_TEMPLATE"; exit $? ;;\n'
@@ -1207,6 +1208,19 @@ def test_check_reports_api_management_region_gap(
     assert "Microsoft.Network/privateDnsZones in swedencentral" not in _output(result)
     registry = "| Microsoft.ContainerRegistry/registries in swedencentral | offered | global | OK |"
     assert registry in _output(result)
+
+
+@pytest.mark.parametrize("layer", ["platform", "cloud-zone"])
+def test_check_names_template_that_fails_compilation(
+    prepared_environment: dict[str, str], layer: str
+) -> None:
+    prepared_environment["FAKE_FAIL_TEMPLATE"] = f"/{layer}/main.bicep"
+    result = _run_cli_step(prepared_environment, "check")
+    assert result.returncode == 3, _output(result)
+    assert (
+        f"| Compiled regional resource types ({ROOT}/infra/{layer}/main.bicep) "
+        "| available | unavailable | unavailable |"
+    ) in _output(result)
 
 
 def test_check_refuses_missing_tool(environment: dict[str, str], tmp_path: Path) -> None:
