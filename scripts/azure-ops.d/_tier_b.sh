@@ -291,23 +291,6 @@ TIER_B_LOCALBOX_SOURCE_URL="https://raw.githubusercontent.com/microsoft/azure_ar
 TIER_B_INSTANCE_REGIONS=(
   australiaeast southcentralus eastus westeurope southeastasia canadacentral japaneast centralindia
 )
-TIER_B_PROVIDERS=(
-  Microsoft.HybridCompute
-  Microsoft.GuestConfiguration
-  Microsoft.HybridConnectivity
-  Microsoft.AzureStackHCI
-  Microsoft.Kubernetes
-  Microsoft.KubernetesConfiguration
-  Microsoft.ExtendedLocation
-  Microsoft.ResourceConnector
-  Microsoft.HybridContainerService
-  Microsoft.Attestation
-  Microsoft.Storage
-  Microsoft.Insights
-  Microsoft.EdgeMarketplace
-  Microsoft.KubernetesRuntime
-)
-
 tier_b_stack_name() {
   printf 'cp-tierb-%s\n' "$1"
 }
@@ -440,15 +423,7 @@ tier_b_prerequisite_ids() {
 }
 
 tier_b_require_providers() {
-  local provider state
-  for provider in "${TIER_B_PROVIDERS[@]}"; do
-    state="$(az provider show --namespace "$provider" --query registrationState -o tsv \
-      --only-show-errors 2>/dev/null || true)"
-    [ "${state,,}" = registered ] || {
-      printf 'Resource provider %s must be registered.\n' "$provider"
-      return 1
-    }
-  done
+  cp_provider_show_preflight tier-b
 }
 
 tier_b_require_free_quota() {

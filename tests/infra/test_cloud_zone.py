@@ -571,13 +571,12 @@ case "$1 $2 $3" in
   "provider list"*)
     python3 - <<'PY'
 import json
-import re
-from pathlib import Path
+import subprocess
 
-text = Path("scripts/bootstrap-test-subscription.sh").read_text(encoding="utf-8")
-loop = re.search(r"for ns in (.*?); do", text, re.S)
-assert loop is not None
-names = re.findall(r"Microsoft\\.[A-Za-z]+", loop.group(1))
+names = subprocess.check_output(
+    ["bash", "-c", "source scripts/azure-ops.d/_providers.sh; cp_provider_names required all"],
+    text=True,
+).splitlines()
 print(json.dumps([{"namespace": name, "registrationState": "Registered"} for name in names]))
 PY
     ;;

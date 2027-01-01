@@ -95,7 +95,7 @@ PY
 }
 
 site_preflight() {
-  local parameters profile_file address image usage sizes size count skus family cores provider state machines existing
+  local parameters profile_file address image usage sizes size count skus family cores machines existing
   local required='{}' total=0
   case "$CP_SITE_PROFILE" in
     fidelity) profile_file=infra/sites/cloud/fidelity.bicepparam ;;
@@ -107,13 +107,7 @@ site_preflight() {
     if type == "object" and has("value") then .value else . end)' "$SITE_PARAMETERS")" || return 1
   address="$(jq -er '.addressSpace' <<<"$parameters")" || return 1
   site_address_space_available "$address" || return $?
-  for provider in Microsoft.Kubernetes Microsoft.KubernetesConfiguration Microsoft.ExtendedLocation; do
-    state="$(az provider show --namespace "$provider" --query registrationState -o tsv --only-show-errors)" || return $?
-    [ "$state" = Registered ] || {
-      printf 'Site preflight: provider %s is not registered (%s).\n' "$provider" "$state" >&2
-      return 1
-    }
-  done
+  cp_provider_show_preflight site || return $?
   image="$(jq -er '.nodeImage | [.publisher, .offer, .sku, .version] | join(":")' <<<"$parameters")" || return 1
   az vm image show --location "$CP_LOCATION" --urn "$image" -o none --only-show-errors || {
     printf 'Site preflight: node image %s is unavailable in %s.\n' "$image" "$CP_LOCATION" >&2

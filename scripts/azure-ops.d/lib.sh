@@ -2,6 +2,8 @@
 # shellcheck shell=bash
 # Variables set here are consumed by the command files that source this library.
 # shellcheck disable=SC2034
+source "$(dirname "${BASH_SOURCE[0]}")/_providers.sh"
+
 cp_command_start() {
   local command="${1:-command}" resume="${2:-}"
   cp_interrupt_init || return $?
@@ -196,38 +198,12 @@ cp_deployment_tool_preflight() {
 }
 
 cp_deployment_provider_preflight() {
-  local template="$1" providers namespace state missing="" inventory
-  providers="$(python3 - "${CP_BICEP_BIN:-bicep}" "$template" <<'PY'
-import json
-import subprocess
-import sys
-
-result = subprocess.run([sys.argv[1], "build", "--stdout", sys.argv[2]], capture_output=True, check=True)
-template = json.loads(result.stdout)
-names = set()
-
-def visit(value):
-    if isinstance(value, dict):
-        resource_type = value.get("type")
-        if isinstance(resource_type, str) and isinstance(value.get("apiVersion"), str):
-            namespace = resource_type.split("/", 1)[0]
-            if namespace.lower().startswith("microsoft.") and namespace.lower() != "microsoft.resources":
-                names.add(namespace)
-        for item in value.values():
-            visit(item)
-    elif isinstance(value, list):
-        for item in value:
-            visit(item)
-
-visit(template)
-if not names:
-    raise SystemExit(1)
-print("\n".join(sorted(names, key=str.lower)))
-PY
-)" || {
+  local layer="$1" providers namespace state missing="" inventory optional
+  providers="$(cp_provider_names required "$layer")" || {
     echo "Could not read the required resource providers." >&2
     return 1
   }
+  optional="$(cp_provider_names optional "$layer")" || return 1
   inventory="$(az provider list --output json --only-show-errors 2>&1)" || {
     echo "Could not read resource provider registration states." >&2
     return 1
@@ -244,10 +220,37 @@ PY
       <<<"$inventory")"
     [ "${state,,}" = registered ] || missing+="$namespace"$'\n'
   done <<<"$providers"
+  while IFS= read -r namespace; do
+    [ -n "$namespace" ] || continue
+    state="$(jq -r --arg namespace "$namespace" \
+      '[.[] | select((.namespace | ascii_downcase) == ($namespace | ascii_downcase))][0].registrationState // ""' \
+      <<<"$inventory")"
+    [ "${state,,}" = registered ] || cp_optional_provider_message "$namespace"
+  done <<<"$optional"
   if [ -n "$missing" ]; then
     printf 'Required resource providers are not registered:\n%s' "$missing" >&2
     return 1
   fi
+}
+
+cp_provider_show_preflight() {
+  local layer="$1" provider state missing=0
+  while IFS= read -r provider; do
+    [ -n "$provider" ] || continue
+    state="$(az provider show --namespace "$provider" --query registrationState -o tsv \
+      --only-show-errors 2>/dev/null)" || state=""
+    if [ "${state,,}" != registered ]; then
+      printf 'Resource provider %s must be registered.\n' "$provider"
+      missing=1
+    fi
+  done < <(cp_provider_names required "$layer")
+  while IFS= read -r provider; do
+    [ -n "$provider" ] || continue
+    state="$(az provider show --namespace "$provider" --query registrationState -o tsv \
+      --only-show-errors 2>/dev/null)" || state=""
+    [ "${state,,}" = registered ] || cp_optional_provider_message "$provider"
+  done < <(cp_provider_names optional "$layer")
+  [ "$missing" -eq 0 ]
 }
 
 cp_stack_permission_visible() {

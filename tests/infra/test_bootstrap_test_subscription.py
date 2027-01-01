@@ -569,6 +569,9 @@ elif args[:3] == ["role", "assignment", "delete"]:
 elif args[:2] == ["provider", "register"]:
     state.setdefault("providers", []).append(option("--namespace"))
     save()
+elif args[:2] == ["provider", "list"]:
+    emit([{"namespace": name, "registrationState": "Registered"}
+          for name in state.get("providers", [])])
 elif args[:2] == ["provider", "show"]:
     if option("--expand"):
         provider = option("--namespace")
@@ -1127,6 +1130,38 @@ def test_check_refuses_unregistered_provider(environment: dict[str, str]) -> Non
     assert not _calls(environment, "curl")
 
 
+@pytest.mark.parametrize("missing", ["", "Microsoft.KeyVault"])
+def test_check_and_platform_provider_preflight_agree(
+    environment: dict[str, str], missing: str
+) -> None:
+    prepare = _run_cli_step(environment, "prepare")
+    assert prepare.returncode == 0, _output(prepare)
+    state_path = Path(environment["FAKE_STATE"])
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["providers"] = [provider for provider in state["providers"] if provider != missing]
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    check = _run_cli_step(environment, "check")
+    preflight = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/lib.sh; cp_deployment_provider_preflight platform",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        cwd=ROOT,
+        env=environment,
+    )
+    assert (check.returncode == 0) == (preflight.returncode == 0) == (not missing)
+    for name in ("Microsoft.Automanage", "Microsoft.DevTestLab", "Microsoft.SecurityInsights"):
+        assert f"{name}: not registered, used only by an optional module resource" in _output(check)
+        assert f"{name}: not registered, used only by an optional module resource" in _output(
+            preflight
+        )
+        assert name not in state["providers"]
+
+
 @pytest.mark.parametrize(
     "gap",
     [
@@ -1254,9 +1289,11 @@ def test_full_setup_and_second_run_are_idempotent(environment: dict[str, str]) -
     assert result.returncode == 0, _output(result)
     az_calls = _calls(environment, "az")
     registered = [call for call in az_calls if call[:2] == ["provider", "register"]]
-    loop = re.search(r"for ns in (.*?); do", SCRIPT.read_text(encoding="utf-8"), re.S)
-    assert loop is not None
-    expected = re.findall(r"Microsoft\.[A-Za-z]+", loop.group(1))
+    expected = subprocess.check_output(
+        ["bash", "-c", "source scripts/azure-ops.d/_providers.sh; cp_provider_names required all"],
+        text=True,
+        cwd=ROOT,
+    ).splitlines()
     names = [call[call.index("--namespace") + 1] for call in registered]
     assert names == expected
     assert len(names) == len(set(names))
