@@ -900,7 +900,10 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
     stack_create_call = next(call for call in calls if call[:3] == ["stack", "group", "create"])
     assert stack_create_call[stack_create_call.index("--deny-settings-mode") + 1] == "none"
     assert "--deny-settings-excluded-actions" not in stack_create_call
-    assert any(value.startswith("createdAt=2026-") for value in stack_create_call)
+    assert any(
+        re.fullmatch(r"createdAt=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value)
+        for value in stack_create_call
+    )
     assert f"cp-admin-secret-version={FIXTURE_VERSION}" in stack_create_call
     parameters = json.loads(Path(env["AZ_PARAMETERS_AT_STACK"]).read_text(encoding="utf-8"))
     assert "governanceTags" not in parameters["parameters"]
@@ -2985,7 +2988,8 @@ def test_tier_b_privileged_role_stops_before_site_or_tag_mutation(tmp_path: Path
             }
         ],
     )
-    env["AZ_ACCOUNT_JSON"] = "{}"
+    env["AZ_ACCOUNT_JSON"] = '{"user":{"type":"servicePrincipal","name":"app"}}'
+    env["AZ_CALLER_ROLES"] = "[]"
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode != 0
     assert "unconditioned Owner" in result.stdout

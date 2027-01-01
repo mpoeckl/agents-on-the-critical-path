@@ -57,6 +57,18 @@ for argument in "$@"; do
   previous="$argument"
 done
 case "$1 $2 $3" in
+  "account show"*)
+    printf '%s\\n' '{"user":{"type":"servicePrincipal"}}'
+    ;;
+  "role assignment list"*)
+    printf '%s\\n' '[
+      {
+        "scope": "/subscriptions/12345678-9ABC-4def-8123-456789abcdef",
+        "roleDefinitionName": "Contributor",
+        "condition": ""
+      }
+    ]'
+    ;;
   "keyvault list-deleted"*) printf '%s\\n' "${AZ_KEYVAULTS:-[]}" ;;
   "cognitiveservices account list-deleted") printf '%s\\n' "${AZ_AI_ACCOUNTS:-[]}" ;;
   "monitor log-analytics workspace"*)
@@ -110,8 +122,10 @@ esac
     env = os.environ | {
         "AZ_LOG": str(log_path),
         "AZ_TEST_GUID": GUID,
+        "AZURE_SUBSCRIPTION_ID": GUID,
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
+        "CP_DEPLOYER_OBJECT_ID": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
         "CP_BICEP_BIN": str(compiled_parameters),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
