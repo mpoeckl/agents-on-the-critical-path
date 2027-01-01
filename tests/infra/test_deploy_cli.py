@@ -58,7 +58,10 @@ fi
     fake_bicep = tmp_path / "bicep"
     parameters = json.dumps({"parameters": {"namePrefix": {"value": "cp"}}})
     fake_bicep.write_text(
-        f"#!/bin/bash\nprintf '%s\\n' '{json.dumps({'parametersJson': parameters})}'\n",
+        "#!/bin/bash\n"
+        'if [ "$1" = "--version" ]; then echo "${BICEP_VERSION:-Bicep CLI version 0.50.24}";'
+        " else\n"
+        f"printf '%s\\n' '{json.dumps({'parametersJson': parameters})}'\nfi\n",
         encoding="utf-8",
     )
     fake_bicep.chmod(0o755)
@@ -718,10 +721,22 @@ def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict
     )
     result = run_deploy(["--config", str(deployment_config(tmp_path)), "check"], cli_env)
     assert result.returncode == 0, result.stdout
+    assert "Tool bicep: Bicep CLI version 0.50.24" in result.stdout
     assert (
         "Soft-deleted Key Vault resource kv-cp-not-planned is not a planned name conflict"
         in result.stdout
     )
+
+
+@pytest.mark.parametrize("version", ["0.50.23", "0.49.99", "unavailable", "0.50.24-preview"])
+def test_check_rejects_old_or_unrecognised_bicep(
+    tmp_path: Path, cli_env: dict[str, str], version: str
+) -> None:
+    cli_env["BICEP_VERSION"] = f"Bicep CLI version {version}"
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "check"], cli_env)
+    assert result.returncode == 3
+    assert f"Tool bicep: Bicep CLI version {version}" in result.stdout
+    assert "Bicep 0.50.24 or newer is required." in result.stdout
 
 
 @pytest.mark.parametrize(("command", "expected_status"), [("check", 0), ("up", 3)])

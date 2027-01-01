@@ -10,7 +10,7 @@ main() {
   local tool version bootstrap status soft_deleted_output platform_group_id cloud_group_id
   local platform_generation cloud_generation planned_names compare_status
   local failed=0
-  for tool in az jq python3 git flock; do
+  for tool in az jq python3 git flock bicep; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       printf 'Tool %s: missing\n' "$tool"
       failed=1
@@ -23,8 +23,17 @@ main() {
       python3) version="$(python3 --version 2>&1)" || version=unavailable ;;
       git) version="$(git --version 2>/dev/null)" || version=unavailable ;;
       flock) version="$(flock --version 2>/dev/null | head -n 1)" || version=unavailable ;;
+      bicep) version="$(bicep --version 2>/dev/null)" || version=unavailable ;;
     esac
     printf 'Tool %s: %s\n' "$tool" "${version:-unavailable}"
+    if [ "$tool" = bicep ]; then
+      if [[ ! "$version" =~ ^Bicep\ CLI\ version\ ([0-9]+)\.([0-9]+)\.([0-9]+)([[:space:]]|$) ]] ||
+        ! python3 -c 'import sys; sys.exit(tuple(map(int, sys.argv[1:])) < (0, 50, 24))' \
+          "${BASH_REMATCH[1]:-0}" "${BASH_REMATCH[2]:-0}" "${BASH_REMATCH[3]:-0}"; then
+        printf 'Bicep 0.50.24 or newer is required.\n'
+        failed=1
+      fi
+    fi
   done
   (( failed == 0 )) || return 3
 

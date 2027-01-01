@@ -607,6 +607,7 @@ for path in sys.argv[1:]:
         text=True,
     )
     if result.returncode:
+        print(path)
         raise SystemExit(1)
     template = json.loads(result.stdout)
 
@@ -757,7 +758,7 @@ capabilities() {
   else capability "Azure Local clusters in $local_location" offered unknown unavailable; fi
   if [ "$MODE" = check ]; then
     if ! resources="$(regional_template_resource_types)"; then
-      capability "Compiled regional resource types" available unavailable unavailable
+      capability "Compiled regional resource types (${resources:-unknown template})" available unavailable unavailable
       return
     fi
     declare -A regional_metadata=()

@@ -48,7 +48,7 @@ run_part() {
 run_bicep() {
   local output status=0
   output="$(bicep "$@" 2>&1)" || status=$?
-  if [ -n "$output" ]; then
+  if [ -n "$output" ] || [ "$status" -ne 0 ]; then
     printf 'Bicep %s: %s\n%s\n' "$1" "$2" "$output"
   fi
   if [ "$status" -ne 0 ] || grep -Eiq '(^|[[:space:]:])warning([[:space:]:]|$)' <<<"$output"; then
@@ -58,7 +58,7 @@ run_bicep() {
 
 check_bicep() {
   local -a mains=() params=()
-  mapfile -d '' mains < <(find infra -type f -name main.bicep -print0)
+  mapfile -d '' mains < <(find infra -type f -name '*.bicep' -print0)
   mapfile -d '' params < <(find infra -type f -name '*.bicepparam' -print0)
   if [ "${#mains[@]}" -eq 0 ] && [ "${#params[@]}" -eq 0 ]; then
     echo "skipped: Bicep build and lint"
