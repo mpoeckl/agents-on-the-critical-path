@@ -14,6 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = ROOT / "scripts/azure-ops.d/lib.sh"
+PROVIDERS = ROOT / "scripts/azure-ops.d/_providers.sh"
 
 
 def _result_lines(output: str) -> list[str]:
@@ -198,6 +199,7 @@ def test_dispatcher_honours_stop_grace(
     commands.mkdir(parents=True)
     shutil.copy(ROOT / "deploy.sh", repository)
     shutil.copy(LIBRARY, commands)
+    shutil.copy(PROVIDERS, commands)
     handler = "''" if ignore_term else "'echo handled > \"$HANDLED\"; exit 0'"
     (commands / f"{command}.sh").write_text(
         f'trap {handler} TERM\necho $$ > "$READY_FILE"\nwhile :; do sleep 0.1; done\n',
@@ -453,6 +455,7 @@ def test_signal_to_dispatcher_stops_running_step(
     commands.mkdir(parents=True)
     shutil.copy(ROOT / "deploy.sh", repository)
     shutil.copy(LIBRARY, commands)
+    shutil.copy(PROVIDERS, commands)
     (commands / "sleep-test.sh").write_text(
         'sleep 30 &\necho "$$ $!" > "$READY_FILE"\nwait\n', encoding="utf-8"
     )
