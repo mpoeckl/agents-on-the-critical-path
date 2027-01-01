@@ -26,6 +26,55 @@ GitHub federation supports unattended automation: when its identity variables
 are present, commands refresh the short-lived federated sign-in between waits
 and before deployments, passing the token only through a private file.
 
+Subscription preparation is administered by the operator's Azure identity. For
+`./deploy.sh prepare`, GitHub federation setup or retirement, the operator
+must have Owner, or Contributor together with User Access Administrator or Role
+Based Access Control Administrator, at subscription scope. The accepted operator
+assignments must not have a role-assignment condition.
+
+GitHub federation creates a separate deployment identity. Its deployment roles
+are Contributor on the resource group, Role Based Access Control Administrator
+on the resource group with the bootstrap's condition preventing write or delete
+assignments for Owner, User Access Administrator and Role Based Access Control
+Administrator, and Reader on the subscription for quota checks.
+
+`./deploy.sh check` and `./deploy.sh setup-check` use deployment requirements,
+not subscription-preparation administration. Roles may be assigned directly or
+inherited from a subscription or management group:
+
+- For a user account, direct or inherited Owner at the resource group scope is
+  sufficient for resource deployment. Otherwise the account needs direct or
+  inherited Contributor at the resource group, plus direct or inherited User
+  Access Administrator, or direct or inherited unconditioned Role Based Access
+  Control Administrator. The exact setup condition for Role Based Access Control
+  Administrator is also accepted. Any other condition is rejected. A separate
+  direct or inherited Reader or broader read role at the subscription scope or
+  inherited above it is required for subscription quota checks.
+- For a deployment identity, direct or inherited Owner at the resource group is
+  sufficient for resource deployment. Otherwise `github-federation` grants
+  direct Contributor and conditionally constrained Role Based Access Control
+  Administrator on the resource group. An unconditioned Role Based Access Control
+  Administrator assignment or the exact setup condition is also accepted;
+  inherited assignments at the permitted scopes are accepted, but other
+  conditions are rejected. Subscription quota checks separately require direct
+  or inherited Reader or a broader read role at the subscription scope or above.
+  Platform deployment grants Azure Deployment Stack Owner, Resource Policy
+  Contributor and Monitoring Data Reader
+  on the resource group when those assignments are needed.
+
+Reader at the subscription scope covers the global name checks of `platform-up` and
+`cloud-zone-up`, except the Azure AI account check, which needs
+`Microsoft.CognitiveServices/checkDomainAvailability/action`, for example through
+Contributor or Owner at the subscription scope. Without it, the check reports the account
+name as not verified and the deployment continues.
+
+Purge rights are separate. The subscription owner can run
+`./deploy.sh soft-deleted purge` directly. To grant the deployment identity a
+narrow purge capability, run the bootstrap script directly with
+`--github-federation --subscription-purge-role`; this creates a custom
+subscription role containing only Key Vault, Azure AI services and API Management
+purge actions. `./deploy.sh github-federation` does not expose the purge flag.
+
 Commands run scripts on the Linux machines of the test environment, such as the
 node of a cloud site or the build machine, through Run Command. Run Command runs
 a script that has no interpreter line with `/bin/sh` and reports success
@@ -132,7 +181,7 @@ local deployment lock. This lock does not coordinate operators on different mach
 | `./deploy.sh verify <run> [--tier-b]` | Runs the documented Tier A checks and optionally the Tier B checks in order. | Yes | |
 | `./deploy.sh verify-empty` | Verifies that the test resource group has no managed or unmanaged resources or orphaned role assignments. | No | |
 | `./deploy.sh down [--all [--purge]]` | Removes deployed runs, optionally removes all stacks and purges soft-deleted resources. | Yes | |
-| `./deploy.sh vault-remove` | Previews Recovery Services vault and backup-data removal by default; `./deploy.sh --yes vault-remove` deletes backup data and reports when retention prevents deletion. | Yes | 60 |
+| `./deploy.sh vault-remove [--preflight]` | Previews Recovery Services vault and backup-data removal by default; `./deploy.sh --yes vault-remove` deletes backup data and reports when retention prevents deletion. | Yes | 60 |
 | `./deploy.sh cloud-events <app or job> [<hours>]` | Lists the platform events of a cloud worker app or job from the platform workspace, by default of the last six hours. | No | 10 |
 | `./deploy.sh cloud-provision-logs [<execution>]` | Reports a cloud provisioning job execution, by default the latest: its state, its allowlisted provisioning lines and its platform events. | No | 15 |
 | `./deploy.sh cloud-smoke` | Runs the cloud-zone model endpoint smoke job. | Yes | 10 |

@@ -92,7 +92,11 @@ def save_resources(value):
     Path(os.environ["AZ_RESOURCES_FILE"]).write_text(json.dumps(value), encoding="utf-8")
 
 if args[:2] == ["account", "show"]:
-    print("sub" if option("--query") == "id" else json.dumps({"id": "sub"}))
+    print("sub" if option("--query") == "id" else os.environ.get(
+        "AZ_ACCOUNT_JSON", '{"id":"sub","user":{"type":"servicePrincipal","name":"app"}}'
+    ))
+elif args[:3] == ["ad", "sp", "show"]:
+    print("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
 elif args[:3] == ["stack", "group", "show"]:
     name = option("--name")
     query = option("--query")
@@ -396,7 +400,21 @@ elif args[:1] == ["rest"]:
 elif args[:3] == ["role", "assignment", "list"]:
     if os.environ["AZ_ROLE_LIST_FAIL"] == "true":
         raise SystemExit(3)
-    print(os.environ["AZ_ROLE_ASSIGNMENTS"])
+    if "--assignee-object-id" in args:
+        if os.environ.get("AZ_CALLER_ROLE_LIST_FAIL") == "true":
+            raise SystemExit(3)
+        print(os.environ.get("AZ_CALLER_ROLES", json.dumps([{
+            "scope": "/subscriptions/sub/resourceGroups/rg",
+            "roleDefinitionId": "/providers/Microsoft.Authorization/roleDefinitions/"
+                                "f58310d9-a9f6-439a-9e8d-f62e7b41a168",
+        }])))
+    else:
+        assignments = json.loads(os.environ["AZ_ROLE_ASSIGNMENTS"])
+        for assignment in assignments:
+            assignment.setdefault("roleDefinitionId",
+                "/providers/Microsoft.Authorization/roleDefinitions/"
+                "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        print(json.dumps(assignments))
 elif args[:3] == ["role", "assignment", "delete"]:
     if os.environ.get("AZ_ROLE_DELETE_FAIL") == "true":
         raise SystemExit(1)
@@ -882,7 +900,10 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
     stack_create_call = next(call for call in calls if call[:3] == ["stack", "group", "create"])
     assert stack_create_call[stack_create_call.index("--deny-settings-mode") + 1] == "none"
     assert "--deny-settings-excluded-actions" not in stack_create_call
-    assert any(value.startswith("createdAt=2026-") for value in stack_create_call)
+    assert any(
+        re.fullmatch(r"createdAt=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value)
+        for value in stack_create_call
+    )
     assert f"cp-admin-secret-version={FIXTURE_VERSION}" in stack_create_call
     parameters = json.loads(Path(env["AZ_PARAMETERS_AT_STACK"]).read_text(encoding="utf-8"))
     assert "governanceTags" not in parameters["parameters"]
@@ -2700,6 +2721,7 @@ source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-down.sh)
 cp_init() {{ RG_SITE=rg; }}
 cp_deadline() {{ :; }}
 tier_b_read_localbox_principals() {{ :; }}
+tier_b_privileged_role_preflight() {{ :; }}
 az() {{ printf '[{{"name":"cp-tierb-site-{RUN}"}}]\\n'; }}
 bash() {{ return 75; }}
 status=0
@@ -2852,6 +2874,206 @@ def test_tier_b_down_removes_role_assignments_for_localbox_principals(tmp_path: 
         if call[:2] == ["resource", "delete"] and "AzLHOST1" in call[call.index("--ids") + 1]
     )
     assert first_role_delete < first_machine_delete
+
+
+@pytest.mark.parametrize(
+    ("target_role", "target_id"),
+    [
+        ("Owner", "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"),
+        ("User Access Administrator", "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9"),
+        ("Role Based Access Control Administrator", "f58310d9-a9f6-439a-9e8d-f62e7b41a168"),
+    ],
+)
+@pytest.mark.parametrize("condition", ["", "restricted"])
+def test_tier_b_privileged_role_preflight(target_role: str, target_id: str, condition: str) -> None:
+    scope = "/subscriptions/sub/resourceGroups/rg"
+    target = [
+        {
+            "scope": scope,
+            "principalId": PROVIDER_ID,
+            "roleDefinitionName": target_role,
+            "roleDefinitionId": f"/providers/Microsoft.Authorization/roleDefinitions/{target_id}",
+        }
+    ]
+    authorised = [
+        {
+            "scope": "/subscriptions/sub",
+            "roleDefinitionId": (
+                "/providers/Microsoft.Authorization/roleDefinitions/"
+                "f58310d9-a9f6-439a-9e8d-f62e7b41a168"
+            ),
+            "condition": condition,
+        }
+    ]
+    command = """
+source <(sed '/^source .*_tier_b.sh/d; $d' scripts/azure-ops.d/tier-b-down.sh)
+RG_SITE=rg
+TIER_B_ROLE_PRINCIPALS=("$1")
+CP_DEPLOYER_OBJECT_ID=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee
+az() {
+  case "$1 $2 $3" in
+    "group show --name") echo /subscriptions/sub/resourceGroups/rg ;;
+    "account show -o") echo '{"user":{"type":"servicePrincipal"}}' ;;
+    "role assignment list")
+      if [[ " $* " == *" --assignee-object-id "* ]]; then echo "$AUTHORISED"
+      else echo "$TARGET"; fi ;;
+    *) return 1 ;;
+  esac
+}
+tier_b_privileged_role_preflight
+"""
+    result = subprocess.run(
+        ["bash", "-c", command, "bash", PROVIDER_ID],
+        cwd=ROOT,
+        env={**os.environ, "TARGET": json.dumps(target), "AUTHORISED": json.dumps(authorised)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if not condition else 3), result.stdout + result.stderr
+    requirement = (
+        "unconditioned Owner, User Access Administrator, or Role Based Access Control Administrator"
+    )
+    assert (requirement in result.stdout) is bool(condition)
+
+
+def test_tier_b_privileged_role_preflight_reports_unreadable_caller_assignments(
+    tmp_path: Path,
+) -> None:
+    scope = "/subscriptions/sub/resourceGroups/rg"
+    env = _environment(
+        tmp_path,
+        role_assignments=[
+            {
+                "scope": scope,
+                "principalId": PROVIDER_ID,
+                "roleDefinitionName": "Owner",
+                "roleDefinitionId": (
+                    "/providers/Microsoft.Authorization/roleDefinitions/"
+                    "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"
+                ),
+            }
+        ],
+    )
+    env["AZ_CALLER_ROLE_LIST_FAIL"] = "true"
+    result = _run(f"tier-b-down --preflight {RUN}", env)
+    assert result.returncode == 3
+    assert "Could not read the signed-in principal's role assignments" in result.stdout
+    assert "unconditioned Owner" not in result.stdout
+
+
+def test_tier_b_privileged_role_stops_before_site_or_tag_mutation(tmp_path: Path) -> None:
+    scope = "/subscriptions/sub/resourceGroups/rg"
+    machine = _resource(
+        "Microsoft.HybridCompute/machines",
+        "AzLHOST1",
+        f"{scope}/providers/Microsoft.HybridCompute/machines/AzLHOST1",
+        identity={"principalId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"},
+    )
+    env = _environment(
+        tmp_path,
+        resources=[machine],
+        stacks=[{"name": f"cp-tierb-site-{RUN}"}],
+        stack_state="Succeeded",
+        role_assignments=[
+            {
+                "id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/owner",
+                "scope": scope,
+                "principalId": PROVIDER_ID,
+                "roleDefinitionId": (
+                    "/providers/Microsoft.Authorization/roleDefinitions/"
+                    "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"
+                ),
+            }
+        ],
+    )
+    env["AZ_ACCOUNT_JSON"] = '{"user":{"type":"servicePrincipal","name":"app"}}'
+    env["AZ_CALLER_ROLES"] = "[]"
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode != 0
+    assert "unconditioned Owner" in result.stdout
+    assert not any(
+        call[:2] in (["tag", "update"], ["resource", "delete"])
+        or call[:3] in (["role", "assignment", "delete"], ["stack", "group", "delete"])
+        for call in _calls(env)
+    )
+
+
+@pytest.mark.parametrize(
+    ("target", "caller", "expected"),
+    [
+        ("ordinary", "setup", True),
+        ("ordinary", "different", False),
+        ("ordinary", "wrong-version", False),
+        ("ordinary", "none", False),
+        ("privileged", "setup", False),
+        ("ordinary", "unconditioned", True),
+        ("privileged", "owner", True),
+        ("privileged", "uaa", True),
+        ("ordinary", "conditioned-uaa", False),
+    ],
+)
+def test_tier_b_role_preflight_checks_setup_condition(
+    tmp_path: Path, target: str, caller: str, expected: bool
+) -> None:
+    scope = "/subscriptions/sub/resourceGroups/rg"
+    rbac = "f58310d9-a9f6-439a-9e8d-f62e7b41a168"
+    privileged = (
+        "8e3af657-a8ff-443c-a75c-2fe8c4bcb635, 18d7d88d-d35e-4fb5-a5c3-7773c20a72d9, " + rbac
+    )
+    condition = (
+        "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR "
+        "(@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] "
+        f"ForAnyOfAllValues:GuidNotEquals {{{privileged}}})) AND "
+        "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR "
+        "(@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] "
+        f"ForAnyOfAllValues:GuidNotEquals {{{privileged}}}))"
+    )
+    caller_id = {
+        "owner": "8e3af657-a8ff-443c-a75c-2fe8c4bcb635",
+        "uaa": "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9",
+        "conditioned-uaa": "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9",
+    }.get(caller, rbac)
+    caller_assignment = {
+        "scope": scope,
+        "roleDefinitionId": f"/providers/Microsoft.Authorization/roleDefinitions/{caller_id}",
+        "condition": "" if caller in ("unconditioned", "owner", "uaa") else condition,
+        "conditionVersion": "1.0" if caller == "wrong-version" else "2.0",
+    }
+    if caller == "different":
+        caller_assignment["condition"] = "different"
+    role_id = (
+        "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"
+        if target == "privileged"
+        else "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    )
+    env = _environment(
+        tmp_path,
+        role_assignments=[
+            {
+                "scope": scope,
+                "principalId": PROVIDER_ID,
+                "roleDefinitionId": f"/providers/Microsoft.Authorization/roleDefinitions/{role_id}",
+            }
+        ],
+    )
+    env["AZ_CALLER_ROLES"] = json.dumps([] if caller == "none" else [caller_assignment])
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-down.sh"), "--preflight", RUN],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert (result.returncode == 0) is expected, result.stdout + result.stderr
+    assert not any(
+        call[:2] in (["tag", "update"], ["resource", "delete"])
+        or call[:3] in (["role", "assignment", "delete"], ["stack", "group", "delete"])
+        for call in _calls(env)
+    )
 
 
 def test_tier_b_down_recovers_saved_principals_after_interruption(tmp_path: Path) -> None:

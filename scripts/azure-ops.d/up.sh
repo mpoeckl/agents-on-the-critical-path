@@ -69,8 +69,10 @@ main() {
   cp_run_id_ok "$run" || cp_fail "Invalid run ID."
   export CP_RUN_ID="$run"
   cp_release_preflight "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return $?
-  cp_up_state_write incomplete || return $?
   run_step check
+  # The run state is stored after the read-only check has passed, so a run that stops in the
+  # check leaves no state that a later run from another commit would first have to clear.
+  cp_up_state_write incomplete || return $?
   run_step platform-up
   run_step mirror-images
   run_step registry-check

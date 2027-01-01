@@ -111,6 +111,14 @@ main() {
     return 0
   fi
 
+  local purgeable_count
+  purgeable_count="$(jq '[.[] | select(.type != "Log Analytics workspace" and
+    ((.name | test("^localbox-kv-[a-z0-9]{5}$")) | not))] | length' <<<"$resources")" ||
+    cp_fail "Could not count soft-deleted purge targets."
+  if (( purgeable_count > 0 )); then
+    cp_subscription_purge_preflight || return $?
+  fi
+
   local name type resource_group deletion_date purge_date error_text result failed=0
   local -a purge_command=()
   local result_rows=""

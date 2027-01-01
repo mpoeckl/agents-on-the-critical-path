@@ -22,9 +22,15 @@ def cli_env(tmp_path: Path) -> dict[str, str]:
     fake_az.write_text(
         """#!/bin/bash
 if [ "$1 $2" = "account show" ]; then
-  printf '%s\\n' "${AZ_ACTIVE_SUBSCRIPTION:-active-subscription}"
+ if [[ " $* " == *" -o json "* ]]; then
+   printf '%s\\n' '{"user":{"type":"servicePrincipal","name":"test-principal"}}'
+ else
+   printf '%s\\n' "${AZ_ACTIVE_SUBSCRIPTION:-active-subscription}"
+ fi
 elif [ "$1 $2 $3" = "stack group list" ]; then
   printf '%s\\n' "${AZ_STACKS_JSON:-[]}"
+elif [ "$1 $2 $3" = "role assignment list" ]; then
+ printf '%s\\n' "${AZ_ROLE_ASSIGNMENTS_JSON:-[]}"
 elif [ "$1 $2" = "resource list" ]; then
   printf '%s\\n' "${AZ_RESOURCES_JSON:-[]}"
 elif [ "$1 $2" = "group show" ]; then
@@ -62,7 +68,22 @@ fi
             "AZURE_SUBSCRIPTION_ID": "",
             "AZURE_LOCATION": "",
             "AZURE_RESOURCE_GROUP": "",
+            "CP_DEPLOYER_OBJECT_ID": "22222222-2222-2222-2222-222222222222",
             "AZ_ACTIVE_SUBSCRIPTION": "active-subscription",
+            "AZ_ROLE_ASSIGNMENTS_JSON": json.dumps(
+                [
+                    {
+                        "roleDefinitionId": (
+                            "/subscriptions/active-subscription/providers/"
+                            "Microsoft.Authorization/roleDefinitions/"
+                            "b24988ac-6180-42a0-ab88-20f7382dd24c"
+                        ),
+                        "roleDefinitionName": "Contributor",
+                        "scope": "/subscriptions/active-subscription",
+                        "condition": "",
+                    }
+                ]
+            ),
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "HOME": str(tmp_path),
             "CP_LOG_DIR": str(tmp_path / "logs"),
@@ -93,9 +114,17 @@ def install_step_fake(tmp_path: Path, env: dict[str, str]) -> Path:
     fake_bash = tmp_path / "bash"
     fake_bash.write_text(
         """#!/bin/bash
-if [[ "$1" == */up.sh || "$1" == */verify.sh || "$1" == */down.sh ]]; then
+if [[ "$1" == */up.sh || "$1" == */verify.sh || "$1" == */down.sh ||
+      ( "$1" == */vault-remove.sh && "${2:-}" == "--preflight" ) ]]; then
   exec /bin/bash "$@"
 fi
+    if [[ "$1" == */tier-b-down.sh && "${2:-}" == "--preflight" ]]; then
+      printf 'tier-b-down-preflight\\t%s\\n' "${3:-}" >>"$CP_STEP_CALLS"
+      if [ "${CP_TIER_B_PREFLIGHT_FAIL_RUN:-}" = "${3:-}" ]; then
+        exit 3
+      fi
+      exit 0
+    fi
 if [ -n "${CP_GENERATION_CALLS:-}" ]; then
   printf '%s\\n' "$CP_NEW_GENERATION" >>"$CP_GENERATION_CALLS"
 fi
@@ -816,7 +845,7 @@ def test_up_override_and_unfinished_commit_guard(tmp_path: Path, cli_env: dict[s
     calls = install_step_fake(tmp_path, cli_env)
     config = deployment_config(tmp_path)
     config.write_text(config.read_text().replace("CP_RELEASE_NUMBER=release-1\n", ""))
-    cli_env["CP_STEP_FAILURE"] = "check"
+    cli_env["CP_STEP_FAILURE"] = "platform-up"
     first = run_deploy(["--config", str(config), "up"], cli_env)
     assert first.returncode == 1
     state = json.loads((tmp_path / "up-state.json").read_text())["tags"]
@@ -857,7 +886,7 @@ def test_up_explicit_run_id_alone_replaces_stored_run(
     install_step_fake(tmp_path, cli_env)
     config = deployment_config(tmp_path)
     config.write_text(config.read_text().replace("CP_RELEASE_NUMBER=release-1\n", ""))
-    cli_env["CP_STEP_FAILURE"] = "check"
+    cli_env["CP_STEP_FAILURE"] = "platform-up"
     assert run_deploy(["--config", str(config), "up"], cli_env).returncode == 1
     original = json.loads((tmp_path / "up-state.json").read_text())["tags"]
     cli_env.pop("CP_STEP_FAILURE")
@@ -867,6 +896,26 @@ def test_up_explicit_run_id_alone_replaces_stored_run(
     state = json.loads((tmp_path / "up-state.json").read_text())["tags"]
     assert original["cpUpRunId"] != "rabcdef"
     assert state["cpUpRunId"] == "rabcdef"
+
+
+def test_up_stores_no_run_state_when_check_fails(tmp_path: Path, cli_env: dict[str, str]) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    config = deployment_config(tmp_path)
+    config.write_text(config.read_text().replace("CP_RELEASE_NUMBER=release-1\n", ""))
+    cli_env.update({"CP_STEP_FAILURE": "check", "CP_STEP_STATUS": "3"})
+    stopped = run_deploy(["--config", str(config), "up"], cli_env)
+    assert stopped.returncode == 3, stopped.stdout + stopped.stderr
+    assert [line.split("\t", 1)[0] for line in calls.read_text().splitlines()] == ["check"]
+    assert not (tmp_path / "up-state.json").exists()
+    cli_env.pop("CP_STEP_FAILURE")
+    cli_env.pop("CP_STEP_STATUS")
+    cli_env["CP_SOURCE_COMMIT"] = "b" * 40
+    result = run_deploy(["--config", str(config), "up"], cli_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Unfinished release" not in result.stderr
+    assert "Resuming release" not in result.stdout
+    state = json.loads((tmp_path / "up-state.json").read_text())["tags"]
+    assert state["cpUpStatus"] == "completed"
 
 
 def test_up_stops_at_first_failed_step(tmp_path: Path, cli_env: dict[str, str]) -> None:
@@ -993,6 +1042,7 @@ def test_down_removes_runs_and_stacks_in_dependency_order(
     result = run_deploy(["--config", str(config), "down", "--all"], cli_env)
     assert result.returncode == 0, result.stdout
     assert [line.split("\t", 1)[0] for line in calls.read_text().splitlines()] == [
+        "tier-b-down-preflight",
         "site-down",
         "tier-b-down",
         "cloud-zone-down",
@@ -1005,6 +1055,47 @@ def test_down_removes_runs_and_stacks_in_dependency_order(
     ]
     assert "Step: verify-empty" in result.stdout
     assert "Resource group rg-test is empty." in result.stdout
+
+
+def test_down_all_yes_preflights_vault_rights_before_removing_anything(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    cli_env.update(
+        {
+            "AZ_STACKS_JSON": '[{"name":"cp-site-r123456","tags":{"run":"r123456"}}]',
+            "AZ_RESOURCES_JSON": json.dumps(
+                [
+                    {
+                        "id": (
+                            "/subscriptions/active-subscription/resourceGroups/rg-test/"
+                            "providers/Microsoft.RecoveryServices/vaults/vault1"
+                        ),
+                        "name": "vault1",
+                        "type": "Microsoft.RecoveryServices/vaults",
+                    }
+                ]
+            ),
+            "AZ_ROLE_ASSIGNMENTS_JSON": json.dumps(
+                [
+                    {
+                        "roleDefinitionId": (
+                            "/subscriptions/active-subscription/providers/"
+                            "Microsoft.Authorization/roleDefinitions/"
+                            "5e467623-bb1f-42f4-a55d-6e525e11384b"
+                        ),
+                        "scope": "/subscriptions/active-subscription/resourceGroups/rg-test",
+                    }
+                ]
+            ),
+        }
+    )
+    result = run_deploy(
+        ["--yes", "--config", str(deployment_config(tmp_path)), "down", "--all"], cli_env
+    )
+    assert result.returncode == 3
+    assert "Backup Contributor alone cannot delete the vault" in result.stdout + result.stderr
+    assert not calls.exists()
 
 
 def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, str]) -> None:
@@ -1022,8 +1113,31 @@ def test_down_stops_at_first_failed_removal(tmp_path: Path, cli_env: dict[str, s
     result = run_deploy(["--config", str(config), "down"], cli_env)
     assert result.returncode == 1
     assert [line.split("\t", 1)[0] for line in calls.read_text().splitlines()] == [
+        "tier-b-down-preflight",
         "site-down",
         "tier-b-down",
+    ]
+
+
+def test_down_preflights_tier_b_runs_before_any_removal(
+    tmp_path: Path, cli_env: dict[str, str]
+) -> None:
+    calls = install_step_fake(tmp_path, cli_env)
+    cli_env.update(
+        {
+            "AZ_STACKS_JSON": (
+                '[{"name":"cp-site-r123456","tags":{"run":"r123456"}},'
+                '{"name":"cp-tierb-r123456","tags":{}},'
+                '{"name":"cp-tierb-r234567","tags":{}}]'
+            ),
+            "CP_TIER_B_PREFLIGHT_FAIL_RUN": "r234567",
+        }
+    )
+    result = run_deploy(["--config", str(deployment_config(tmp_path)), "down"], cli_env)
+    assert result.returncode == 3
+    assert calls.read_text().splitlines() == [
+        "tier-b-down-preflight\tr123456",
+        "tier-b-down-preflight\tr234567",
     ]
 
 
@@ -1089,10 +1203,11 @@ def test_down_all_streams_vault_exit_75_and_resume_line(
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
-        ([], ["site-down", "tier-b-down"]),
+        ([], ["tier-b-down-preflight", "site-down", "tier-b-down"]),
         (
             ["--all"],
             [
+                "tier-b-down-preflight",
                 "site-down",
                 "tier-b-down",
                 "cloud-zone-down",
@@ -1107,6 +1222,7 @@ def test_down_all_streams_vault_exit_75_and_resume_line(
         (
             ["--all", "--purge"],
             [
+                "tier-b-down-preflight",
                 "site-down",
                 "tier-b-down",
                 "cloud-zone-down",

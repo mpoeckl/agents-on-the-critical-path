@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./deploy.sh vault-remove
+# Usage: ./deploy.sh vault-remove [--preflight]
 # Previews or removes Recovery Services vaults and backup data in the configured resource group.
 set -euo pipefail
 export CP_AZ_RETRY=true
@@ -153,13 +153,107 @@ wait_items() {
   done
 }
 
+vault_permission_preflight() {
+  local row vault id expected vault_count=0 account user_type account_name principal assignments
+  local -a assignment_args=()
+  while IFS= read -r row; do
+    vault="$(jq -r '.name // ""' <<<"$row")"
+    id="$(jq -r '.id // ""' <<<"$row")"
+    expected="/subscriptions/${AZURE_SUBSCRIPTION_ID,,}/resourcegroups/${AZURE_RESOURCE_GROUP,,}/providers/microsoft.recoveryservices/vaults/${vault,,}"
+    [[ "${id,,}" = "$expected" && "$vault" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,49}$ ]] &&
+      vault_count=$((vault_count + 1))
+  done < <(jq -c '.[] | select((.type | ascii_downcase) ==
+    "microsoft.recoveryservices/vaults")' <<<"$VAULTS")
+  (( vault_count > 0 )) || return 0
+
+  account="$(az account show -o json --only-show-errors 2>/dev/null)" || {
+    echo "Could not identify the signed-in Azure principal; refusing vault removal." >&2
+    return 3
+  }
+  user_type="$(jq -er '.user.type | select(. == "user" or . == "servicePrincipal")' \
+    <<<"$account")" || {
+    echo "Could not identify the signed-in Azure principal; refusing vault removal." >&2
+    return 3
+  }
+  if [ -n "${CP_DEPLOYER_OBJECT_ID:-}" ]; then
+    principal="$CP_DEPLOYER_OBJECT_ID"
+  else
+    case "$user_type" in
+      user)
+        principal="$(az ad signed-in-user show --query id -o tsv --only-show-errors 2>/dev/null)" || {
+          echo "Could not read the signed-in user object ID; refusing vault removal." >&2
+          return 3
+        }
+        ;;
+      servicePrincipal)
+        account_name="$(jq -er '.user.name | select(type == "string" and length > 0)' \
+          <<<"$account")" || {
+          echo "Could not read the signed-in service principal ID; refusing vault removal." >&2
+          return 3
+        }
+        principal="$(az ad sp show --id "$account_name" --query id -o tsv \
+          --only-show-errors 2>/dev/null)" || {
+          echo "Could not read the signed-in service principal ID; refusing vault removal." >&2
+          return 3
+        }
+        ;;
+    esac
+  fi
+  [[ "$principal" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || {
+    echo "The signed-in Azure principal object ID is invalid; refusing vault removal." >&2
+    return 3
+  }
+
+  while IFS= read -r row; do
+    vault="$(jq -r '.name // ""' <<<"$row")"
+    id="$(jq -r '.id // ""' <<<"$row")"
+    expected="/subscriptions/${AZURE_SUBSCRIPTION_ID,,}/resourcegroups/${AZURE_RESOURCE_GROUP,,}/providers/microsoft.recoveryservices/vaults/${vault,,}"
+    [[ "${id,,}" = "$expected" && "$vault" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,49}$ ]] || continue
+    assignment_args=(role assignment list --scope "$id" --assignee-object-id "$principal"
+      --include-inherited --fill-principal-name false --output json --only-show-errors)
+    if [ "$user_type" = user ]; then assignment_args+=(--include-groups); fi
+    assignments="$(az "${assignment_args[@]}" 2>/dev/null)" || {
+      echo "Could not verify Recovery Services vault permissions; refusing vault removal." >&2
+      return 3
+    }
+    jq -e 'type == "array" and all(.[];
+      type == "object" and (.roleDefinitionId | type == "string") and
+      ((.condition // "") | type == "string"))' <<<"$assignments" >/dev/null || {
+      echo "The Recovery Services vault role assignment inventory is malformed." >&2
+      return 3
+    }
+    if ! jq -e --arg owner "8e3af657-a8ff-443c-a75c-2fe8c4bcb635" \
+      --arg contributor "b24988ac-6180-42a0-ab88-20f7382dd24c" '
+        any(.[];
+          ((.condition // "") == "") and
+          ((.roleDefinitionId | ascii_downcase | endswith("/" + $owner)) or
+           (.roleDefinitionId | ascii_downcase | endswith("/" + $contributor)))
+        )
+      ' <<<"$assignments" >/dev/null; then
+      printf 'Missing vault removal permission for %s. Assign Contributor or Owner at this vault or an inherited scope; Backup Contributor alone cannot delete the vault.\n' \
+        "$vault" >&2
+      return 3
+    fi
+  done < <(jq -c '.[] | select((.type | ascii_downcase) ==
+    "microsoft.recoveryservices/vaults")' <<<"$VAULTS")
+}
+
 main() {
-  [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh vault-remove"
+  local preflight=false
+  if [ "$#" -eq 1 ] && [ "$1" = "--preflight" ]; then
+    preflight=true
+  else
+    [ "$#" -eq 0 ] || cp_fail "Usage: ./deploy.sh vault-remove [--preflight]"
+  fi
   cp_init
   cp_deadline 60
   local vault id item name state props row expected soft status management plans='[]' \
     plan manual_count=0 manual_detail=""
   vault_inventory || return $?
+  if [ "$preflight" = true ]; then
+    vault_permission_preflight
+    return $?
+  fi
   while IFS= read -r row; do
     vault="$(jq -r '.name // ""' <<<"$row")"
     id="$(jq -r '.id // ""' <<<"$row")"
@@ -239,6 +333,7 @@ main() {
     echo "Next: ./deploy.sh --yes vault-remove"
   fi
   [ "${CP_ASSUME_YES:-false}" = true ] || return 0
+  vault_permission_preflight || return $?
 
   while IFS= read -r row; do
     vault="$(jq -r '.name' <<<"$row")"
