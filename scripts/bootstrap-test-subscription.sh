@@ -658,7 +658,7 @@ PY
 capabilities() {
   local build node host local_location model version sku capacity skus usage data size count row family cores restricted zones
   local models model_usage local_provider total=0 families='{}' current need limit free complete=1 advice=""
-  local provider resource_type regional resources
+  local provider resource_type regional resources registration matched available label
   printf '\n| Capability | Needed | Available | Result |\n| --- | --- | --- | --- |\n'
   if ! build=$(parameter infra/platform/test.bicepparam buildMachineSize) ||
      ! node=$(parameter infra/sites/cloud/test.bicepparam nodeSize) ||
@@ -768,17 +768,32 @@ capabilities() {
           regional_metadata[$provider]='{}'
       fi
       regional=${regional_metadata[$provider]}
-      if jq -e --arg type "$resource_type" --arg location "$LOCATION" '
-        any(.resourceTypes[]?;
-          ((.resourceType // "") | ascii_downcase) == ($type | ascii_downcase) and
-          (.locations | type) == "array" and
-          ((.locations | length) == 0 or any(.locations[];
-            (ascii_downcase | gsub("[^a-z0-9]"; "")) ==
-            ($location | ascii_downcase | gsub("[^a-z0-9]"; "")))))
-      ' <<<"$regional" >/dev/null 2>&1; then
-        capability "$provider/$resource_type in $LOCATION" offered offered OK
+      registration="$(jq -er --arg type "$resource_type" --arg location "$LOCATION" '
+        ($type | ascii_downcase) as $requested |
+        [.resourceTypes[]? | select(
+          (.resourceType | type) == "string" and
+          ((.resourceType | ascii_downcase) as $registered |
+            $requested == $registered or ($requested | startswith($registered + "/")))
+        )] | max_by(.resourceType | length) // empty |
+        .resourceType as $matched | .locations as $locations |
+        (if $locations == null or $locations == [] then "global"
+         elif ($locations | type) != "array" or any($locations[]; type != "string") then "unavailable"
+         elif all($locations[]; (ascii_downcase | gsub("[[:space:]]"; "")) == "global") then "global"
+         elif any($locations[]; (ascii_downcase | gsub("[^a-z0-9]"; "")) ==
+           ($location | ascii_downcase | gsub("[^a-z0-9]"; ""))) then "offered"
+         else "unavailable" end) as $available |
+        [$matched, $available] | @tsv
+      ' <<<"$regional" 2>/dev/null)" || registration=""
+      matched="" available=unavailable
+      [ -z "$registration" ] || IFS=$'\t' read -r matched available <<<"$registration"
+      label="$provider/$resource_type in $LOCATION"
+      if [ -n "$matched" ] && [ "${matched,,}" != "${resource_type,,}" ]; then
+        label+=" (registered as $provider/$matched)"
+      fi
+      if [ "$available" != unavailable ]; then
+        capability "$label" offered "$available" OK
       else
-        capability "$provider/$resource_type in $LOCATION" offered unavailable unavailable
+        capability "$label" offered unavailable unavailable
       fi
     done <<<"$resources"
   fi

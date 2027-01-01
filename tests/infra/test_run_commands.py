@@ -381,6 +381,7 @@ def test_tier_a_run_budgets_keep_the_removal_reserve(
     main = script.split("main() {", 1)[1].split("\nexec 3>&1", 1)[0]
     harness = f"""
 source "{COMMANDS / "lib.sh"}"
+date() {{ printf '100000\\n'; }}
 unset SECONDS
 SECONDS=0
 main() {{{main}

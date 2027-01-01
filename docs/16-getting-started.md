@@ -48,6 +48,7 @@ A second run changes nothing when the setup is correct:
 | `./deploy.sh check` | Checks preparation and capabilities without changes |
 
 Request any missing quota in the Azure portal before deployment.
+The regional resource check uses the nearest registered resource type and accepts registrations with missing, empty or global-only locations as non-regional.
 
 `./deploy.sh check` and `./deploy.sh setup-check` verify deployment access and
 capabilities; they do not require the subscription-administration rights used

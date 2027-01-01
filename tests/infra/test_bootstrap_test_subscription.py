@@ -624,12 +624,22 @@ elif args[:2] == ["provider", "show"]:
                 locations = []
             else:
                 locations = ["swedencentral"]
-        if provider == "Microsoft.ApiManagement" and state.get("apim_region_missing"):
-            locations = ["westeurope"]
-        emit({"resourceTypes": [
+        registrations = [
             {"resourceType": resource_type, "locations": locations}
             for resource_type in types
-        ]})
+        ]
+        if provider == "Microsoft.Network":
+            for registration in registrations:
+                if registration["resourceType"].lower() in (
+                    "privatednszones", "privatednszones/virtualnetworklinks"
+                ):
+                    registration["locations"] = [" Global "]
+        if provider == "Microsoft.RecoveryServices":
+            registrations = [{"resourceType": "vaults", "locations": ["swedencentral"]}]
+        registrations = state.get("provider_registrations", {}).get(provider, registrations)
+        if provider in state.get("provider_metadata_fails", []):
+            sys.exit(1)
+        emit({"resourceTypes": registrations})
     else:
         status = "NotRegistered"
         if option("--namespace") in state.get("providers", []):
@@ -953,8 +963,113 @@ def test_no_federation_check_does_not_call_github(environment: dict[str, str]) -
     assert setup.returncode == 0, _output(setup)
     result = _run(environment, "--check", "--no-federation")
     assert result.returncode == 0, _output(result)
+    assert (
+        "| Microsoft.Network/privateDnsZones/virtualNetworkLinks in swedencentral "
+        "| offered | global | OK |"
+    ) in result.stdout
+    assert (
+        "| Microsoft.RecoveryServices/vaults/backupFabrics/protectionContainers/protectedItems "
+        "in swedencentral (registered as Microsoft.RecoveryServices/vaults) "
+        "| offered | offered | OK |"
+    ) in result.stdout
     assert not _calls(environment, "gh")
     assert not _calls(environment, "curl")
+
+
+def test_deploy_check_accepts_global_and_parent_registrations(
+    environment: dict[str, str], tmp_path: Path
+) -> None:
+    assert _run(environment, "--no-federation").returncode == 0
+    result = subprocess.run(
+        [
+            "bash",
+            str(ROOT / "deploy.sh"),
+            "--subscription",
+            SUBSCRIPTION,
+            "--resource-group",
+            RESOURCE_GROUP,
+            "--location",
+            "swedencentral",
+            "--log-dir",
+            str(tmp_path / "logs"),
+            "check",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        cwd=ROOT,
+        timeout=180,
+    )
+    assert result.returncode == 0, _output(result)
+    assert (
+        "privateDnsZones/virtualNetworkLinks in swedencentral | offered | global | OK"
+        in result.stdout
+    )
+    assert (
+        "registered as Microsoft.RecoveryServices/vaults) | offered | offered | OK" in result.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    ("registrations", "matched", "available", "exit_code"),
+    [
+        (
+            [
+                {"resourceType": "vaults", "locations": ["swedencentral"]},
+                {"resourceType": "vaults/backupFabrics", "locations": ["westeurope"]},
+            ],
+            " (registered as Microsoft.RecoveryServices/vaults/backupFabrics)",
+            "unavailable | unavailable",
+            1,
+        ),
+        ([], "", "unavailable | unavailable", 1),
+        (
+            [{"resourceType": "vaults"}],
+            " (registered as Microsoft.RecoveryServices/vaults)",
+            "global | OK",
+            0,
+        ),
+        (
+            [{"resourceType": "vaults", "locations": [" GLOBAL ", "global"]}],
+            " (registered as Microsoft.RecoveryServices/vaults)",
+            "global | OK",
+            0,
+        ),
+        (
+            [{"resourceType": "vaults", "locations": ["global", "westeurope"]}],
+            " (registered as Microsoft.RecoveryServices/vaults)",
+            "unavailable | unavailable",
+            1,
+        ),
+    ],
+)
+def test_nested_resource_registration(
+    environment: dict[str, str],
+    registrations: list[dict[str, object]],
+    matched: str,
+    available: str,
+    exit_code: int,
+) -> None:
+    assert _run(environment, "--no-federation").returncode == 0
+    _update_state(environment, provider_registrations={"Microsoft.RecoveryServices": registrations})
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == exit_code, _output(result)
+    assert (
+        "| Microsoft.RecoveryServices/vaults/backupFabrics/protectionContainers/protectedItems "
+        f"in swedencentral{matched} | offered | {available} |"
+    ) in result.stdout
+
+
+def test_unreadable_provider_metadata_is_a_gap(environment: dict[str, str]) -> None:
+    assert _run(environment, "--no-federation").returncode == 0
+    _update_state(environment, provider_metadata_fails=["Microsoft.RecoveryServices"])
+    result = _run(environment, "--check", "--no-federation")
+    assert result.returncode == 1, _output(result)
+    assert (
+        "| Microsoft.RecoveryServices/vaults/backupFabrics/protectionContainers/protectedItems "
+        "in swedencentral | offered | unavailable | unavailable |"
+    ) in result.stdout
 
 
 def test_no_federation_preflight_uses_deployer_override(environment: dict[str, str]) -> None:
@@ -1086,12 +1201,11 @@ def test_check_reports_api_management_region_gap(
     _update_state(environment, apim_region_missing=True, registry_global=True)
     result = _run(environment, "--check", "--no-federation")
     assert result.returncode == 1, _output(result)
-    assert "Microsoft.ApiManagement/service in swedencentral" in _output(result)
-    assert "unavailable" in _output(result)
+    assert (
+        "| Microsoft.ApiManagement/service in swedencentral | offered | unavailable | unavailable |"
+    ) in result.stdout
     assert "Microsoft.Network/privateDnsZones in swedencentral" not in _output(result)
-    registry = (
-        "| Microsoft.ContainerRegistry/registries in swedencentral | offered | offered | OK |"
-    )
+    registry = "| Microsoft.ContainerRegistry/registries in swedencentral | offered | global | OK |"
     assert registry in _output(result)
 
 
