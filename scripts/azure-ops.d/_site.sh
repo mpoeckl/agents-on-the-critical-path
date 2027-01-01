@@ -65,8 +65,8 @@ site_address_space_available() {
         continue
       fi
       if [ "$prefixes" = "[]" ] && [ "$remote" != "-" ]; then
-        if response="$(az network vnet show --ids "$remote" --query addressSpace.addressPrefixes \
-          -o json --only-show-errors 2>&1)"; then
+        if response="$(cp_capture_output az network vnet show --ids "$remote" --query addressSpace.addressPrefixes \
+          -o json --only-show-errors)"; then
           prefixes="$response"
         elif cp_is_not_found "$response"; then
           continue
@@ -1003,8 +1003,8 @@ site_remove_cluster() {
   local cluster_name clusters cluster_id configurations extensions output name display_name state message status=0 failed=0
   local CP_SITE_FLUX_STATE=""
   cluster_name="$(site_cluster_name)"
-  if clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json \
-    --only-show-errors 2>&1)"; then
+  if clusters="$(cp_capture_output az connectedk8s list --resource-group "$RG_SITE" -o json \
+    --only-show-errors)"; then
     :
   else
     status=$?
@@ -1028,9 +1028,9 @@ site_remove_cluster() {
   [ -z "$cluster_id" ] && return 0
 
   status=0
-  configurations="$(az k8s-configuration flux list --cluster-name "$cluster_name" \
+  configurations="$(cp_capture_output az k8s-configuration flux list --cluster-name "$cluster_name" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
-    --only-show-errors 2>&1)" || status=$?
+    --only-show-errors)" || status=$?
   if (( status != 0 )); then
     [ "$status" -ne 75 ] || return 75
     if cp_is_not_found "$configurations" && ! cp_is_resource_group_not_found "$configurations"; then
@@ -1095,9 +1095,9 @@ site_remove_cluster() {
   done < <(jq -r '.[]? | .name // empty' <<<"$configurations" 2>/dev/null)
 
   status=0
-  extensions="$(az k8s-extension list --cluster-name "$cluster_name" \
+  extensions="$(cp_capture_output az k8s-extension list --cluster-name "$cluster_name" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
-    --only-show-errors 2>&1)" || status=$?
+    --only-show-errors)" || status=$?
   if (( status != 0 )); then
     [ "$status" -ne 75 ] || return 75
     if cp_is_not_found "$extensions"; then extensions='[]'
@@ -1188,8 +1188,8 @@ site_tagged_resources() {
   local identity row
   local -A reported_ids=()
   local -a identity_names=()
-  resources="$(az resource list --resource-group "$RG_SITE" -o json \
-    --only-show-errors 2>&1)" || {
+  resources="$(cp_capture_output az resource list --resource-group "$RG_SITE" -o json \
+    --only-show-errors)" || {
     if cp_is_not_found "$resources"; then return 0; fi
     printf 'Could not verify run resources (code %s).\n' \
       "$(cp_az_error_code "$resources")" >&2
@@ -1237,8 +1237,8 @@ site_tagged_resources() {
     .[] | select(.name | startswith($prefix)) | [.id, .name] | @tsv
   ' <<<"$disks")
 
-  if ! identities="$(az identity list --resource-group "$RG_SITE" -o json \
-    --only-show-errors 2>&1)"; then
+  if ! identities="$(cp_capture_output az identity list --resource-group "$RG_SITE" -o json \
+    --only-show-errors)"; then
     if ! cp_is_not_found "$identities"; then
       printf 'Could not verify run identities (code %s).\n' \
         "$(cp_az_error_code "$identities")" >&2
@@ -1259,8 +1259,8 @@ site_tagged_resources() {
     | .name // ""
   ' <<<"$identities")
   for identity in "${identity_names[@]}"; do
-    if ! assignments="$(az identity federated-credential list --identity-name "$identity" \
-      --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)"; then
+    if ! assignments="$(cp_capture_output az identity federated-credential list --identity-name "$identity" \
+      --resource-group "$RG_SITE" -o json --only-show-errors)"; then
       if cp_is_not_found "$assignments"; then continue; fi
       printf 'Could not verify run federated credentials (code %s).\n' \
         "$(cp_az_error_code "$assignments")" >&2
@@ -1278,8 +1278,8 @@ site_tagged_resources() {
     return 1
   }
   scope_id="/subscriptions/${scope_id}/resourceGroups/${RG_SITE}"
-  assignments="$(az role assignment list --all --fill-role-definition-name false \
-    --fill-principal-name false -o json --only-show-errors 2>&1)" || {
+  assignments="$(cp_capture_output az role assignment list --all --fill-role-definition-name false \
+    --fill-principal-name false -o json --only-show-errors)" || {
     printf 'Could not verify run role assignments (code %s).\n' \
       "$(cp_az_error_code "$assignments")" >&2
     cp_wait_error_message "$assignments" >&2
@@ -1313,8 +1313,8 @@ site_tagged_resources() {
 
   while IFS=$'\t' read -r id name; do
     [ -n "$name" ] || continue
-    peerings="$(az network vnet peering list --resource-group "$RG_SITE" \
-      --vnet-name "$name" -o json --only-show-errors 2>&1)" || {
+    peerings="$(cp_capture_output az network vnet peering list --resource-group "$RG_SITE" \
+      --vnet-name "$name" -o json --only-show-errors)" || {
       printf 'Could not verify site peerings (code %s).\n' \
         "$(cp_az_error_code "$peerings")" >&2
       cp_wait_error_message "$peerings" >&2
@@ -1355,8 +1355,8 @@ site_remove_run() {
     return "$settle_status"
   fi
 
-  if ! identities="$(az identity list --resource-group "$RG_SITE" -o json \
-      --only-show-errors 2>&1)"; then
+  if ! identities="$(cp_capture_output az identity list --resource-group "$RG_SITE" -o json \
+      --only-show-errors)"; then
     if cp_is_not_found "$identities"; then
       identities='[]'
       else
@@ -1380,8 +1380,8 @@ site_remove_run() {
     scope_id=""
   }
   scope_id="/subscriptions/${scope_id}/resourceGroups/${RG_SITE}"
-  if assignments="$(az role assignment list --all --fill-role-definition-name false \
-    --fill-principal-name false -o json --only-show-errors 2>&1)"; then
+  if assignments="$(cp_capture_output az role assignment list --all --fill-role-definition-name false \
+    --fill-principal-name false -o json --only-show-errors)"; then
     while IFS= read -r id; do
       [ -n "$id" ] || continue
       if response="$(az role assignment delete --ids "$id" --only-show-errors 2>&1)"; then
@@ -1407,8 +1407,8 @@ site_remove_run() {
     cleanup_failed=1
   fi
   for identity in "${identity_names[@]}"; do
-    if ! assignments="$(az identity federated-credential list --identity-name "$identity" \
-      --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)"; then
+    if ! assignments="$(cp_capture_output az identity federated-credential list --identity-name "$identity" \
+      --resource-group "$RG_SITE" -o json --only-show-errors)"; then
       cp_is_not_found "$assignments" && continue
       error_message="$(cp_wait_error_message "$assignments")"
       printf 'Could not list run federated credentials (code %s)%s.\n' \
@@ -1435,8 +1435,8 @@ site_remove_run() {
   vault_id="$(site_json_value "$vault_id" 2>/dev/null || true)"
   if [ -z "$vault_id" ]; then
     local vault_status=0
-    resources="$(az resource list --resource-group "$RG_SITE" -o json \
-      --only-show-errors 2>&1)" || vault_status=$?
+    resources="$(cp_capture_output az resource list --resource-group "$RG_SITE" -o json \
+      --only-show-errors)" || vault_status=$?
     if [ "$vault_status" -eq 75 ]; then
       return 75
     elif [ "$vault_status" -ne 0 ]; then
@@ -1462,8 +1462,8 @@ site_remove_run() {
   CP_WAIT_TRANSIENT_PREDICATE=site_wait_transient_error CP_STACK_NO_WAIT=true \
     cp_stack_down "$SITE_STACK" "$RG_SITE" || return $?
 
-  if ! resources="$(az resource list --resource-group "$RG_SITE" -o json \
-    --only-show-errors 2>&1)"; then
+  if ! resources="$(cp_capture_output az resource list --resource-group "$RG_SITE" -o json \
+    --only-show-errors)"; then
     if cp_is_not_found "$resources"; then
       resources='[]'
     else
@@ -1495,8 +1495,8 @@ site_remove_run() {
 
   while IFS=$'\t' read -r id vnet_name; do
     [ -n "$vnet_name" ] || continue
-    if ! peerings="$(az network vnet peering list --resource-group "$RG_SITE" \
-      --vnet-name "$vnet_name" -o json --only-show-errors 2>&1)"; then
+    if ! peerings="$(cp_capture_output az network vnet peering list --resource-group "$RG_SITE" \
+      --vnet-name "$vnet_name" -o json --only-show-errors)"; then
       error_message="$(cp_wait_error_message "$peerings")"
       printf 'Could not list hub peerings (code %s)%s.\n' \
         "$(cp_az_error_code "$peerings")" "${error_message:+: $error_message}" >&2

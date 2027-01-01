@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.infra.tools import provider_inventory_json
+
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = ROOT / "scripts/azure-ops.d/lib.sh"
 TYPE = "Microsoft.CognitiveServices/accounts"
@@ -32,7 +34,20 @@ FAILED = f"Could not check availability of {NAME}"
 FAKE_AZ = """#!/bin/bash
 case "$1 $2 $3" in
   "deployment group what-if")
+    if [ "${FAKE_WHAT_IF_FAIL:-}" = 1 ]; then
+      echo "ERROR: (BadRequest) Request from 192.0.2.1 rejected." >&2
+      exit 1
+    fi
+    echo "WARNING: /path/main.bicep: linter warning" >&2
     printf '%s\\n' "$FAKE_WHAT_IF" ;;
+  "keyvault show-deleted --name")
+    if [ "${FAKE_DELETED:-}" = 1 ]; then
+      echo "WARNING: deleted vault notice" >&2
+      echo '{}'
+      exit 0
+    fi
+    echo "ERROR: (ResourceNotFound) The deleted vault was not found." >&2
+    exit 3 ;;
   "cognitiveservices account show-deleted")
     echo "ERROR: (ResourceNotFound) The deleted account was not found." >&2
     exit 3 ;;
@@ -40,6 +55,9 @@ case "$1 $2 $3" in
     printf 'post\\n' >>"$FAKE_CALLS"
     printf '%s\\n' "$FAKE_REST_ERROR" >&2
     exit 1 ;;
+  "provider list --output")
+    echo "WARNING: provider inventory notice" >&2
+    printf '%s\\n' "$FAKE_PROVIDERS" ;;
   *)
     echo "Unexpected az command: $*" >&2
     exit 2 ;;
@@ -47,7 +65,9 @@ esac
 """
 
 
-def _run(tmp_path: Path, command: str, error: str) -> subprocess.CompletedProcess[str]:
+def _run(
+    tmp_path: Path, command: str, error: str, **overrides: str
+) -> subprocess.CompletedProcess[str]:
     fake_az = tmp_path / "az"
     fake_az.write_text(FAKE_AZ, encoding="utf-8")
     fake_az.chmod(0o755)
@@ -58,6 +78,7 @@ def _run(tmp_path: Path, command: str, error: str) -> subprocess.CompletedProces
         "FAKE_WHAT_IF": json.dumps(what_if),
         "FAKE_REST_ERROR": error,
         "FAKE_CALLS": str(tmp_path / "calls"),
+        **overrides,
     }
     return subprocess.run(
         ["/bin/bash", "-c", f'source "$1"; {command}', "test", str(LIBRARY)],
@@ -89,3 +110,44 @@ def test_soft_delete_preflight_continues_after_refused_name_check(tmp_path: Path
     result = _run(tmp_path, PREFLIGHT, REFUSED)
     assert result.returncode == 0, result.stdout + result.stderr
     assert UNVERIFIED in result.stderr
+
+
+def test_soft_delete_preflight_detects_deleted_vault_with_warning(tmp_path: Path) -> None:
+    vault = RESOURCE_ID.replace(TYPE, "Microsoft.KeyVault/vaults").replace(NAME, "kv-test")
+    result = _run(
+        tmp_path,
+        PREFLIGHT,
+        REFUSED,
+        FAKE_WHAT_IF=json.dumps({"changes": [{"changeType": "Create", "resourceId": vault}]}),
+        FAKE_DELETED="1",
+    )
+    assert result.returncode == 1
+    assert "Computed Key Vault name kv-test is soft-deleted" in result.stderr
+    assert "Could not read computed resource names" not in result.stderr
+
+
+def test_soft_delete_preflight_reports_masked_what_if_error(tmp_path: Path) -> None:
+    result = _run(tmp_path, PREFLIGHT, REFUSED, FAKE_WHAT_IF_FAIL="1")
+    assert result.returncode == 1
+    assert "Could not calculate deployment resource names for the soft-delete preflight." in (
+        result.stderr
+    )
+    assert "ERROR: (BadRequest) Request from <ip> rejected." in result.stderr
+    assert "192.0.2.1" not in result.stderr
+
+
+@pytest.mark.parametrize("output", ["{}", "[]", '{"changes":{}}', '{"changes":[]} {}', "invalid"])
+def test_soft_delete_preflight_rejects_invalid_what_if_output(tmp_path: Path, output: str) -> None:
+    result = _run(tmp_path, PREFLIGHT, REFUSED, FAKE_WHAT_IF=output)
+    assert result.returncode == 1
+    assert "Could not read computed resource names from the deployment preflight." in result.stderr
+
+
+def test_provider_preflight_ignores_successful_warning(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        "cp_deployment_provider_preflight platform",
+        REFUSED,
+        FAKE_PROVIDERS=provider_inventory_json("platform"),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

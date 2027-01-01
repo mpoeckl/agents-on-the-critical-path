@@ -273,6 +273,46 @@ cp_wait_progress "site deployment start" 1 deployment_started_probe
     assert ("stalled" in result.stderr) == (expected == 4)
 
 
+def test_cancel_check_reads_deployment_show_with_warning() -> None:
+    script = r"""
+source "$1"
+source <(sed -n '/^deployment_started_probe() {/,/^}/p' "$2")
+child=$$
+SITE_STACK=stack
+RG_SITE=group
+cancel_mode=after-arc
+cp_stack_state() { echo deploying; }
+site_tagged_resources() { echo resource; }
+cp_stack_settle_probe() { return 1; }
+site_cluster_name() { echo cluster; }
+az() {
+  echo "WARNING: Azure notice" >&2
+  case "$1 $2 $3" in
+    "stack group show") echo /deployments/deployment ;;
+    "deployment group show") echo true ;;
+    "connectedk8s show "*) echo Connected ;;
+  esac
+}
+deployment_started_probe
+"""
+    result = subprocess.run(  # noqa: S603
+        [
+            "/bin/bash",
+            "-c",
+            script,
+            "bash",
+            str(COMMANDS / "_site.sh"),
+            str(COMMANDS / "cancel-check.sh"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Arc connected and cluster configuration started" in result.stdout
+
+
 @pytest.mark.parametrize("bounded", [False, True])
 def test_cancel_check_only_bounds_azure_calls_with_caller_deadline(
     commands: tuple[dict[str, str], Path], bounded: bool

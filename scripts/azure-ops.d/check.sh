@@ -52,7 +52,7 @@ main() {
     *) printf 'Subscription preflight could not complete.\n'; return 3 ;;
   esac
 
-  if soft_deleted_output="$(bash "$(dirname "${BASH_SOURCE[0]}")/soft-deleted.sh" --json 2>&1)"; then
+  if soft_deleted_output="$(cp_capture_output bash "$(dirname "${BASH_SOURCE[0]}")/soft-deleted.sh" --json)"; then
     platform_group_id="$(az group show --name "$RG_PLATFORM" --subscription "$AZURE_SUBSCRIPTION_ID" \
       --query id -o tsv --only-show-errors 2>/dev/null)" || platform_group_id=""
     cloud_group_id="$(az group show --name "$RG_CLOUD" --subscription "$AZURE_SUBSCRIPTION_ID" \

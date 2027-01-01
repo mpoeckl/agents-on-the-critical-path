@@ -18,8 +18,8 @@ tier_b_localbox_principals() {
   TIER_B_PRINCIPALS_STACK=false
   if [ "${1:-}" = --skip-stack ]; then
     :
-  elif stack_json="$(az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
-    -o json --only-show-errors 2>&1)"; then
+  elif stack_json="$(cp_capture_output az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
+    -o json --only-show-errors)"; then
     TIER_B_PRINCIPALS_STACK=true
     saved="$(jq -er 'if (.tags // {} | has("cp-localbox-principals"))
       then .tags["cp-localbox-principals"] else "" end | select(type == "string")' \
@@ -43,7 +43,7 @@ tier_b_localbox_principals() {
       return $?
     fi
   fi
-  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)" || {
+  resources="$(cp_capture_output az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || {
     tier_b_principal_read_error "$resources"; return $?;
   }
   response="$(jq -r '[if type == "array" then .[] else error("Invalid resource list") end
@@ -52,8 +52,8 @@ tier_b_localbox_principals() {
     | .id | strings] | .[]' <<<"$resources")" || return 1
   while IFS= read -r machine_id; do
     [ -n "$machine_id" ] || continue
-    principal="$(az resource show --ids "$machine_id" --query identity.principalId \
-      -o tsv --only-show-errors 2>&1)" || {
+    principal="$(cp_capture_output az resource show --ids "$machine_id" --query identity.principalId \
+      -o tsv --only-show-errors)" || {
       tier_b_principal_read_error "$principal"; return $?;
     }
     case "$principal" in ""|None|null) continue ;; esac
@@ -76,7 +76,7 @@ tier_b_save_localbox_principals() {
   [ -n "$value" ] || return 0
   [ "$value" != "$TIER_B_PRINCIPALS_SAVED" ] || return 0
   [ "${#value}" -le 256 ] || { echo "LocalBox principal tag is full." >&2; return 1; }
-  scope="$(az group show --name "$RG_SITE" --query id -o tsv --only-show-errors 2>&1)" || {
+  scope="$(cp_capture_output az group show --name "$RG_SITE" --query id -o tsv --only-show-errors)" || {
     tier_b_principal_read_error "$scope"; return $?;
   }
   if ! az tag update --resource-id "$scope/providers/Microsoft.Resources/deploymentStacks/$TIER_B_STACK" \
@@ -484,9 +484,9 @@ tier_b_require_empty_environment() {
 
 tier_b_require_bootstrap_reapply_safe() {
   local run="$1" extension_state resources cluster_id settings_id response
-  extension_state="$(az vm extension show --resource-group "$RG_SITE" \
+  extension_state="$(cp_capture_output az vm extension show --resource-group "$RG_SITE" \
     --vm-name "$(tier_b_vm_name "$run")" --name Bootstrap \
-    --query provisioningState -o tsv --only-show-errors 2>&1)" || {
+    --query provisioningState -o tsv --only-show-errors)" || {
     echo "Could not verify the failed bootstrap extension; remove the run with ./deploy.sh tier-b-down $run."
     return 1
   }
@@ -494,7 +494,7 @@ tier_b_require_bootstrap_reapply_safe() {
     echo "The bootstrap extension is not confirmed failed; remove the run with ./deploy.sh tier-b-down $run."
     return 1
   fi
-  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)" || {
+  resources="$(cp_capture_output az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || {
     echo "Could not verify LocalBox resources; remove the run with ./deploy.sh tier-b-down $run."
     return 1
   }
