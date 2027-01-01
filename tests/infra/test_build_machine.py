@@ -864,6 +864,9 @@ def test_mirror_padded_payload_survives_cli_parameters(
     original_script = (ROOT / "scripts/azure-ops.d/mirror-images.sh").read_text()
     (script_dir / "mirror-images.sh").write_text(original_script)
     (script_dir / "lib.sh").write_text((ROOT / "scripts/azure-ops.d/lib.sh").read_text())
+    (script_dir / "_providers.sh").write_text(
+        (ROOT / "scripts/azure-ops.d/_providers.sh").read_text()
+    )
     bom = (ROOT / "infra/bom.yaml").read_text()
     parser = original_script.split("python3 - \"$root/infra/bom.yaml\" <<'PY'\n", 1)[1]
     parser = parser.split("\nPY\n", 1)[0]
