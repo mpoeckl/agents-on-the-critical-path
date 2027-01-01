@@ -13,7 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.infra.tools import compiled_template, provider_names
+from tests.infra import tools
+from tests.infra.tools import compiled_parameter_file, compiled_template, provider_names
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/bootstrap-test-subscription.sh"
@@ -218,6 +219,50 @@ def test_bootstrap_fixture_requires_real_bicep(monkeypatch: pytest.MonkeyPatch) 
         _real_bicep()
 
 
+def test_parameter_cache_respects_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+
+    def build(command: list[str]) -> str:
+        calls.append(command)
+        return os.environ["CP_GENERATION"]
+
+    monkeypatch.setenv("PYTEST_XDIST_TESTRUNUID", "parameter-values")
+    monkeypatch.setattr(tools.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(tools, "_run_bicep", build)
+    monkeypatch.setenv("CP_GENERATION", "first")
+    path = str(tmp_path / "test.bicepparam")
+    assert compiled_parameter_file(path, "bicep") == "first"
+    assert compiled_parameter_file(path, "bicep") == "first"
+    monkeypatch.setenv("CP_GENERATION", "second")
+    assert compiled_parameter_file(path, "bicep") == "second"
+    assert len(calls) == 2
+    assert not (tmp_path / "critical-path-bicep-parameter-values").exists()
+
+
+def test_parameter_cache_is_shared_without_environment_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+
+    def build(command: list[str]) -> str:
+        calls.append(command)
+        return "compiled parameters"
+
+    for name in tuple(os.environ):
+        if name.startswith("CP_") or name == "AZURE_LOCATION":
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("PYTEST_XDIST_TESTRUNUID", "parameter-cache")
+    monkeypatch.setattr(tools.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(tools, "_run_bicep", build)
+    path = str(tmp_path / "test.bicepparam")
+    assert compiled_parameter_file(path, "bicep") == "compiled parameters"
+    tools._cached_bicep.cache_clear()
+    assert compiled_parameter_file(path, "bicep") == "compiled parameters"
+    assert len(calls) == 1
+
+
 @pytest.fixture(scope="session")
 def compiled_templates() -> dict[str, dict[str, object]]:
     templates = {}
@@ -234,13 +279,9 @@ def compiled_parameters() -> dict[str, str]:
     parameters = {}
     bicep = _real_bicep()
     for name in ("platform", "cloud-zone"):
-        result = subprocess.run(
-            [bicep, "build-params", str(ROOT / f"infra/{name}/test.bicepparam"), "--stdout"],
-            capture_output=True,
-            check=True,
-            text=True,
+        parameters[name] = compiled_parameter_file(
+            str(ROOT / f"infra/{name}/test.bicepparam"), bicep
         )
-        parameters[name] = result.stdout
     return parameters
 
 

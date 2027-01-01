@@ -38,19 +38,33 @@ def provider_names(classification: str = "required", layer: str = "all") -> tupl
 @cache
 def compiled_template(path: str, bicep: str) -> str:
     """Compile a Bicep template once per test session and return its JSON."""
-    command = [bicep, "build", "--stdout", path]
+    return _cached_bicep((bicep, "build", "--stdout", path))
+
+
+def compiled_parameter_file(path: str, bicep: str) -> str:
+    """Compile bootstrap parameters once per test session and environment."""
+    environment = tuple(
+        sorted(
+            (k, v) for k, v in os.environ.items() if k.startswith("CP_") or k == "AZURE_LOCATION"
+        )
+    )
+    return _cached_bicep((bicep, "build-params", path, "--stdout"), environment)
+
+
+@cache
+def _cached_bicep(command: tuple[str, ...], environment: tuple[tuple[str, str], ...] = ()) -> str:
     run_id = os.environ.get("PYTEST_XDIST_TESTRUNUID")
     cache_dir = Path(tempfile.gettempdir()) / f"critical-path-bicep-{run_id}" if run_id else None
-    if cache_dir is None:
-        return _run_bicep(command)
+    if cache_dir is None or environment:
+        return _run_bicep(list(command))
     cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    key = hashlib.sha256(f"{bicep}\0{path}".encode()).hexdigest()
+    key = hashlib.sha256(repr((command, environment)).encode()).hexdigest()
     cached = cache_dir / f"{key}.json"
     with (cache_dir / f"{key}.lock").open("w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if cached.exists():
             return cached.read_text(encoding="utf-8")
-        output = _run_bicep(command)
+        output = _run_bicep(list(command))
         temporary = cache_dir / f"{key}.{os.getpid()}.tmp"
         temporary.write_text(output, encoding="utf-8")
         os.chmod(temporary, 0o600)
