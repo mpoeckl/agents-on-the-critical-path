@@ -476,7 +476,7 @@ cp_deployment_soft_delete_preflight() {
   changes="$(cp_capture_output az deployment group what-if --resource-group "$resource_group" \
     --name cp-read-only-preflight --template-file "$template" \
     --parameters "@$parameters" --result-format ResourceIdOnly \
-    --output json --only-show-errors)" || {
+    --no-pretty-print --output json --only-show-errors)" || {
     printf 'Could not calculate deployment resource names for the soft-delete preflight.\n%s\n' \
       "$(cp_wait_error_message "$changes")" >&2
     return 1

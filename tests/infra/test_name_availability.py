@@ -39,7 +39,11 @@ case "$1 $2 $3" in
       exit 1
     fi
     echo "WARNING: /path/main.bicep: linter warning" >&2
-    printf '%s\\n' "$FAKE_WHAT_IF" ;;
+    if [[ " $* " == *" --no-pretty-print "* ]]; then
+      printf '%s\\n' "$FAKE_WHAT_IF"
+    else
+      echo "Note: The result may contain false positive predictions (noise)."
+    fi ;;
   "keyvault show-deleted --name")
     if [ "${FAKE_DELETED:-}" = 1 ]; then
       echo "WARNING: deleted vault notice" >&2
@@ -110,6 +114,16 @@ def test_soft_delete_preflight_continues_after_refused_name_check(tmp_path: Path
     result = _run(tmp_path, PREFLIGHT, REFUSED)
     assert result.returncode == 0, result.stdout + result.stderr
     assert UNVERIFIED in result.stderr
+
+
+@pytest.mark.parametrize("flag", ["", "--no-pretty-print"])
+def test_what_if_fake_respects_pretty_print(tmp_path: Path, flag: str) -> None:
+    result = _run(tmp_path, f"command az deployment group what-if {flag} --output json", REFUSED)
+    assert result.returncode == 0
+    if flag:
+        assert json.loads(result.stdout)["changes"][0]["resourceId"] == RESOURCE_ID
+    else:
+        assert result.stdout.startswith("Note: The result may contain false positive predictions")
 
 
 def test_soft_delete_preflight_detects_deleted_vault_with_warning(tmp_path: Path) -> None:
