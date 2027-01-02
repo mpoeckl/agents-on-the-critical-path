@@ -286,6 +286,7 @@ cp_vm_run_command rg-test vm-test operation "echo hello"
         ("provision-failed", "absent", "", "ProvisionFailed", 1, 1),
     ],
 )
+@pytest.mark.parametrize("shape", ["flattened", "nested"])
 def test_managed_vm_run_command_progress_and_reuse(
     tmp_path: Path,
     mode: str,
@@ -294,6 +295,7 @@ def test_managed_vm_run_command_progress_and_reuse(
     new_states: str,
     expected: int,
     creates: int,
+    shape: str,
 ) -> None:
     script = "echo hello"
     digest = hashlib.sha256(f"{script}\0arg1=value\0".encode()).hexdigest()
@@ -328,11 +330,13 @@ az() {
       [ "$state" != Creating ] || { provisioning=Creating; state=None; }
       [ "$state" != ProvisionFailed ] || { provisioning=Failed; state=None; }
       jq -cn --arg hash "$hash" --arg state "$state" --arg provisioning "$provisioning" \
-        --arg error "$FAILURE_MESSAGE" '
-        {tags:{"cp-script-hash":$hash},properties:{provisioningState:$provisioning,
+        --arg error "$FAILURE_MESSAGE" --arg shape "$SHAPE" '
+        {tags:{"cp-script-hash":$hash},provisioningState:$provisioning,
           instanceView:({output:"hello",error:(if $state == "Failed" then $error else "" end),
             exitCode:(if $state == "Failed" then 1 else 0 end)}
-            + if $state == "None" then {} else {executionState:$state} end)}}'
+            + if $state == "None" then {} else {executionState:$state} end)} |
+        if $shape == "nested" then {tags, properties: {provisioningState, instanceView}}
+        else . end'
       ;;
   esac
 }
@@ -343,7 +347,8 @@ cp_vm_run_command rg-test vm-test operation 'echo hello' \
         "CP_LIBRARY": str(LIBRARY),
         "AZURE_LOCATION": "eastus",
         "CP_VM_RUN_COMMAND_STALL_SECONDS": "1",
-        "CP_WAIT_INTERVAL": "1" if mode == "long" else "0",
+        "CP_WAIT_INTERVAL": "0",
+        "SHAPE": shape,
         "CALLS": str(tmp_path / "calls"),
         "CREATE_ARGS": str(tmp_path / "create-args"),
         "CREATED": str(tmp_path / "created"),
@@ -382,6 +387,107 @@ cp_vm_run_command rg-test vm-test operation 'echo hello' \
         assert "<redacted>" in result.stderr and "<id>" in result.stderr
         assert "short-secret" not in result.stdout + result.stderr
         assert GUID not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("shape", ["flattened", "nested"])
+@pytest.mark.parametrize(("state", "expected"), [("Running", 1), ("Succeeded", 0), ("Failed", 0)])
+def test_managed_vm_run_command_probe_states(shape: str, state: str, expected: int) -> None:
+    resource = {"provisioningState": "Succeeded", "instanceView": {"executionState": state}}
+    if shape == "nested":
+        resource = {"properties": resource}
+    shell = """
+source "$CP_LIBRARY"
+cp_vm_run_command_read() { printf '%s\\n' "$RESOURCE"; }
+cp_vm_run_command_probe
+"""
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "RESOURCE": json.dumps(resource)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == expected
+    assert f"Succeeded\t{state}" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("resource", "message"),
+    [
+        ('{"tags":{}}', "holds no status"),
+        ('{"properties":{}}', "holds no status"),
+        ("[]", "holds no status"),
+        ("not json", "is not JSON"),
+    ],
+)
+@pytest.mark.parametrize("reader", ["probe", "inventory", "existing"])
+def test_managed_vm_run_command_rejects_malformed_status(
+    tmp_path: Path, resource: str, message: str, reader: str
+) -> None:
+    shell = """
+source "$CP_LIBRARY"
+cp_vm_run_command_read() { printf '%s\\n' "$RESOURCE"; }
+az() {
+  if [ "$1 $2" = "resource list" ]; then
+    echo '[{"id":"/virtualMachines/vm-test/runCommands/cp-test","name":"cp-test"}]'
+  fi
+}
+case "$READER" in
+  probe)
+    cp_vm_run_command_probe; status=$?
+    echo "$CP_VM_RUN_COMMAND_PROBE_ERROR" >&2; exit "$status" ;;
+  inventory) RG_PLATFORM=rg-test; cp_build_machine_wait_for_run_commands rg-test vm-test ;;
+  existing) cp_vm_run_command rg-test vm-test test 'echo hello' ;;
+esac
+"""
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        env=os.environ
+        | {
+            "CP_LIBRARY": str(LIBRARY),
+            "AZURE_LOCATION": "eastus",
+            "CP_BUILD_MACHINE_LEASE_DIR": str(tmp_path),
+            "RESOURCE": resource,
+            "READER": reader,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (5 if reader == "probe" else 1)
+    assert (message if reader == "probe" else "status response is malformed") in result.stderr
+
+
+@pytest.mark.parametrize("shape", ["flattened", "nested"])
+@pytest.mark.parametrize(
+    ("state", "waits"), [("Running", True), ("Succeeded", False), ("Failed", False)]
+)
+def test_build_machine_inventory_reads_run_command_states(
+    shape: str, state: str, waits: bool
+) -> None:
+    resource = {"provisioningState": "Succeeded", "instanceView": {"executionState": state}}
+    if shape == "nested":
+        resource = {"properties": resource}
+    shell = """
+source "$CP_LIBRARY"
+RG_PLATFORM=rg-test
+az() { echo '[{"id":"/virtualMachines/vm-test/runCommands/cp-test","name":"cp-test"}]'; }
+cp_vm_run_command_read() { printf '%s\\n' "$RESOURCE"; }
+cp_vm_run_command_wait() { echo waited; }
+cp_build_machine_wait_for_run_commands rg-test vm-test
+"""
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        env=os.environ | {"CP_LIBRARY": str(LIBRARY), "RESOURCE": json.dumps(resource)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert ("waited" in result.stdout) is waits
 
 
 @pytest.mark.parametrize("timeout", ["0", "-1", "invalid"])

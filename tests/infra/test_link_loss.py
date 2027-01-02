@@ -160,10 +160,10 @@ elif args[:3] == ["vm", "run-command", "show"]:
             time.sleep(0.05)
     print(json.dumps({
         "tags": {"cp-script-hash": command["hash"]},
-        "properties": {"provisioningState": "Succeeded", "instanceView": {
+        "provisioningState": "Succeeded", "instanceView": {
             "executionState": command["state"], "exitCode": 0,
             "output": command["output"], "error": command["error"],
-        }},
+        },
     }))
 elif args[:3] == ["vm", "run-command", "create"]:
     if os.environ.get("AZ_RUN_FAIL") == "true":

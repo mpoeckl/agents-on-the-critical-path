@@ -177,10 +177,10 @@ elif args[:3] == ["vm", "run-command", "show"]:
     command = json.loads(run_command.read_text())
     print(json.dumps({
         "tags": {"cp-script-hash": command["hash"]},
-        "properties": {"provisioningState": "Succeeded", "instanceView": {
+        "provisioningState": "Succeeded", "instanceView": {
             "executionState": command["state"], "exitCode": command["exit_code"],
             "output": command["output"], "error": command["error"],
-        }},
+        },
     }))
 elif args[:3] == ["vm", "run-command", "create"]:
     key = ("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2cmiU3mz6Tx5v2yUMqHmZk2G/hKR"
