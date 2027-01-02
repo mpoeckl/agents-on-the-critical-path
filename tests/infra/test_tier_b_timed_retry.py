@@ -40,10 +40,10 @@ if args[:3] == ["vm", "run-command", "show"]:
     command = json.loads(command_file.read_text())
     print(json.dumps({
         "tags": {"cp-script-hash": command["hash"]},
-        "properties": {"provisioningState": "Succeeded", "instanceView": {
+        "provisioningState": "Succeeded", "instanceView": {
             "executionState": "Succeeded", "exitCode": 0,
             "output": command["output"], "error": "",
-        }},
+        },
     }))
     sys.exit(0)
 if args[:3] == ["vm", "run-command", "create"]:

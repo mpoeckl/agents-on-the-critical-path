@@ -172,11 +172,11 @@ else:
                     raise SystemExit(1)
                 emit({
                     "tags": {"cp-script-hash": command["hash"]},
-                    "properties": {"provisioningState": "Succeeded", "instanceView": {
+                    "provisioningState": "Succeeded", "instanceView": {
                         "executionState": "Succeeded", "exitCode": 0,
                         "output": command["output"],
                         "error": command["error"],
-                    }},
+                    },
                 })
             elif args[:3] == ["vm", "run-command", "create"]:
                 index = args.index("--protected-parameters") + 1

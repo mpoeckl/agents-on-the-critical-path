@@ -1503,7 +1503,9 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 if raw.exists():
                     print(raw.read_text(encoding="utf-8"), end="")
                 else:
-                    print(resource.read_text(encoding="utf-8"))
+                    response = json.loads(resource.read_text(encoding="utf-8"))
+                    properties = response.pop("properties")
+                    print(json.dumps({**response, **properties}))
             elif args[:3] == ["vm", "run-command", "delete"]:
                 name = args[args.index("--run-command-name") + 1]
                 resource = Path(os.environ["AZ_COMMAND_LOG"] + "." + name)

@@ -614,10 +614,10 @@ elif args[:3] == ["vm", "run-command", "show"]:
         raise SystemExit(1)
     emit({
         "tags": {"cp-script-hash": command["hash"]},
-        "properties": {"provisioningState": "Succeeded", "instanceView": {
+        "provisioningState": "Succeeded", "instanceView": {
             "executionState": command["state"], "exitCode": command["exit_code"],
             "output": command["output"], "error": "",
-        }},
+        },
     })
 elif args[:3] == ["vm", "run-command", "create"]:
     state["submission_attempts"] += 1

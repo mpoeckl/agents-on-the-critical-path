@@ -322,10 +322,10 @@ elif args[:3] == ["vm", "run-command", "show"]:
         raise SystemExit(1)
     output({
         "tags": {"cp-script-hash": command["hash"]},
-        "properties": {"provisioningState": "Succeeded", "instanceView": {
+        "provisioningState": "Succeeded", "instanceView": {
             "executionState": "Succeeded", "exitCode": 0,
             "output": command["output"], "error": "",
-        }},
+        },
     })
 elif args[:3] == ["vm", "run-command", "create"]:
     run_name = option("--run-command-name")

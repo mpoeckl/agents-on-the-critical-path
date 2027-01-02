@@ -253,7 +253,9 @@ args = sys.argv[1:]
 with open(os.environ["MIRROR_LOG"], "a") as log:
     log.write(json.dumps(args[:3] if args[:2] == ["vm", "run-command"] else args) + "\\n")
 if args[:2] == ["resource", "list"]:
-    print("[]")
+    present = os.environ.get("MIRROR_LIST_COMMAND") and os.path.exists(os.environ["MIRROR_RESULT"])
+    print(json.dumps([{"id": "/virtualMachines/vm-cp-build/runCommands/cp-mirror-images",
+                       "name": "cp-mirror-images"}] if present else []))
 elif args[:3] == ["stack", "group", "show"]:
     print(json.dumps({"registryLoginServer": {"value": "example.azurecr.io"},
                       "registryId": {"value": "/subscriptions/12345678-9abc-4def-8123-456789abcdef/"
@@ -270,17 +272,19 @@ elif args[:3] == ["vm", "run-command", "show"]:
     with open(os.environ["MIRROR_RESULT"]) as result:
         output = result.read()
     if os.environ.get("MIRROR_RUN_PENDING"):
-        print(json.dumps({"properties": {"provisioningState": "Succeeded",
-            "instanceView": {"executionState": os.environ["MIRROR_RUN_PENDING"]}}}))
+        print(json.dumps({"provisioningState": "Succeeded",
+            "instanceView": {"executionState": os.environ["MIRROR_RUN_PENDING"]}}))
         sys.exit(0)
     if (os.environ.get("MIRROR_RUN_PENDING_ONCE")
             and not os.path.exists(os.environ["MIRROR_RUN_PENDING_ONCE"])):
         open(os.environ["MIRROR_RUN_PENDING_ONCE"], "w").close()
-        print(json.dumps({"properties": {"provisioningState": "Succeeded",
-            "instanceView": {"executionState": "Running"}}}))
+        print(json.dumps({"provisioningState": "Succeeded",
+            "instanceView": {"executionState": "Running"}}))
         sys.exit(0)
-    print(json.dumps({"properties": {"provisioningState": "Succeeded",
-        "instanceView": {"executionState": "Succeeded", "exitCode": 0, "output": output}}}))
+    print(json.dumps({"provisioningState": "Succeeded",
+        "instanceView": {"executionState": "Succeeded", "exitCode": 0, "output": output}}))
+elif args[:3] == ["vm", "run-command", "delete"]:
+    os.unlink(os.environ["MIRROR_RESULT"])
 elif args[:3] == ["vm", "run-command", "create"]:
     if os.environ.get("MIRROR_RUN_FAIL"):
         sys.exit(1)
@@ -413,6 +417,22 @@ def test_mirror_preserves_successful_vm_progress(
     result = run_azure("mirror-images", env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "VM run command cp-mirror-images: waiting" in result.stderr
+    assert "| thirdparty/mssql-server | imported |" in result.stdout
+
+
+def test_mirror_replaces_finished_run_command_on_resume(
+    mirror_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = mirror_az
+    env["MIRROR_LIST_COMMAND"] = "1"
+    env["CP_WAIT_INTERVAL"] = "0"
+    Path(env["MIRROR_RESULT"]).write_text("previous result", encoding="utf-8")
+    result = run_azure("mirror-images", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    deleted = calls.index(["vm", "run-command", "delete"])
+    created = calls.index(["vm", "run-command", "create"])
+    assert deleted < created
     assert "| thirdparty/mssql-server | imported |" in result.stdout
 
 
@@ -985,8 +1005,8 @@ elif args[:3] == ["vm", "run-command", "show"]:
         "authenticate ok\\ncatalogue 120 repositories\\n")
     print(json.dumps({"tags": {
         "cp-script-hash": created[created.index("--tags") + 1].split("=", 1)[1]},
-        "properties": {"provisioningState": "Succeeded", "instanceView": {
-            "executionState": "Succeeded", "exitCode": 0, "output": output, "error": ""}}}))
+        "provisioningState": "Succeeded", "instanceView": {
+            "executionState": "Succeeded", "exitCode": 0, "output": output, "error": ""}}))
 elif args[:3] == ["vm", "run-command", "create"]:
     print("{}")
 elif args[:3] == ["vm", "run-command", "delete"]:

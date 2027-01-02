@@ -105,10 +105,10 @@ elif args[:3] == ["vm", "run-command", "show"]:
     command = json.loads(state_path.read_text())
     print(json.dumps({
         "tags": {"cp-script-hash": command["hash"]},
-        "properties": {"provisioningState": "Succeeded", "instanceView": {
+        "provisioningState": "Succeeded", "instanceView": {
             "executionState": "Succeeded", "exitCode": 0,
             "output": command["output"], "error": "",
-        }},
+        },
     }))
 elif args[:3] == ["vm", "run-command", "create"]:
     Path(os.environ["AZ_RUN_COMMAND_STATE"]).write_text(json.dumps({

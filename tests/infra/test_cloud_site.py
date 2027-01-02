@@ -987,7 +987,7 @@ case "$1 $2 $3" in
       | sub("^\\\\[stdout\\\\]\\n"; "") | sub("\\n\\\\[stderr\\\\]\\n$"; "")' \
       <<<"${AZ_BOOT_RESPONSE:-'{}'}")"
     jq -cn --arg hash "$(<"$AZ_LOG.$vm_name.run-command")" --arg output "$output" \
-      '{tags:{"cp-script-hash":$hash},properties:{provisioningState:"Succeeded",instanceView:{executionState:"Succeeded",exitCode:0,output:$output,error:""}}}'
+      '{tags:{"cp-script-hash":$hash},provisioningState:"Succeeded",instanceView:{executionState:"Succeeded",exitCode:0,output:$output,error:""}}'
     ;;
   "vm run-command create") printf '%s' "${tags#cp-script-hash=}" > "$AZ_LOG.$vm_name.run-command" ;;
   "vm run-command delete") rm -f "$AZ_LOG.$vm_name.run-command" ;;
