@@ -195,8 +195,13 @@ main() {
 }
 
 set +e
-( set -e; main "$@" ) 2>&1 | cp_sanitise
-command_status="${PIPESTATUS[0]}"
+if [ "${1:-}" = "--json" ]; then
+  ( set -e; main "$@" ) 2> >(cp_sanitise >&2) | cp_sanitise
+  command_status="${PIPESTATUS[0]}"
+else
+  ( set -e; main "$@" ) 2>&1 | cp_sanitise
+  command_status="${PIPESTATUS[0]}"
+fi
 set -e
 case "$command_status" in
   0|4|75) exit "$command_status" ;;

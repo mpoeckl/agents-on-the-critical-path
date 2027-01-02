@@ -71,6 +71,12 @@ main() {
       fi
       if [ "$compare_status" -ne 0 ] && [ "$compare_status" -ne 3 ]; then
         printf 'Could not compare soft-deleted resources with planned names.\n'
+        if [ "$compare_status" -eq 2 ]; then
+          printf 'The soft-deleted resource list is not a valid JSON list of named objects.\n'
+        else
+          printf 'The planned-name comparison failed (exit %s).\n' "$compare_status"
+        fi
+        planned_names=""
         failed=1
       fi
       if [ -n "$planned_names" ]; then
@@ -90,11 +96,12 @@ main() {
         done <<<"$planned_names"
       fi
     else
-      printf 'Could not determine planned resource names for the soft-deleted preflight.\n'
+      printf 'Could not determine planned resource names for the soft-deleted preflight: resource-group IDs or stack generations are unavailable or invalid.\n'
       failed=1
     fi
   else
-    printf '%s\n' "$soft_deleted_output"
+    status=$?
+    printf 'Could not list soft-deleted resources (exit %s).\n' "$status"
     failed=1
   fi
   [ "$failed" -eq 0 ] || return 3

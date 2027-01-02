@@ -61,7 +61,14 @@ fi
         "#!/bin/bash\n"
         'if [ "$1" = "--version" ]; then echo "${BICEP_VERSION:-Bicep CLI version 0.50.24}";'
         " else\n"
-        f"printf '%s\\n' '{json.dumps({'parametersJson': parameters})}'\nfi\n",
+        'if [ -n "${BICEP_WARNING_STREAM:-}" ]; then\n'
+        '  warning="main.bicep(1,1) : Warning use-recent-api-versions: '
+        'API version 2025-01-01 is 731 days old, should be no more than 730 days old."\n'
+        '  if [ "$BICEP_WARNING_STREAM" = stdout ]; then echo "$warning";'
+        ' else echo "$warning" >&2; fi\nfi\n'
+        'if [ "$3" = --outfile ]; then\n'
+        f"printf '%s\\n' '{parameters}' >\"$4\"\nelse\n"
+        f"printf '%s\\n' '{json.dumps({'parametersJson': parameters})}'\nfi\nfi\n",
         encoding="utf-8",
     )
     fake_bicep.chmod(0o755)
@@ -657,7 +664,10 @@ def test_info_runs_existing_read_only_builtin(
     ]
 
 
-def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict[str, str]) -> None:
+@pytest.mark.parametrize("warning_stream", ["", "stderr", "stdout"])
+def test_check_rejects_soft_deleted_name_conflicts(
+    tmp_path: Path, cli_env: dict[str, str], warning_stream: str
+) -> None:
     group_id = "/subscriptions/active-subscription/resourceGroups/rg-test"
     unique_string = runpy.run_path(str(ROOT / "scripts/azure-ops.d/_planned_resource_names.py"))[
         "_unique_string"
@@ -673,7 +683,7 @@ def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict
         '  "version --output json") echo \'{"azure-cli":"2.70.0"}\' ;;\n'
         '  "group show --name"*" -o json "*) echo \'{"tags":{}}\' ;;\n'
         '  "group show --name"*) echo "$AZ_GROUP_ID" ;;\n'
-        '  "stack group show"*) echo g123abc ;;\n'
+        '  "stack group show"*) echo "WARNING: stack notice" >&2; echo g123abc ;;\n'
         '  "keyvault list-deleted"*) printf "%s\\n" "$AZ_DELETED_KV" ;;\n'
         '  "cognitiveservices account list-deleted"*) echo "[]" ;;\n'
         '  "apim deletedservice list"*) echo "[]" ;;\n'
@@ -686,6 +696,8 @@ def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict
     fake_bash.write_text(
         "#!/bin/bash\n"
         '[[ "$1" == */bootstrap-test-subscription.sh ]] && exit 0\n'
+        'if [[ "$1" == */soft-deleted.sh ]] && [ -n "${FAKE_SOFT_DELETED:-}" ]; then\n'
+        '  printf "%s\\n" "$FAKE_SOFT_DELETED"; exit 0\nfi\n'
         'exec /bin/bash "$@"\n',
         encoding="utf-8",
     )
@@ -693,6 +705,7 @@ def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict
     cli_env.update(
         {
             "AZ_GROUP_ID": group_id,
+            "BICEP_WARNING_STREAM": warning_stream,
             "AZ_DELETED_KV": json.dumps(
                 [
                     {
@@ -715,6 +728,7 @@ def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict
     result = run_deploy(["--config", str(deployment_config(tmp_path)), "check"], cli_env)
     assert result.returncode == 3
     assert f"Soft-deleted Key Vault resource {expected_name} conflicts" in result.stdout
+    assert "WARNING: stack notice" in result.stdout
 
     cli_env["AZ_DELETED_KV"] = json.dumps(
         [{"name": "kv-cp-not-planned", "location": "eastus", "deletionDate": "yesterday"}]
@@ -727,6 +741,19 @@ def test_check_rejects_soft_deleted_name_conflicts(tmp_path: Path, cli_env: dict
         "Soft-deleted Key Vault resource kv-cp-not-planned is not a planned name conflict"
         in result.stdout
     )
+    if warning_stream:
+        assert "Warning use-recent-api-versions" in result.stdout
+
+    for invalid_list in ("not-json-sensitive-content", "{}", '[{"name":42}]'):
+        result = run_deploy(
+            ["--config", str(deployment_config(tmp_path)), "check"],
+            cli_env | {"FAKE_SOFT_DELETED": invalid_list},
+        )
+        assert result.returncode == 3
+        assert "The soft-deleted resource list is not a valid JSON list of named objects." in (
+            result.stdout
+        )
+        assert invalid_list not in result.stdout
 
 
 @pytest.mark.parametrize("version", ["0.50.23", "0.49.99", "unavailable", "0.50.24-preview"])
