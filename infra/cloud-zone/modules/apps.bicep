@@ -189,7 +189,7 @@ var probes = [
   }
 ]
 
-resource apps 'Microsoft.App/containerApps@2025-01-01' = [
+resource apps 'Microsoft.App/containerApps@2026-07-01' = [
   for worker in workers: if (deployApps && (worker.name != 'partner-exchange' || deployPartnerPath)) {
     name: '${namePrefix}-${worker.name}'
     location: location
@@ -257,7 +257,7 @@ resource apps 'Microsoft.App/containerApps@2025-01-01' = [
   }
 ]
 
-resource telemetryCollector 'Microsoft.App/containerApps@2025-01-01' = if (deployApps) {
+resource telemetryCollector 'Microsoft.App/containerApps@2026-07-01' = if (deployApps) {
   name: '${namePrefix}-telemetry-collector'
   location: location
   tags: tags
@@ -331,7 +331,7 @@ resource telemetryCollector 'Microsoft.App/containerApps@2025-01-01' = if (deplo
   }
 }
 
-resource provisioning 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
+resource provisioning 'Microsoft.App/jobs@2026-07-01' = if (!empty(images)) {
   name: '${namePrefix}-provision-cloud'
   location: location
   tags: tags
@@ -387,7 +387,7 @@ resource provisioning 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
 
 }
 
-resource modelSmoke 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
+resource modelSmoke 'Microsoft.App/jobs@2026-07-01' = if (!empty(images)) {
   name: '${namePrefix}-model-smoke'
   location: location
   tags: tags
@@ -434,7 +434,7 @@ resource modelSmoke 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
   }
 }
 
-resource siteProbe 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
+resource siteProbe 'Microsoft.App/jobs@2026-07-01' = if (!empty(images)) {
   name: '${namePrefix}-site-probe'
   location: location
   tags: tags
@@ -474,7 +474,7 @@ resource siteProbe 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
   }
 }
 
-resource telemetryCanary 'Microsoft.App/jobs@2025-01-01' = if (deployApps && deployTelemetryCanary) {
+resource telemetryCanary 'Microsoft.App/jobs@2026-07-01' = if (deployApps && deployTelemetryCanary) {
   name: '${namePrefix}-telemetry-canary'
   location: location
   tags: tags
