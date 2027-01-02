@@ -2227,7 +2227,7 @@ def test_platform_up_fidelity_reports_and_retries_failed_in_flight_stack(
         }
     )
     Path(env["AZ_STACK_CREATED"]).touch()
-    Path(env["AZ_STACK_CREATED"] + ".running").write_text("1\n", encoding="utf-8")
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("2\n", encoding="utf-8")
 
     result = run_azure("platform-up", env, "fidelity")
 

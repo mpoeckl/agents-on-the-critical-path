@@ -330,6 +330,10 @@ case "$1 $2 $3" in
   "deployment group what-if")
     printf '%s\\n' '{"changes":[]}'
     ;;
+  "stack-whatif group create")
+    printf '%s\\n' '{"properties":{"changes":{"resourceChanges":[]}}}'
+    ;;
+  "stack-whatif group delete") exit 0 ;;
   "resource list --resource-group")
     printf '%s\\n' '[]'
     ;;
@@ -347,6 +351,7 @@ case "$1 $2 $3" in
   "stack group show")
     case "$query" in
       tags.generation) printf '%s\\n' "$AZ_STACK_GENERATION" ;;
+      "resources[].id") printf '%s\\n' '[]' ;;
       outputs.suffix.value) printf '%s\\n' "abc12345" ;;
       outputs.buildMachineName.value) jq -c '.buildMachineName.value' <<<"$AZ_STACK_OUTPUTS" ;;
       outputs) printf '%s\\n' "$AZ_STACK_OUTPUTS" ;;
