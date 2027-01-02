@@ -277,7 +277,7 @@ def test_preflight_reports_full_masked_error_line(tmp_path: Path, existing: str)
     "preview",
     [
         "{}",
-        '{"properties":{"error":{"code":"Failed"}}}',
+        '{"properties":{"error":{}}}',
         '{"properties":{"changes":{"resourceChanges":[{"changeType":"create"}]}}}',
         '{"properties":{"changes":{"resourceChanges":[{"changeType":"unsupported"}]}}}',
         '{"properties":{"changes":{"resourceChanges":[{"changeType":"unsupported",'
@@ -290,6 +290,18 @@ def test_existing_stack_rejects_incomplete_preview(tmp_path: Path, preview: str)
     result = _run(tmp_path, PREFLIGHT, REFUSED, FAKE_STACK_EXISTS="1", FAKE_STACK_WHAT_IF=preview)
     assert result.returncode == 1
     assert "Could not read computed resource names" in result.stderr
+
+
+def test_existing_stack_reports_masked_error_from_preview_result(tmp_path: Path) -> None:
+    identifier = "12345678-1234-1234-1234-123456789abc"
+    message = f"Denied for {identifier}: " + "details " * 40 + "action was refused."
+    preview = {"properties": {"error": {"code": "Denied", "message": message}}}
+    result = _run(
+        tmp_path, PREFLIGHT, REFUSED, FAKE_STACK_EXISTS="1", FAKE_STACK_WHAT_IF=json.dumps(preview)
+    )
+    assert result.returncode == 1
+    assert f"Denied: {message.replace(identifier, '<id>')}" in result.stderr
+    assert identifier not in result.stderr
 
 
 @pytest.mark.parametrize("overrides", [{"FAKE_MANAGED_FAIL": "1"}, {"FAKE_MANAGED": "{}"}])

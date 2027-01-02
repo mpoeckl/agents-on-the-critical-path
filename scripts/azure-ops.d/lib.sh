@@ -470,10 +470,18 @@ cp_deployment_name_available() {
   return 1
 }
 
+cp_preflight_error_message() {
+  printf '%s\n' "$1" | awk '
+    /^[[:space:]]*ERROR([[:space:]:]|$)/ { print; found = 1; exit }
+    !first && /[^[:space:]]/ { first = $0 }
+    END { if (!found && first) print first }
+  ' | cp_mask_text | tr '\t' ' '
+}
+
 cp_deployment_soft_delete_preflight() {
   local resource_group="$1" template="$2" parameters="$3" location="$4" stack="$5" deny_mode="$6"
   shift 6
-  local changes name type result candidates subscription check_deleted state group_id preview status=0
+  local changes name type result candidates subscription check_deleted state group_id preview error status=0
   local managed='[]'
   local -a excluded=("$@")
   state="$(cp_stack_state "$stack" "$resource_group")" || return 1
@@ -503,6 +511,15 @@ cp_deployment_soft_delete_preflight() {
     az stack-whatif group delete --name "$preview" --resource-group "$resource_group" \
       --yes --only-show-errors >/dev/null 2>&1 || true
     if [ "$status" -eq 0 ]; then
+      error="$(jq -r '
+        .properties.error // empty |
+        [.code, .message] | map(select(type == "string" and length > 0)) | join(": ")
+      ' <<<"$changes" 2>/dev/null || true)"
+      if [ -n "$error" ]; then
+        printf 'Could not calculate deployment resource names for the soft-delete preflight.\n%s\n' \
+          "$(cp_preflight_error_message "$error")" >&2
+        return 1
+      fi
       changes="$(jq -ce '
         if .properties.error != null or (.properties.changes.resourceChanges | type) != "array"
         then error("unknown result")
@@ -542,11 +559,7 @@ cp_deployment_soft_delete_preflight() {
   fi
   if [ "$status" -ne 0 ]; then
     printf 'Could not calculate deployment resource names for the soft-delete preflight.\n%s\n' \
-      "$(printf '%s\n' "$changes" | awk '
-        /^[[:space:]]*ERROR([[:space:]:]|$)/ { print; found = 1; exit }
-        !first && /[^[:space:]]/ { first = $0 }
-        END { if (!found && first) print first }
-      ' | cp_mask_text | tr '\t' ' ')" >&2
+      "$(cp_preflight_error_message "$changes")" >&2
     return 1
   fi
   jq -se 'length == 1 and (.[0] | type == "object" and (.changes | type) == "array")' \
