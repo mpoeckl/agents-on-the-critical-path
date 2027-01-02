@@ -342,7 +342,7 @@ resource vmArcAdministrator 'Microsoft.Authorization/roleAssignments@2022-04-01'
 }
 
 var templateUrl = checkedSourceUrl
-resource bootstrapExtension 'Microsoft.Compute/virtualMachines/extensions@2025-04-01' = {
+resource bootstrapExtension 'Microsoft.Compute/virtualMachines/extensions@2026-04-01' = {
   parent: tierBVm
   name: 'Bootstrap'
   location: location
