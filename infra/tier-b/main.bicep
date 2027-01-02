@@ -58,7 +58,7 @@ var roleDefinitions = {
 }
 
 // Closely follows azure_jumpstart_localbox/bicep/network/network.bicep at commit 7d50a3e0f50800527909a725b3dcda5d1217178f.
-resource networkSecurityGroup 'Microsoft.Network/networkSecurityGroups@2025-01-01' = {
+resource networkSecurityGroup 'Microsoft.Network/networkSecurityGroups@2026-05-01' = {
   name: 'nsg-cp-tierb-${checkedRun}'
   location: location
   properties: {
@@ -67,7 +67,7 @@ resource networkSecurityGroup 'Microsoft.Network/networkSecurityGroups@2025-01-0
   tags: tierTags
 }
 
-resource natPublicIp 'Microsoft.Network/publicIPAddresses@2025-01-01' = {
+resource natPublicIp 'Microsoft.Network/publicIPAddresses@2026-05-01' = {
   name: 'pip-cp-tierb-${checkedRun}'
   location: location
   sku: {
@@ -81,7 +81,7 @@ resource natPublicIp 'Microsoft.Network/publicIPAddresses@2025-01-01' = {
   tags: tierTags
 }
 
-resource natGateway 'Microsoft.Network/natGateways@2025-01-01' = {
+resource natGateway 'Microsoft.Network/natGateways@2026-05-01' = {
   name: 'nat-cp-tierb-${checkedRun}'
   location: location
   sku: {
@@ -98,7 +98,7 @@ resource natGateway 'Microsoft.Network/natGateways@2025-01-01' = {
   tags: tierTags
 }
 
-resource tierBNetwork 'Microsoft.Network/virtualNetworks@2025-01-01' = {
+resource tierBNetwork 'Microsoft.Network/virtualNetworks@2026-05-01' = {
   name: 'vnet-cp-tierb-${checkedRun}'
   location: location
   properties: {
@@ -128,7 +128,7 @@ resource tierBNetwork 'Microsoft.Network/virtualNetworks@2025-01-01' = {
   tags: tierTags
 }
 
-resource tierBPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2025-01-01' = {
+resource tierBPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2026-05-01' = {
   parent: tierBNetwork
   name: 'peer-cp-tierb-${checkedRun}-to-platform'
   properties: {
@@ -153,7 +153,7 @@ module platformRemotePeering '../sites/cloud/modules/remote-peering.bicep' = {
 }
 
 var stagingStorageAccountName = 'localbox${uniqueString(resourceGroup().id, checkedRun)}'
-resource stagingStorage 'Microsoft.Storage/storageAccounts@2025-01-01' = {
+resource stagingStorage 'Microsoft.Storage/storageAccounts@2026-09-01' = {
   name: stagingStorageAccountName
   location: azureLocalInstanceLocation
   sku: {
@@ -168,7 +168,7 @@ resource stagingStorage 'Microsoft.Storage/storageAccounts@2025-01-01' = {
   tags: tierTags
 }
 
-resource tierBNetworkInterface 'Microsoft.Network/networkInterfaces@2025-01-01' = {
+resource tierBNetworkInterface 'Microsoft.Network/networkInterfaces@2026-05-01' = {
   name: 'tierb-${checkedRun}-nic'
   location: location
   properties: {
@@ -188,7 +188,7 @@ resource tierBNetworkInterface 'Microsoft.Network/networkInterfaces@2025-01-01' 
 }
 
 // Closely follows azure_jumpstart_localbox/bicep/host/host.bicep at commit 7d50a3e0f50800527909a725b3dcda5d1217178f.
-resource tierBVm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
+resource tierBVm 'Microsoft.Compute/virtualMachines@2026-04-01' = {
   name: 'tierb-${checkedRun}'
   location: location
   identity: {
@@ -342,7 +342,7 @@ resource vmArcAdministrator 'Microsoft.Authorization/roleAssignments@2022-04-01'
 }
 
 var templateUrl = checkedSourceUrl
-resource bootstrapExtension 'Microsoft.Compute/virtualMachines/extensions@2025-04-01' = {
+resource bootstrapExtension 'Microsoft.Compute/virtualMachines/extensions@2026-04-01' = {
   parent: tierBVm
   name: 'Bootstrap'
   location: location

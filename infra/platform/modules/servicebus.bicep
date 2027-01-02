@@ -76,8 +76,7 @@ module serviceBus 'br/public:avm/res/service-bus/namespace:0.17.2' = {
 }
 
 // This existing resource is used only as a parent, so its API version makes no request.
-#disable-next-line use-recent-api-versions
-resource namespaceResource 'Microsoft.ServiceBus/namespaces@2024-01-01' existing = {
+resource namespaceResource 'Microsoft.ServiceBus/namespaces@2026-01-01' existing = {
   name: namespaceName
 }
 

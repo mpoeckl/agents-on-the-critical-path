@@ -27,7 +27,7 @@ module gateway 'br/public:avm/res/network/virtual-network-gateway:0.12.0' = {
   }
 }
 
-resource siteToPlatform 'Microsoft.Network/connections@2025-01-01' = {
+resource siteToPlatform 'Microsoft.Network/connections@2026-05-01' = {
   name: 'cn-${namePrefix}-site-${run}-to-platform'
   location: location
   properties: {
@@ -43,7 +43,7 @@ resource siteToPlatform 'Microsoft.Network/connections@2025-01-01' = {
   tags: tags
 }
 
-resource platformToSite 'Microsoft.Network/connections@2025-01-01' = {
+resource platformToSite 'Microsoft.Network/connections@2026-05-01' = {
   name: 'cn-${namePrefix}-platform-to-site-${run}'
   location: location
   properties: {

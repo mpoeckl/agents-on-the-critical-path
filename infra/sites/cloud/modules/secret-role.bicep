@@ -8,7 +8,7 @@ param run string
 
 var keyVaultSecretsUserRole = '4633458b-17de-408a-b874-0445c86b69e6'
 
-resource secret 'Microsoft.KeyVault/vaults/secrets@2025-05-01' existing = {
+resource secret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' existing = {
   name: '${keyVaultName}/${secretName}'
 }
 

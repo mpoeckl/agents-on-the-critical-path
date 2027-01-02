@@ -289,7 +289,7 @@ def test_platform_monitoring_resources_private_link_and_otlp_outputs() -> None:
         assert any(dependency_type in dependency for dependency in scope["dependsOn"])
 
     private_endpoint = resource("Microsoft.Network/privateEndpoints", "pe-")
-    assert private_endpoint["apiVersion"] == "2025-01-01"
+    assert private_endpoint["apiVersion"] == "2026-05-01"
     assert any(
         "Microsoft.Insights/privateLinkScopes" in dependency
         for dependency in private_endpoint["dependsOn"]
@@ -300,7 +300,7 @@ def test_platform_monitoring_resources_private_link_and_otlp_outputs() -> None:
         "Microsoft.Insights/privateLinkScopes" in connection["properties"]["privateLinkServiceId"]
     )
     zone_group = resource("Microsoft.Network/privateEndpoints/privateDnsZoneGroups", "azuremonitor")
-    assert zone_group["apiVersion"] == "2025-01-01"
+    assert zone_group["apiVersion"] == "2026-05-01"
     assert any(
         "Microsoft.Network/privateEndpoints" in dependency for dependency in zone_group["dependsOn"]
     )

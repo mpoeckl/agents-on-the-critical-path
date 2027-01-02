@@ -65,7 +65,7 @@ module telemetryCollectorIdentity 'br:mcr.microsoft.com/bicep/avm/res/managed-id
   }
 }
 
-resource openAi 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
+resource openAi 'Microsoft.CognitiveServices/accounts@2026-09-01' existing = {
   name: last(split(openAiAccountId, '/'))
 }
 
@@ -73,7 +73,7 @@ resource telemetryDataCollectionRule 'Microsoft.Insights/dataCollectionRules@202
   name: last(split(telemetryDataCollectionRuleId, '/'))
 }
 
-resource contentSafety 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
+resource contentSafety 'Microsoft.CognitiveServices/accounts@2026-09-01' existing = {
   name: last(split(contentSafetyAccountId, '/'))
 }
 

@@ -45,11 +45,11 @@ module sqlServerModule 'br:mcr.microsoft.com/bicep/avm/res/sql/server:0.23.2' = 
   }
 }
 
-resource sqlServer 'Microsoft.Sql/servers@2025-08-01-preview' existing = {
+resource sqlServer 'Microsoft.Sql/servers@2025-01-01' existing = {
   name: sqlServerName
 }
 
-resource database 'Microsoft.Sql/servers/databases@2025-08-01-preview' = {
+resource database 'Microsoft.Sql/servers/databases@2025-01-01' = {
   parent: sqlServer
   name: 'exchange'
   location: location
