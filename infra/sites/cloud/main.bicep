@@ -347,11 +347,11 @@ module agentNodes 'modules/node.bicep' = [for spec in agentNodeSpecs: {
   ]
 }]
 
-resource siteVnet 'Microsoft.Network/virtualNetworks@2025-01-01' existing = {
+resource siteVnet 'Microsoft.Network/virtualNetworks@2026-05-01' existing = {
   name: 'vnet-${namePrefix}-site-${checkedRun}'
 }
 
-resource platformPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2025-01-01' = if (checkedProfile != 'fidelity') {
+resource platformPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2026-05-01' = if (checkedProfile != 'fidelity') {
   parent: siteVnet
   name: 'peer-${namePrefix}-site-${checkedRun}-to-platform'
   properties: {
@@ -368,7 +368,7 @@ resource platformPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerin
   ]
 }
 
-resource cloudPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2025-01-01' = {
+resource cloudPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2026-05-01' = {
   parent: siteVnet
   name: 'peer-${namePrefix}-site-${checkedRun}-to-cloud'
   properties: {

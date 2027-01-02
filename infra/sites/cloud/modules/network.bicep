@@ -160,7 +160,7 @@ module natGateway 'br:mcr.microsoft.com/bicep/avm/res/network/nat-gateway:2.1.1'
 }
 
 // Fidelity needs no default route because egress uses the explicit proxy.
-resource routeTable 'Microsoft.Network/routeTables@2025-01-01' = {
+resource routeTable 'Microsoft.Network/routeTables@2026-05-01' = {
   name: 'rt-${namePrefix}-site-${run}-nodes'
   location: location
   properties: {
@@ -210,7 +210,7 @@ module vnetModule 'br:mcr.microsoft.com/bicep/avm/res/network/virtual-network:0.
   }
 }
 
-resource vnet 'Microsoft.Network/virtualNetworks@2025-01-01' existing = {
+resource vnet 'Microsoft.Network/virtualNetworks@2026-05-01' existing = {
   name: vnetName
 }
 

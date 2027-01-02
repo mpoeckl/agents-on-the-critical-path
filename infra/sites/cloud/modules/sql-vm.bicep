@@ -19,7 +19,7 @@ param tags object
 
 var vmName = 'vm-${namePrefix}-site-${run}-sql'
 
-resource nic 'Microsoft.Network/networkInterfaces@2025-01-01' = {
+resource nic 'Microsoft.Network/networkInterfaces@2026-05-01' = {
   name: 'nic-${namePrefix}-site-${run}-sql'
   location: location
   properties: {

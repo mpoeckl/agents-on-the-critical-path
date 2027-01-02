@@ -71,7 +71,7 @@ var roleCustomData = role == 'agent' ? '${first(split(withoutServerTools, secret
 var nodeCustomData = join(map(split(roleCustomData, '\n'), line => empty(filter(settings, setting => contains(line, setting.marker))) ? line : '${first(split(line, '${first(filter(settings, setting => contains(line, setting.marker)))!.key}='))}${first(filter(settings, setting => contains(line, setting.marker)))!.key}=\'${first(filter(settings, setting => contains(line, setting.marker)))!.value}\''), '\n')
 
 // A raw NIC and VM are used because the site requires a single identity, trusted launch, serial boot diagnostics and secure custom data.
-resource nic 'Microsoft.Network/networkInterfaces@2025-01-01' = {
+resource nic 'Microsoft.Network/networkInterfaces@2026-05-01' = {
   name: 'nic-${namePrefix}-site-${run}-${nodeSuffix}'
   location: location
   properties: {

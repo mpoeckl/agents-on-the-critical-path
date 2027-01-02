@@ -79,7 +79,7 @@ module gatewayPublicIp 'br:mcr.microsoft.com/bicep/avm/res/network/public-ip-add
   }
 }
 
-resource wafPolicy 'Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies@2025-01-01' = if (deployPartnerPath) {
+resource wafPolicy 'Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies@2026-05-01' = if (deployPartnerPath) {
   name: 'waf-${namePrefix}-cloud-appgw-${suffix}'
   location: location
   tags: tags
@@ -312,7 +312,7 @@ resource apiManagementResource 'Microsoft.ApiManagement/service@2024-05-01' exis
   name: partnerServiceName
 }
 
-resource apiManagementPrivateEndpoint 'Microsoft.Network/privateEndpoints@2025-01-01' = if (deployPartnerPath) {
+resource apiManagementPrivateEndpoint 'Microsoft.Network/privateEndpoints@2026-05-01' = if (deployPartnerPath) {
   name: 'pe-${namePrefix}-apim-${suffix}'
   location: location
   tags: tags
@@ -332,7 +332,7 @@ resource apiManagementPrivateEndpoint 'Microsoft.Network/privateEndpoints@2025-0
   dependsOn: [apiManagement]
 }
 
-resource apiManagementDnsZoneGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2025-01-01' = if (deployPartnerPath) {
+resource apiManagementDnsZoneGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2026-05-01' = if (deployPartnerPath) {
   parent: apiManagementPrivateEndpoint
   name: 'default'
   properties: {
