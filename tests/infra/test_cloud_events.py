@@ -56,9 +56,15 @@ esac
         """#!/usr/bin/env python3
 import json
 import os
-print(json.dumps({"parametersJson": json.dumps({
+import sys
+from pathlib import Path
+parameters = {
     "parameters": {"namePrefix": {"value": os.environ.get("TEST_NAME_PREFIX", "cp")}}
-})}))
+}
+if "--outfile" in sys.argv:
+    Path(sys.argv[-1]).write_text(json.dumps(parameters))
+else:
+    print(json.dumps({"parametersJson": json.dumps(parameters)}))
 """,
         encoding="utf-8",
     )

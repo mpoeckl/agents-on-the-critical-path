@@ -547,7 +547,7 @@ cp_init() {
 }
 
 cp_name_prefix() {
-  local layer="$1" root output prefix bicep="${CP_BICEP_BIN:-bicep}" temporary_directory status
+  local layer="$1" root prefix bicep="${CP_BICEP_BIN:-bicep}" temporary_directory status
   case "$layer" in platform|cloud-zone) ;; *) return 1 ;; esac
   command -v "$bicep" >/dev/null 2>&1 || {
     echo "Required deployment tool is missing: bicep. Run ./deploy.sh check." >&2
@@ -555,16 +555,17 @@ cp_name_prefix() {
   }
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 1
   temporary_directory="$(mktemp -d)" || return 1
-  if output="$(TMPDIR="$temporary_directory" "$bicep" build-params \
-    "$root/infra/$layer/test.bicepparam" --stdout)"; then
+  if TMPDIR="$temporary_directory" "$bicep" build-params \
+    "$root/infra/$layer/test.bicepparam" --outfile "$temporary_directory/parameters.json" >&2 &&
+    prefix="$(jq -er '.parameters.namePrefix.value |
+      select(type == "string" and test("^[a-z0-9][a-z0-9-]*$"))' \
+      "$temporary_directory/parameters.json")"; then
     rm -rf -- "$temporary_directory" || return 1
   else
     status=$?
     rm -rf -- "$temporary_directory"
     return "$status"
   fi
-  prefix="$(jq -er '.parametersJson | fromjson | .parameters.namePrefix.value |
-    select(type == "string" and test("^[a-z0-9][a-z0-9-]*$"))' <<<"$output")" || return 1
   printf '%s\n' "$prefix"
 }
 

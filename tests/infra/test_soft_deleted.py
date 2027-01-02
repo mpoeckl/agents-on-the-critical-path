@@ -146,16 +146,36 @@ def compiled_parameters(tmp_path_factory: pytest.TempPathFactory) -> Path:
     executable = directory / "bicep"
     executable.write_text(
         "#!/usr/bin/env bash\n"
-        '[ "$#" -eq 3 ] && [ "$1" = build-params ] && [ "$3" = --stdout ] || exit 1\n'
+        '[ "$1" = build-params ] || exit 1\n'
+        'if [ -n "${BICEP_WARNING_STREAM:-}" ]; then\n'
+        '  if [ "$BICEP_WARNING_STREAM" = stdout ]; then\n'
+        '    echo "Warning use-recent-api-versions: stale API version"\n'
+        '  else echo "Warning use-recent-api-versions: stale API version" >&2; fi\nfi\n'
         'case "$2" in\n'
-        f'  "{ROOT}/infra/platform/test.bicepparam") cat "{directory}/platform.json" ;;\n'
-        f'  "{ROOT}/infra/cloud-zone/test.bicepparam") cat "{directory}/cloud-zone.json" ;;\n'
+        f'  "{ROOT}/infra/platform/test.bicepparam") parameters="{directory}/platform.json" ;;\n'
+        f'  "{ROOT}/infra/cloud-zone/test.bicepparam") '
+        f'parameters="{directory}/cloud-zone.json" ;;\n'
         "  *) exit 1 ;;\n"
-        "esac\n",
+        "esac\n"
+        'if [ "$3" = --outfile ]; then jq -r .parametersJson "$parameters" >"$4"\n'
+        'elif [ "$3" = --stdout ]; then cat "$parameters"; else exit 1; fi\n',
         encoding="utf-8",
     )
     executable.chmod(0o755)
     return executable
+
+
+@pytest.mark.parametrize("warning_stream", ["stderr", "stdout"])
+def test_json_listing_separates_bicep_warnings(
+    fake_az: tuple[dict[str, str], Path], warning_stream: str
+) -> None:
+    env, _ = fake_az
+    env["BICEP_WARNING_STREAM"] = warning_stream
+    env["AZ_KEYVAULTS"] = json.dumps([{"name": "kv-cp-test", "location": "swedencentral"}])
+    result = run_command(env, "--json")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)[0]["name"] == "kv-cp-test"
+    assert "Warning use-recent-api-versions" in result.stderr
 
 
 def run_command(env: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -331,9 +351,13 @@ def test_listing_uses_compiled_custom_prefix(
     bicep = tmp_path / "bicep"
     bicep.write_text(
         "#!/usr/bin/env python3\n"
-        "import json\n"
-        "print(json.dumps({'parametersJson': json.dumps("
-        "{'parameters': {'namePrefix': {'value': 'xy'}}})}))\n",
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "parameters = {'parameters': {'namePrefix': {'value': 'xy'}}}\n"
+        "if '--outfile' in sys.argv:\n"
+        "    Path(sys.argv[-1]).write_text(json.dumps(parameters))\n"
+        "else:\n"
+        "    print(json.dumps({'parametersJson': json.dumps(parameters)}))\n",
         encoding="utf-8",
     )
     bicep.chmod(0o755)

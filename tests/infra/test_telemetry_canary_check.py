@@ -47,10 +47,13 @@ def _environment(
     _executable(
         bicep,
         """#!/usr/bin/env python3
-import json
-print(json.dumps({"parametersJson": json.dumps({
-    "parameters": {"namePrefix": {"value": "cp"}}
-})}))
+import json, sys
+from pathlib import Path
+parameters = {"parameters": {"namePrefix": {"value": "cp"}}}
+if "--outfile" in sys.argv:
+    Path(sys.argv[-1]).write_text(json.dumps(parameters))
+else:
+    print(json.dumps({"parametersJson": json.dumps(parameters)}))
 """,
     )
     state_path = tmp_path / "state.json"
