@@ -371,7 +371,8 @@ main() {
   cp_build_machine_lease "$RG_PLATFORM" "$machine_name" || return $?
   cp_build_machine_wait_for_run_commands "$RG_PLATFORM" "$machine_name" platform-up || return $?
   cp_deployment_soft_delete_preflight "$RG_PLATFORM" "$root/infra/platform/main.bicep" \
-    "$parameters_file" "$CP_LOCATION" || cp_fail "Platform soft-delete preflight failed."
+    "$parameters_file" "$CP_LOCATION" cp-platform "$PLATFORM_DENY_SETTINGS_MODE" \
+    "${PLATFORM_DENY_SETTINGS_EXCLUDED_ACTIONS[@]}" || cp_fail "Platform soft-delete preflight failed."
   preflight_build_disk_name "$parameters_file" ||
     cp_fail "Platform build disk preflight failed."
   principal_info="$(deployer_principal_id)" || return $?

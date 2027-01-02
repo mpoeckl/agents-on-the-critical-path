@@ -878,6 +878,15 @@ PY
     fi
     ;;
   "stack-whatif group create")
+    if [[ " $* " == *" --name cp-preflight-"* ]]; then
+      preview="${AZ_DEPLOYMENT_WHATIF:-}"
+      [ -n "$preview" ] || preview='{"changes":[]}'
+      printf '%s\\n' "$preview" |
+        jq '{properties:{changes:{resourceChanges:[.changes[] |
+          {changeType:((.changeType | .[0:1] | ascii_downcase) + .changeType[1:]),
+           id:.resourceId}]}}}'
+      exit
+    fi
     if [ "${AZ_WHATIF_FAIL:-0}" = 1 ]; then
       echo "ERROR: (DenyAssignmentCheckFailed) blocked resource $AZ_GROUP_ID" >&2
       exit 1
@@ -2276,22 +2285,24 @@ def test_platform_whatif_uses_the_platform_stack_settings_from_platform_up(
 
     calls = read_az_calls(log_path)
     up_call = next(call for call in calls if call[:3] == ["stack", "group", "create"])
-    whatif_call = next(call for call in calls if call[:3] == ["stack-whatif", "group", "create"])
-    assert (
-        up_call[up_call.index("--deny-settings-mode") + 1]
-        == whatif_call[whatif_call.index("--deny-settings-mode") + 1]
-        == "denyWriteAndDelete"
-    )
-    assert (
-        up_call[up_call.index("--deny-settings-excluded-actions") + 1]
-        == whatif_call[whatif_call.index("--deny-settings-excluded-actions") + 1]
-    )
+    whatif_calls = [call for call in calls if call[:3] == ["stack-whatif", "group", "create"]]
+    assert len(whatif_calls) == 2
+    for whatif_call in whatif_calls:
+        assert (
+            up_call[up_call.index("--deny-settings-mode") + 1]
+            == whatif_call[whatif_call.index("--deny-settings-mode") + 1]
+            == "denyWriteAndDelete"
+        )
+        assert (
+            up_call[up_call.index("--deny-settings-excluded-actions") + 1]
+            == whatif_call[whatif_call.index("--deny-settings-excluded-actions") + 1]
+        )
+        assert (
+            up_call[up_call.index("--action-on-unmanage") + 1]
+            == whatif_call[whatif_call.index("--action-on-unmanage") + 1]
+            == "deleteAll"
+        )
     assert up_call[-2:] == ["--action-on-unmanage", "deleteAll"]
-    assert (
-        up_call[up_call.index("--action-on-unmanage") + 1]
-        == whatif_call[whatif_call.index("--action-on-unmanage") + 1]
-        == "deleteAll"
-    )
 
 
 def test_platform_whatif_deletes_result_after_failure_without_exposing_identifiers(

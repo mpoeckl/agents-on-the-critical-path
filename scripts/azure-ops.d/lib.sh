@@ -471,16 +471,72 @@ cp_deployment_name_available() {
 }
 
 cp_deployment_soft_delete_preflight() {
-  local resource_group="$1" template="$2" parameters="$3" location="$4"
-  local changes name type result candidates subscription check_deleted
-  changes="$(cp_capture_output az deployment group what-if --resource-group "$resource_group" \
-    --name cp-read-only-preflight --template-file "$template" \
-    --parameters "@$parameters" --result-format ResourceIdOnly \
-    --no-pretty-print --output json --only-show-errors)" || {
+  local resource_group="$1" template="$2" parameters="$3" location="$4" stack="$5" deny_mode="$6"
+  shift 6
+  local changes name type result candidates subscription check_deleted state group_id preview status=0
+  local -a excluded=("$@")
+  state="$(cp_stack_state "$stack" "$resource_group")" || return 1
+  if [ "$state" = not-found ]; then
+    changes="$(cp_capture_output az deployment group what-if --resource-group "$resource_group" \
+      --name cp-read-only-preflight --template-file "$template" \
+      --parameters "@$parameters" --result-format ResourceIdOnly \
+      --no-pretty-print --output json --only-show-errors)" || status=$?
+  else
+    group_id="$(cp_capture_output az group show --name "$resource_group" --query id -o tsv \
+      --only-show-errors)" || {
+      echo "Could not read the resource group for the soft-delete preflight." >&2
+      return 1
+    }
+    [[ "$group_id" =~ ^/subscriptions/[^/]+/resourceGroups/[^/]+$ ]] || {
+      echo "Could not read the resource group for the soft-delete preflight." >&2
+      return 1
+    }
+    preview="cp-preflight-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+    local -a args=(stack-whatif group create --name "$preview" --resource-group "$resource_group"
+      --stack-id "$group_id/providers/Microsoft.Resources/deploymentStacks/$stack"
+      --template-file "$template" --parameters "@$parameters" --action-on-unmanage deleteAll
+      --deny-settings-mode "$deny_mode")
+    [ "${#excluded[@]}" -eq 0 ] || args+=(--deny-settings-excluded-actions "${excluded[*]}")
+    changes="$(cp_capture_output az "${args[@]}" --retention-interval P1D \
+      --no-pretty-print --output json --only-show-errors)" || status=$?
+    az stack-whatif group delete --name "$preview" --resource-group "$resource_group" \
+      --yes --only-show-errors >/dev/null 2>&1 || true
+    if [ "$status" -eq 0 ]; then
+      changes="$(jq -ce '
+        if .properties.error != null or (.properties.changes.resourceChanges | type) != "array"
+        then error("unknown result")
+        else [.properties.changes.resourceChanges[] | . as $resource |
+          if type != "object" or (.changeType | type) != "string"
+            or (["create", "modify", "noChange", "delete", "detach", "unsupported"]
+              | index($resource.changeType)) == null
+            or (.changeType == "create" and
+              ((.id | type) != "string" or
+                (.id | test("^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/[^/]+/[^/]+/[^/]+"; "i") | not)))
+            or (.changeType == "unsupported" and
+              ((.type // .id // "") as $target |
+                ($target | type) != "string" or
+                ($target | test("Microsoft\\.[^/]+/[^/]+"; "i") | not) or
+                ($target | test("Microsoft\\.(KeyVault/vaults|CognitiveServices/accounts|ApiManagement/service|ContainerRegistry/registries|Storage/storageAccounts)(/|$)"; "i"))))
+            or (.changeType == "create" and
+              (.id | test("Microsoft\\.(KeyVault/vaults|CognitiveServices/accounts|ApiManagement/service|ContainerRegistry/registries|Storage/storageAccounts)/[^/]*[\\[\\]$]"; "i")))
+          then error("unknown result")
+          else {changeType: (if .changeType == "create" then "Create" else .changeType end),
+                resourceId: .id} end] | {changes: .} end
+      ' <<<"$changes" 2>/dev/null)" || {
+        echo "Could not read computed resource names from the deployment preflight." >&2
+        return 1
+      }
+    fi
+  fi
+  if [ "$status" -ne 0 ]; then
     printf 'Could not calculate deployment resource names for the soft-delete preflight.\n%s\n' \
-      "$(cp_wait_error_message "$changes")" >&2
+      "$(printf '%s\n' "$changes" | awk '
+        /^[[:space:]]*ERROR([[:space:]:]|$)/ { print; found = 1; exit }
+        !first && /[^[:space:]]/ { first = $0 }
+        END { if (!found && first) print first }
+      ' | cp_mask_text | tr '\t' ' ')" >&2
     return 1
-  }
+  fi
   jq -se 'length == 1 and (.[0] | type == "object" and (.changes | type) == "array")' \
     <<<"$changes" >/dev/null || {
     echo "Could not read computed resource names from the deployment preflight." >&2
