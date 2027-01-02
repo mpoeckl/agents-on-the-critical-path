@@ -281,6 +281,7 @@ cp_vm_run_command rg-test vm-test operation "echo hello"
         ("replace", "different", "Running,Failed", "Running,Succeeded", 0, 1),
         ("long", "absent", "", "Running,Running,Succeeded", 0, 1),
         ("failure", "absent", "", "Failed", 1, 1),
+        ("bad-exit", "absent", "", "ExitFailure", 1, 1),
         ("initialising", "absent", "", "None,Running,Succeeded", 0, 1),
         ("creating", "different", "Creating,Running,Succeeded", "Succeeded", 0, 1),
         ("provision-failed", "absent", "", "ProvisionFailed", 1, 1),
@@ -329,11 +330,14 @@ az() {
       provisioning=Succeeded
       [ "$state" != Creating ] || { provisioning=Creating; state=None; }
       [ "$state" != ProvisionFailed ] || { provisioning=Failed; state=None; }
+      exit_code=0
+      [ "$state" != ExitFailure ] || { state=Succeeded; exit_code=3; }
       jq -cn --arg hash "$hash" --arg state "$state" --arg provisioning "$provisioning" \
-        --arg error "$FAILURE_MESSAGE" --arg shape "$SHAPE" '
+        --arg error "$FAILURE_MESSAGE" --arg shape "$SHAPE" --argjson exit "$exit_code" '
         {tags:{"cp-script-hash":$hash},provisioningState:$provisioning,
-          instanceView:({output:"hello",error:(if $state == "Failed" then $error else "" end),
-            exitCode:(if $state == "Failed" then 1 else 0 end)}
+          instanceView:({output:"hello",
+            error:(if $state == "Failed" or $exit != 0 then $error else "" end),
+            exitCode:(if $state == "Failed" then 1 else $exit end)}
             + if $state == "None" then {} else {executionState:$state} end)} |
         if $shape == "nested" then {tags, properties: {provisioningState, instanceView}}
         else . end'
@@ -382,7 +386,7 @@ cp_vm_run_command rg-test vm-test operation 'echo hello' \
     if expected == 0:
         message = json.loads(result.stdout)["value"][0]["message"]
         assert message == "Enable succeeded: \n[stdout]\nhello\n\n[stderr]\n"
-    if mode == "failure":
+    if mode in {"failure", "bad-exit"}:
         assert "GuestFailed" in result.stderr
         assert "<redacted>" in result.stderr and "<id>" in result.stderr
         assert "short-secret" not in result.stdout + result.stderr
@@ -524,7 +528,7 @@ az() {
     "vm run-command show")
       [ -f "$CREATED" ] || { echo 'ERROR: (ResourceNotFound) absent' >&2; return 1; }
       jq -cn --arg state "$STATE" \
-        '{properties:{provisioningState:"Succeeded",instanceView:{executionState:$state}}}'
+        '{provisioningState:"Succeeded",instanceView:{executionState:$state}}'
       ;;
   esac
 }

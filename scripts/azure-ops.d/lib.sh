@@ -1676,7 +1676,8 @@ cp_vm_run_command_status() {
     select(length == 1) | .[0] | select(type == "object") |
     (((try .properties.provisioningState catch null) | state) //
       ((try .provisioningState catch null) | state) // "") as $provisioning |
-    ((field("executionState") | state) // "") as $execution |
+    (((try .properties.instanceView.executionState catch null) | state) //
+      ((try .instanceView.executionState catch null) | state) // "") as $execution |
     select($provisioning != "" or $execution != "") |
     {provisioningState: $provisioning,
      instanceView: {executionState: $execution, exitCode: field("exitCode"),

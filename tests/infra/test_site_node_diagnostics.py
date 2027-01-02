@@ -1426,9 +1426,9 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
         "    message = json.loads(Path(os.environ['AZ_RUN_COMMAND']).read_text())"
         "['value'][0]['message']\n"
         "    output = message.split('[stdout]\\n', 1)[1].split('\\n\\n[stderr]', 1)[0]\n"
-        "    resource = {'properties': {'provisioningState': 'Succeeded',"
+        "    resource = {'provisioningState': 'Succeeded',"
         " 'instanceView': {'executionState': 'Succeeded', 'exitCode': 0,"
-        " 'output': output, 'error': ''}}}\n"
+        " 'output': output, 'error': ''}}\n"
         "    Path(os.environ['AZ_LOG'] + '.' + args[args.index('--run-command-name') + 1])"
         ".write_text(json.dumps(resource))\n"
         "",
