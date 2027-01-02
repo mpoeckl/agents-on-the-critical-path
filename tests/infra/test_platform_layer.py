@@ -2045,7 +2045,8 @@ fi
     ]
     assert len(first_creates) == 1
 
-    Path(env["AZ_STACK_CREATED"] + ".running").write_text("1\n", encoding="utf-8")
+    Path(env["AZ_STACK_CREATED"] + ".running").write_text("3\n", encoding="utf-8")
+    env["AZ_STACK_RUNNING_READS"] = "0"
     env.pop("CP_MAX_END_EPOCH")
     env.pop("CP_MAX_MINUTES")
 
