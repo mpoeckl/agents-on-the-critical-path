@@ -1667,6 +1667,25 @@ cp_vm_run_command_read() {
     --expand instanceView -o json --only-show-errors
 }
 
+cp_vm_run_command_status() {
+  jq -cse '
+    def field($name):
+      (try .properties.instanceView[$name] catch null) //
+      (try .instanceView[$name] catch null);
+    def state: if type == "string" and length > 0 then . else empty end;
+    select(length == 1) | .[0] | select(type == "object") |
+    (((try .properties.provisioningState catch null) | state) //
+      ((try .provisioningState catch null) | state) // "") as $provisioning |
+    ((field("executionState") | state) // "") as $execution |
+    select($provisioning != "" or $execution != "") |
+    {provisioningState: $provisioning,
+     instanceView: {executionState: $execution, exitCode: field("exitCode"),
+       output: field("output"), error: field("error"), startTime: field("startTime"),
+       endTime: field("endTime")},
+     tags: (.tags // (try .properties.tags catch null) // {})}
+  ' <<<"$1" 2>/dev/null
+}
+
 cp_build_machine_lease() {
   local resource_group="$1" vm="$2" lease_dir lease_key
   [[ "$resource_group" =~ ^[A-Za-z0-9_.()-]{1,90}$ &&
@@ -1762,15 +1781,12 @@ cp_build_machine_wait_for_run_commands() {
       case "$status" in 4|75) return "$status" ;; esac
       return 1
     fi
-    if ! jq -e 'type == "object" and (.properties | type == "object")' \
-      <<<"$resource" >/dev/null 2>&1; then
+    if ! resource="$(cp_vm_run_command_status "$resource")"; then
       cp_vm_run_command_failure "ERROR: (InvalidRunCommandState) status response is malformed"
       return 1
     fi
-    state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
-      "" | strings' <<<"$resource")" || return 1
-    provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
-      "" | strings' <<<"$resource")" || return 1
+    state="$(jq -r '.instanceView.executionState' <<<"$resource")" || return 1
+    provisioning="$(jq -r '.provisioningState' <<<"$resource")" || return 1
     case "${provisioning,,}:${state,,}" in
       creating:*|updating:*|deleting:*|accepted:*|*:running|*:pending)
         printf 'Waiting for existing VM Run Command %s before starting %s.\n' \
@@ -1792,10 +1808,9 @@ cp_build_machine_wait_for_run_commands() {
 }
 
 cp_vm_run_command_probe() {
-  local state provisioning
+  local state provisioning resource
   CP_VM_RUN_COMMAND_RESOURCE="$(cp_vm_run_command_read)" || return $?
-  if ! jq -e 'type == "object" and (.properties | type == "object")' \
-    <<<"$CP_VM_RUN_COMMAND_RESOURCE" >/dev/null 2>&1; then
+  if ! resource="$(cp_vm_run_command_status "$CP_VM_RUN_COMMAND_RESOURCE")"; then
     if jq -e 'true' <<<"$CP_VM_RUN_COMMAND_RESOURCE" >/dev/null 2>&1; then
       CP_VM_RUN_COMMAND_PROBE_ERROR="The run command response holds no status."
     else
@@ -1803,16 +1818,11 @@ cp_vm_run_command_probe() {
     fi
     return 5
   fi
-  state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
-    "unknown" | strings' <<<"$CP_VM_RUN_COMMAND_RESOURCE")" || return 1
-  provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
-    "unknown" | strings' <<<"$CP_VM_RUN_COMMAND_RESOURCE")" || return 1
-  printf '%s\n' "$(jq -r '[.properties.provisioningState // "",
-    .properties.instanceView.executionState // .instanceView.executionState // "",
-    .properties.instanceView.exitCode // .instanceView.exitCode // "",
-    .properties.instanceView.startTime // .instanceView.startTime // "",
-    .properties.instanceView.endTime // .instanceView.endTime // ""] | @tsv' \
-    <<<"$CP_VM_RUN_COMMAND_RESOURCE")"
+  state="$(jq -r '.instanceView.executionState' <<<"$resource")" || return 1
+  provisioning="$(jq -r '.provisioningState' <<<"$resource")" || return 1
+  printf '%s\n' "$(jq -r '[.provisioningState, .instanceView.executionState,
+    .instanceView.exitCode // "", .instanceView.startTime // "",
+    .instanceView.endTime // ""] | @tsv' <<<"$resource")"
   case "${provisioning,,}" in
     creating|updating|deleting|accepted) return 1 ;;
     failed) return 0 ;;
@@ -1983,11 +1993,14 @@ cp_vm_run_command() {
   fi
   cp_build_machine_wait_for_run_commands "$resource_group" "$vm" "$run_command" true || return $?
   if resource="$(cp_capture_output cp_vm_run_command_read)"; then
+    if ! resource="$(cp_vm_run_command_status "$resource")"; then
+      cp_vm_run_command_failure "ERROR: (InvalidRunCommandState) status response is malformed" \
+        "${protected_parameters[@]}"
+      return 1
+    fi
     existing_hash="$(jq -r '.tags["cp-script-hash"] // empty' <<<"$resource")" || return 1
-    state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
-      "unknown" | strings' <<<"$resource")" || return 1
-    provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
-      "unknown" | strings' <<<"$resource")" || return 1
+    state="$(jq -r '.instanceView.executionState' <<<"$resource")" || return 1
+    provisioning="$(jq -r '.provisioningState' <<<"$resource")" || return 1
     case "${provisioning,,}" in
       creating|updating|deleting|accepted) state=unknown ;;
       failed) state=failed ;;
@@ -2045,17 +2058,19 @@ cp_vm_run_command() {
   fi
 
   cp_vm_run_command_wait || return $?
-  response="$CP_VM_RUN_COMMAND_RESOURCE"
-  state="$(jq -r '.properties.instanceView.executionState // .instanceView.executionState //
-    "unknown" | strings' <<<"$response")" || return 1
-  provisioning="$(jq -r '.properties.provisioningState // .provisioningState //
-    "unknown" | strings' <<<"$response")" || return 1
+  if ! response="$(cp_vm_run_command_status "$CP_VM_RUN_COMMAND_RESOURCE")"; then
+    cp_vm_run_command_failure "ERROR: (InvalidRunCommandState) status response is malformed" \
+      "${protected_parameters[@]}"
+    return 1
+  fi
+  state="$(jq -r '.instanceView.executionState' <<<"$response")" || return 1
+  provisioning="$(jq -r '.provisioningState' <<<"$response")" || return 1
   [ "${provisioning,,}" != failed ] || state=failed
-  exit_code="$(jq -r '(.properties.instanceView.exitCode // .instanceView.exitCode // "unknown")
+  exit_code="$(jq -r '(.instanceView.exitCode // "unknown")
     | tostring' <<<"$response")" || return 1
-  output="$(jq -r '.properties.instanceView.output // .instanceView.output // "" | strings' \
+  output="$(jq -r '.instanceView.output // "" | strings' \
     <<<"$response")" || return 1
-  error="$(jq -r '.properties.instanceView.error // .instanceView.error // "" | strings' \
+  error="$(jq -r '.instanceView.error // "" | strings' \
     <<<"$response")" || return 1
   output="$(cp_vm_run_command_mask "$output" "${protected_parameters[@]}")"
   error="$(cp_vm_run_command_mask "$error" "${protected_parameters[@]}")"
