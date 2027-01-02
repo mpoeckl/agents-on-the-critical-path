@@ -228,7 +228,7 @@ resource applicationInsightsScopedResource 'Microsoft.Insights/privateLinkScopes
   }
 }
 
-resource privateEndpoint 'Microsoft.Network/privateEndpoints@2025-01-01' = {
+resource privateEndpoint 'Microsoft.Network/privateEndpoints@2026-05-01' = {
   name: 'pe-${namePrefix}-azuremonitor-${suffix}'
   location: location
   properties: {
@@ -258,7 +258,7 @@ var azureMonitorDnsZones = [
   'privatelink.blob.${environment().suffixes.storage}'
 ]
 
-resource privateEndpointDnsZoneGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2025-01-01' = {
+resource privateEndpointDnsZoneGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2026-05-01' = {
   parent: privateEndpoint
   name: 'azuremonitor'
   properties: {
