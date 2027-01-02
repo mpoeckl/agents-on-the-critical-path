@@ -19,7 +19,10 @@ TYPE = "Microsoft.CognitiveServices/accounts"
 NAME = "oai-cp-test1234"
 RESOURCE_ID = f"/subscriptions/test-subscription/resourceGroups/rg-test/providers/{TYPE}/{NAME}"
 NAME_CHECK = f"cp_deployment_name_available test-subscription {TYPE} {NAME}"
-PREFLIGHT = "cp_deployment_soft_delete_preflight rg-test main.bicep parameters.json swedencentral"
+PREFLIGHT = (
+    "cp_deployment_soft_delete_preflight rg-test main.bicep parameters.json swedencentral "
+    "cp-platform denyWriteAndDelete example/action"
+)
 REFUSED = (
     'ERROR: Forbidden({"error":{"code":"AuthorizationFailed","message":"The client has no '
     "authorization to perform action "
@@ -32,10 +35,30 @@ UNVERIFIED = (
 )
 FAILED = f"Could not check availability of {NAME}"
 FAKE_AZ = """#!/bin/bash
+printf '%s\\n' "$*" >>"$FAKE_AZ_CALLS"
 case "$1 $2 $3" in
+  "stack group show")
+    if [[ " $* " == *" --query resources[].id "* ]]; then
+      if [ "${FAKE_MANAGED_FAIL:-}" = 1 ]; then
+        echo 'ERROR: (Forbidden) stack read refused' >&2
+        exit 1
+      fi
+      printf '%s\\n' "${FAKE_MANAGED:-[]}"
+      exit 0
+    fi
+    if [ "${FAKE_STACK_EXISTS:-}" = 1 ]; then echo Failed
+    else echo 'ERROR: (ResourceNotFound) stack not found' >&2; exit 1; fi ;;
+  "group show --name") echo /subscriptions/test-subscription/resourceGroups/rg-test ;;
+  "stack-whatif group create")
+    if [ "${FAKE_STACK_WHAT_IF_FAIL:-}" = 1 ]; then
+      printf '%s\\n' "$FAKE_ERROR" >&2
+      exit 1
+    fi
+    printf '%s\\n' "$FAKE_STACK_WHAT_IF" ;;
+  "stack-whatif group delete") exit 0 ;;
   "deployment group what-if")
     if [ "${FAKE_WHAT_IF_FAIL:-}" = 1 ]; then
-      echo "ERROR: (BadRequest) Request from 192.0.2.1 rejected." >&2
+      printf '%s\\n' "${FAKE_ERROR:-ERROR: (BadRequest) Request from 192.0.2.1 rejected.}" >&2
       exit 1
     fi
     echo "WARNING: /path/main.bicep: linter warning" >&2
@@ -53,7 +76,12 @@ case "$1 $2 $3" in
     echo "ERROR: (ResourceNotFound) The deleted vault was not found." >&2
     exit 3 ;;
   "cognitiveservices account show-deleted")
+    if [ "${FAKE_DELETED:-}" = 1 ]; then echo '{}'; exit 0; fi
     echo "ERROR: (ResourceNotFound) The deleted account was not found." >&2
+    exit 3 ;;
+  "apim deletedservice show")
+    if [ "${FAKE_DELETED:-}" = 1 ]; then echo '{}'; exit 0; fi
+    echo "ERROR: (ResourceNotFound) The deleted service was not found." >&2
     exit 3 ;;
   "rest --method post")
     printf 'post\\n' >>"$FAKE_CALLS"
@@ -82,6 +110,7 @@ def _run(
         "FAKE_WHAT_IF": json.dumps(what_if),
         "FAKE_REST_ERROR": error,
         "FAKE_CALLS": str(tmp_path / "calls"),
+        "FAKE_AZ_CALLS": str(tmp_path / "az-calls"),
         **overrides,
     }
     return subprocess.run(
@@ -148,6 +177,148 @@ def test_soft_delete_preflight_reports_masked_what_if_error(tmp_path: Path) -> N
     )
     assert "ERROR: (BadRequest) Request from <ip> rejected." in result.stderr
     assert "192.0.2.1" not in result.stderr
+
+
+@pytest.mark.parametrize("stack", ["cp-platform", "cp-cloud"])
+@pytest.mark.parametrize(
+    ("resource_type", "message"),
+    [
+        ("Microsoft.KeyVault/vaults", "Key Vault"),
+        ("Microsoft.CognitiveServices/accounts", "Azure AI account"),
+        ("Microsoft.ApiManagement/service", "API Management"),
+    ],
+)
+def test_existing_stack_checks_new_soft_deleted_names(
+    tmp_path: Path, stack: str, resource_type: str, message: str
+) -> None:
+    new_id = RESOURCE_ID.replace(TYPE, resource_type)
+    preview = {
+        "properties": {
+            "changes": {
+                "resourceChanges": [
+                    {"changeType": "noChange", "id": RESOURCE_ID},
+                    {"changeType": "create", "id": new_id},
+                ]
+            }
+        }
+    }
+    result = _run(
+        tmp_path,
+        PREFLIGHT.replace("cp-platform", stack),
+        REFUSED,
+        FAKE_STACK_EXISTS="1",
+        FAKE_WHAT_IF_FAIL="1",
+        FAKE_STACK_WHAT_IF=json.dumps(preview),
+        FAKE_DELETED="1",
+    )
+    assert result.returncode == 1
+    assert f"Computed {message} name {NAME} is soft-deleted" in result.stderr
+    calls = (tmp_path / "az-calls").read_text(encoding="utf-8")
+    assert "deployment group what-if" not in calls
+    assert f"/deploymentStacks/{stack}" in calls
+    assert "--deny-settings-mode denyWriteAndDelete" in calls
+    assert "--deny-settings-excluded-actions example/action" in calls
+    assert "--action-on-unmanage deleteAll" in calls
+    assert "stack-whatif group delete" in calls
+
+
+@pytest.mark.parametrize("stack", ["cp-platform", "cp-cloud"])
+def test_existing_stack_skips_managed_resources(tmp_path: Path, stack: str) -> None:
+    preview = {
+        "properties": {
+            "changes": {"resourceChanges": [{"changeType": "create", "id": RESOURCE_ID}]}
+        }
+    }
+    result = _run(
+        tmp_path,
+        PREFLIGHT.replace("cp-platform", stack),
+        REFUSED,
+        FAKE_STACK_EXISTS="1",
+        FAKE_WHAT_IF_FAIL="1",
+        FAKE_STACK_WHAT_IF=json.dumps(preview),
+        FAKE_DELETED="1",
+        FAKE_MANAGED=json.dumps([RESOURCE_ID.upper()]),
+    )
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / "az-calls").read_text(encoding="utf-8")
+    assert "deployment group what-if" not in calls
+    assert "cognitiveservices account show-deleted" not in calls
+
+
+def test_first_deployment_uses_plain_what_if(tmp_path: Path) -> None:
+    result = _run(tmp_path, PREFLIGHT, REFUSED)
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / "az-calls").read_text(encoding="utf-8")
+    assert "deployment group what-if" in calls
+    assert "stack-whatif group create" not in calls
+
+
+@pytest.mark.parametrize("existing", ["", "1"])
+def test_preflight_reports_full_masked_error_line(tmp_path: Path, existing: str) -> None:
+    identifier = "12345678-1234-1234-1234-123456789abc"
+    error = f"ERROR: Denied for {identifier}: " + "details " * 40 + "action was refused."
+    result = _run(
+        tmp_path,
+        PREFLIGHT,
+        REFUSED,
+        FAKE_STACK_EXISTS=existing,
+        FAKE_WHAT_IF_FAIL="1",
+        FAKE_STACK_WHAT_IF_FAIL="1",
+        FAKE_ERROR=error,
+    )
+    assert result.returncode == 1
+    assert error.replace(identifier, "<id>") in result.stderr
+    assert identifier not in result.stderr
+    if existing:
+        assert "stack-whatif group delete" in (tmp_path / "az-calls").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "preview",
+    [
+        "{}",
+        '{"properties":{"error":{}}}',
+        '{"properties":{"changes":{"resourceChanges":[{"changeType":"create"}]}}}',
+        '{"properties":{"changes":{"resourceChanges":[{"changeType":"unsupported"}]}}}',
+        '{"properties":{"changes":{"resourceChanges":[{"changeType":"unsupported",'
+        '"type":"Microsoft.KeyVault/vaults"}]}}}',
+        '{"properties":{"changes":{"resourceChanges":[{"changeType":"create",'
+        '"id":"/subscriptions/a/resourceGroups/b/providers/Microsoft.KeyVault/vaults/[name]"}]}}}',
+    ],
+)
+def test_existing_stack_rejects_incomplete_preview(tmp_path: Path, preview: str) -> None:
+    result = _run(tmp_path, PREFLIGHT, REFUSED, FAKE_STACK_EXISTS="1", FAKE_STACK_WHAT_IF=preview)
+    assert result.returncode == 1
+    assert "Could not read computed resource names" in result.stderr
+
+
+def test_existing_stack_reports_masked_error_from_preview_result(tmp_path: Path) -> None:
+    identifier = "12345678-1234-1234-1234-123456789abc"
+    message = f"Denied for {identifier}: " + "details " * 40 + "action was refused."
+    preview = {"properties": {"error": {"code": "Denied", "message": message}}}
+    result = _run(
+        tmp_path, PREFLIGHT, REFUSED, FAKE_STACK_EXISTS="1", FAKE_STACK_WHAT_IF=json.dumps(preview)
+    )
+    assert result.returncode == 1
+    assert f"Denied: {message.replace(identifier, '<id>')}" in result.stderr
+    assert identifier not in result.stderr
+
+
+@pytest.mark.parametrize("overrides", [{"FAKE_MANAGED_FAIL": "1"}, {"FAKE_MANAGED": "{}"}])
+def test_existing_stack_rejects_unreadable_managed_resources(
+    tmp_path: Path, overrides: dict[str, str]
+) -> None:
+    preview = {"properties": {"changes": {"resourceChanges": []}}}
+    result = _run(
+        tmp_path,
+        PREFLIGHT,
+        REFUSED,
+        FAKE_STACK_EXISTS="1",
+        FAKE_STACK_WHAT_IF=json.dumps(preview),
+        **overrides,
+    )
+    assert result.returncode == 1
+    assert "Could not read managed resource names" in result.stderr
 
 
 @pytest.mark.parametrize("output", ["{}", "[]", '{"changes":{}}', '{"changes":[]} {}', "invalid"])

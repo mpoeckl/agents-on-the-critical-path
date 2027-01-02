@@ -9,6 +9,18 @@ source "$(dirname "${BASH_SOURCE[0]}")/_provisioning.sh"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CP_BICEP_BIN="${CP_BICEP_BIN:-bicep}"
 cloud_preflight_done=false
+CLOUD_DENY_SETTINGS_EXCLUDED_ACTIONS=(
+  Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write
+  Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete
+  Microsoft.Network/virtualNetworks/peer/action
+  Microsoft.Authorization/roleAssignments/write
+  Microsoft.Authorization/roleAssignments/delete
+  Microsoft.App/jobs/start/action
+  Microsoft.App/jobs/getAuthToken/action
+  Microsoft.Network/virtualNetworks/subnets/join/action
+  Microsoft.Network/publicIPAddresses/join/action
+  Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/join/action
+)
 
 if [ "$#" -gt 1 ]; then
   echo "Usage: ./deploy.sh cloud-zone-up [<release version> | --remove-apps]" >&2
@@ -98,24 +110,16 @@ deploy_stack() {
   }
   if [ "$cloud_preflight_done" = false ]; then
     cp_deployment_soft_delete_preflight "$RG_CLOUD" "$root/infra/cloud-zone/main.bicep" \
-      "$parameters_file" "$CP_LOCATION" || {
+      "$parameters_file" "$CP_LOCATION" cp-cloud denyWriteAndDelete \
+      "${CLOUD_DENY_SETTINGS_EXCLUDED_ACTIONS[@]}" || {
       echo "Cloud-zone soft-delete preflight failed." >&2
       return 1
     }
     cloud_preflight_done=true
   fi
   cp_stack_up cp-cloud "$RG_CLOUD" "$root/infra/cloud-zone/main.bicep" \
-    "$parameters_file" denyWriteAndDelete \
-    Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write \
-    Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete \
-    Microsoft.Network/virtualNetworks/peer/action \
-    Microsoft.Authorization/roleAssignments/write \
-    Microsoft.Authorization/roleAssignments/delete \
-    Microsoft.App/jobs/start/action \
-    Microsoft.App/jobs/getAuthToken/action \
-    Microsoft.Network/virtualNetworks/subnets/join/action \
-    Microsoft.Network/publicIPAddresses/join/action \
-    Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/join/action >/dev/null || return $?
+    "$parameters_file" denyWriteAndDelete "${CLOUD_DENY_SETTINGS_EXCLUDED_ACTIONS[@]}" \
+    >/dev/null || return $?
 }
 
 execution_status() {

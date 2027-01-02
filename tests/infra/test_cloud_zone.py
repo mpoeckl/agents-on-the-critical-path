@@ -618,6 +618,19 @@ PY
 JSON
     fi
     ;;
+  "stack-whatif group create")
+    preview="${AZ_DEPLOYMENT_WHATIF:-}"
+    if [ -z "$preview" ]; then
+      preview='{"changes":[{"changeType":"Create","resourceId":'
+      preview+='"/subscriptions/test/resourceGroups/rg-test/providers/'
+      preview+='Microsoft.CognitiveServices/accounts/oai-cp-test"}]}'
+    fi
+    printf '%s\\n' "$preview" |
+      jq '{properties:{changes:{resourceChanges:[.changes[] |
+        {changeType:((.changeType | .[0:1] | ascii_downcase) + .changeType[1:]),
+         id:.resourceId}]}}}'
+    ;;
+  "stack-whatif group delete") exit 0 ;;
   "cognitiveservices account show-deleted")
     requested=""
     for ((index = 1; index <= $#; index++)); do
@@ -637,6 +650,7 @@ JSON
     ;;
   "stack group show")
     if [ "$query" = "tags.generation" ]; then printf '%s\\n' "${AZ_CLOUD_GENERATION:-None}"
+    elif [ "$query" = "resources[].id" ]; then printf '%s\\n' '[]'
     elif [ "$query" = "provisioningState" ]; then
       if [ "$name" = "cp-platform" ]; then printf '%s\\n' "${AZ_PLATFORM_STATE:-Succeeded}"
       elif [[ "$name" == cp-site-* ]]; then printf '%s\\n' "${AZ_SITE_STATE:-Succeeded}"
@@ -1314,6 +1328,12 @@ def test_cloud_zone_up_reuses_generation_and_passes_stack_protections(
     assert "denyWriteAndDelete" in args
     assert "deleteAll" in args
     assert all(action in args for action in EXCLUDED_ACTIONS)
+    preview = next(
+        line for line in log_text.splitlines() if line.startswith("stack-whatif group create")
+    )
+    assert "--deny-settings-mode denyWriteAndDelete" in preview
+    assert "--action-on-unmanage deleteAll" in preview
+    assert all(action in preview for action in EXCLUDED_ACTIONS)
     assert "<platform-vnet>" not in result.stdout
     assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", result.stdout, flags=re.IGNORECASE)
 
