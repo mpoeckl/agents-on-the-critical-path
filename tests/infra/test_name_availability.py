@@ -38,6 +38,14 @@ FAKE_AZ = """#!/bin/bash
 printf '%s\\n' "$*" >>"$FAKE_AZ_CALLS"
 case "$1 $2 $3" in
   "stack group show")
+    if [[ " $* " == *" --query resources[].id "* ]]; then
+      if [ "${FAKE_MANAGED_FAIL:-}" = 1 ]; then
+        echo 'ERROR: (Forbidden) stack read refused' >&2
+        exit 1
+      fi
+      printf '%s\\n' "${FAKE_MANAGED:-[]}"
+      exit 0
+    fi
     if [ "${FAKE_STACK_EXISTS:-}" = 1 ]; then echo Failed
     else echo 'ERROR: (ResourceNotFound) stack not found' >&2; exit 1; fi ;;
   "group show --name") echo /subscriptions/test-subscription/resourceGroups/rg-test ;;
@@ -218,7 +226,7 @@ def test_existing_stack_checks_new_soft_deleted_names(
 def test_existing_stack_skips_managed_resources(tmp_path: Path, stack: str) -> None:
     preview = {
         "properties": {
-            "changes": {"resourceChanges": [{"changeType": "noChange", "id": RESOURCE_ID}]}
+            "changes": {"resourceChanges": [{"changeType": "create", "id": RESOURCE_ID}]}
         }
     }
     result = _run(
@@ -229,6 +237,7 @@ def test_existing_stack_skips_managed_resources(tmp_path: Path, stack: str) -> N
         FAKE_WHAT_IF_FAIL="1",
         FAKE_STACK_WHAT_IF=json.dumps(preview),
         FAKE_DELETED="1",
+        FAKE_MANAGED=json.dumps([RESOURCE_ID.upper()]),
     )
     assert result.returncode == 0, result.stderr
     calls = (tmp_path / "az-calls").read_text(encoding="utf-8")
@@ -281,6 +290,23 @@ def test_existing_stack_rejects_incomplete_preview(tmp_path: Path, preview: str)
     result = _run(tmp_path, PREFLIGHT, REFUSED, FAKE_STACK_EXISTS="1", FAKE_STACK_WHAT_IF=preview)
     assert result.returncode == 1
     assert "Could not read computed resource names" in result.stderr
+
+
+@pytest.mark.parametrize("overrides", [{"FAKE_MANAGED_FAIL": "1"}, {"FAKE_MANAGED": "{}"}])
+def test_existing_stack_rejects_unreadable_managed_resources(
+    tmp_path: Path, overrides: dict[str, str]
+) -> None:
+    preview = {"properties": {"changes": {"resourceChanges": []}}}
+    result = _run(
+        tmp_path,
+        PREFLIGHT,
+        REFUSED,
+        FAKE_STACK_EXISTS="1",
+        FAKE_STACK_WHAT_IF=json.dumps(preview),
+        **overrides,
+    )
+    assert result.returncode == 1
+    assert "Could not read managed resource names" in result.stderr
 
 
 @pytest.mark.parametrize("output", ["{}", "[]", '{"changes":{}}', '{"changes":[]} {}', "invalid"])

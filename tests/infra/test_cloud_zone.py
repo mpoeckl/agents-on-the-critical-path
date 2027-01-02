@@ -650,6 +650,7 @@ JSON
     ;;
   "stack group show")
     if [ "$query" = "tags.generation" ]; then printf '%s\\n' "${AZ_CLOUD_GENERATION:-None}"
+    elif [ "$query" = "resources[].id" ]; then printf '%s\\n' '[]'
     elif [ "$query" = "provisioningState" ]; then
       if [ "$name" = "cp-platform" ]; then printf '%s\\n' "${AZ_PLATFORM_STATE:-Succeeded}"
       elif [[ "$name" == cp-site-* ]]; then printf '%s\\n' "${AZ_SITE_STATE:-Succeeded}"

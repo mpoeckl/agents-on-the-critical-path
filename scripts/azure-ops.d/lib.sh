@@ -474,6 +474,7 @@ cp_deployment_soft_delete_preflight() {
   local resource_group="$1" template="$2" parameters="$3" location="$4" stack="$5" deny_mode="$6"
   shift 6
   local changes name type result candidates subscription check_deleted state group_id preview status=0
+  local managed='[]'
   local -a excluded=("$@")
   state="$(cp_stack_state "$stack" "$resource_group")" || return 1
   if [ "$state" = not-found ]; then
@@ -526,6 +527,17 @@ cp_deployment_soft_delete_preflight() {
         echo "Could not read computed resource names from the deployment preflight." >&2
         return 1
       }
+      managed="$(cp_capture_output az stack group show --name "$stack" \
+        --resource-group "$resource_group" --query 'resources[].id' -o json \
+        --only-show-errors)" || {
+        echo "Could not read managed resource names for the soft-delete preflight." >&2
+        return 1
+      }
+      jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; type == "string"))' \
+        <<<"$managed" >/dev/null || {
+        echo "Could not read managed resource names for the soft-delete preflight." >&2
+        return 1
+      }
     fi
   fi
   if [ "$status" -ne 0 ]; then
@@ -542,9 +554,11 @@ cp_deployment_soft_delete_preflight() {
     echo "Could not read computed resource names from the deployment preflight." >&2
     return 1
   }
-  candidates="$(jq -r '
+  candidates="$(jq -r --argjson managed "$managed" '
     [.changes[] | select(.changeType == "Create")
     | (.resourceId // "") as $id
+    | select(($id | ascii_downcase) as $lower |
+        all($managed[]; ascii_downcase != $lower))
     | select($id | test("^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.(KeyVault/vaults|CognitiveServices/accounts|ApiManagement/service|ContainerRegistry/registries|Storage/storageAccounts)/[^/]+$"; "i"))
     | ($id | capture("^/subscriptions/(?<subscription>[^/]+)/resourceGroups/[^/]+/providers/(?<type>Microsoft\\.[^/]+/[^/]+)/(?<name>[^/]+)$"; "i"))
     | [.subscription, .type, .name] | @tsv] | .[]
