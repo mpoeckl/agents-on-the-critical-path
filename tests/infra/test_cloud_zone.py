@@ -904,6 +904,7 @@ esac
 import json
 import os
 import sys
+from pathlib import Path
 
 if sys.argv[1:] == ["--version"]:
     print("Bicep CLI version 0.30.0")
@@ -913,11 +914,14 @@ if sys.argv[1:3] == ["build", "--stdout"]:
         {"type": "Microsoft.CognitiveServices/accounts", "apiVersion": "1"}
     ]}))
     raise SystemExit(0)
-if (len(sys.argv) == 4 and sys.argv[1] == "build-params"
+if (sys.argv[1] == "build-params"
         and sys.argv[2].endswith("/infra/cloud-zone/test.bicepparam")
-        and sys.argv[3] == "--stdout"):
+        and sys.argv[3] in ("--stdout", "--outfile")):
     parameters = {"parameters": {"namePrefix": {"value": os.environ.get("TEST_NAME_PREFIX", "cp")}}}
-    print(json.dumps({"parametersJson": json.dumps(parameters)}))
+    if sys.argv[3] == "--outfile":
+        Path(sys.argv[4]).write_text(json.dumps(parameters))
+    else:
+        print(json.dumps({"parametersJson": json.dumps(parameters)}))
     raise SystemExit(0)
 if sys.argv[1:] != ["build-params", "infra/cloud-zone/test.bicepparam", "--stdout"]:
     raise SystemExit(2)
