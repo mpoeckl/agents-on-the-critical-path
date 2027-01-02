@@ -3,11 +3,11 @@ targetScope = 'resourceGroup'
 param keyVaultName string
 param principalId string
 
-resource vault 'Microsoft.KeyVault/vaults@2025-05-01' existing = {
+resource vault 'Microsoft.KeyVault/vaults@2026-05-15' existing = {
   name: keyVaultName
 }
 
-resource gatewayCertificateSecret 'Microsoft.KeyVault/vaults/secrets@2025-05-01' existing = {
+resource gatewayCertificateSecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' existing = {
   parent: vault
   name: 'partner-gateway-tls'
 }

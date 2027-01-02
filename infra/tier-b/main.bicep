@@ -188,7 +188,7 @@ resource tierBNetworkInterface 'Microsoft.Network/networkInterfaces@2026-05-01' 
 }
 
 // Closely follows azure_jumpstart_localbox/bicep/host/host.bicep at commit 7d50a3e0f50800527909a725b3dcda5d1217178f.
-resource tierBVm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
+resource tierBVm 'Microsoft.Compute/virtualMachines@2026-04-01' = {
   name: 'tierb-${checkedRun}'
   location: location
   identity: {

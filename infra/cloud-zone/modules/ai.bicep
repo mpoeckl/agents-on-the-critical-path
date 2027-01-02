@@ -44,11 +44,11 @@ module openAiModule 'br:mcr.microsoft.com/bicep/avm/res/cognitive-services/accou
   }
 }
 
-resource openAi 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
+resource openAi 'Microsoft.CognitiveServices/accounts@2026-09-01' existing = {
   name: openAiAccountName
 }
 
-resource openAiDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-06-01' = {
+resource openAiDeployment 'Microsoft.CognitiveServices/accounts/deployments@2026-09-01' = {
   parent: openAi
   name: openAiDeploymentName
   sku: {
@@ -134,7 +134,7 @@ module contentSafetyModule 'br:mcr.microsoft.com/bicep/avm/res/cognitive-service
   }
 }
 
-resource contentSafety 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
+resource contentSafety 'Microsoft.CognitiveServices/accounts@2026-09-01' existing = {
   name: contentSafetyAccountName
 }
 

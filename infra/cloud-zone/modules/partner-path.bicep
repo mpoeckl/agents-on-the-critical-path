@@ -41,7 +41,7 @@ var appGatewayName = 'agw-${namePrefix}-cloud-${suffix}'
 var appGatewayIdentityName = 'id-${namePrefix}-cloud-appgw-${suffix}'
 var publicIpName = 'pip-${namePrefix}-cloud-appgw-${suffix}'
 
-resource vault 'Microsoft.KeyVault/vaults@2025-05-01' existing = {
+resource vault 'Microsoft.KeyVault/vaults@2026-05-15' existing = {
   name: last(split(keyVaultId, '/'))
   scope: resourceGroup(split(keyVaultId, '/')[2], split(keyVaultId, '/')[4])
 }

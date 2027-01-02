@@ -335,7 +335,7 @@ module sqlNetworkInterface 'br/public:avm/res/azure-stack-hci/network-interface:
 }
 
 // The Arc machine and VM instance are declared separately for explicit control.
-resource sqlMachine 'Microsoft.HybridCompute/machines@2025-01-13' = {
+resource sqlMachine 'Microsoft.HybridCompute/machines@2026-09-01' = {
   name: 'sql-${namePrefix}'
   location: location
   tags: tags

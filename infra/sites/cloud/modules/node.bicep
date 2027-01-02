@@ -92,7 +92,7 @@ resource nic 'Microsoft.Network/networkInterfaces@2026-05-01' = {
   tags: tags
 }
 
-resource vm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
+resource vm 'Microsoft.Compute/virtualMachines@2026-04-01' = {
   name: nodeName
   location: location
   identity: {
